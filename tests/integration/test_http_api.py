@@ -83,3 +83,11 @@ def test_post_from_other_origin_is_forbidden(api, srv):
 def test_speedtest_post_triggers_a_run(api, srv):
     assert api("POST", "/api/speedtest", "", {"Origin": "http://localhost:8765"})[0] == 200
     assert srv.speed_now.is_set()
+
+
+def test_negative_content_length_is_refused(api, srv):
+    """CodeRabbit PR #2: read(-1) reads to the end of the stream, so a negative length
+    bypassed the body-size cap (and held the request open)."""
+    for path in ("/api/log", "/api/settings"):
+        status = api("POST", path, "{}", {"Content-Length": "-1"})[0]
+        assert status == 400, path

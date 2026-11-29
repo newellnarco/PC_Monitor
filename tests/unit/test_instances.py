@@ -33,3 +33,20 @@ def test_other_scripts_and_programs_are_left_alone():
 def test_missing_command_line_or_folder():
     assert not runs_our_script("python.exe", None, HERE, HERE)
     assert not runs_our_script("python.exe", ["python.exe", "app.py"], None, HERE)
+
+
+# CodeRabbit PR #2: only the script Python runs counts, not later arguments.
+def test_arguments_after_another_script_are_not_matched():
+    assert not runs_our_script("python.exe", ["python.exe", "other.py", os.path.join(HERE, "server.py")], OTHER, HERE)
+    assert not runs_our_script("python.exe", ["python.exe", "other.py", "app.py"], HERE, HERE)
+
+
+def test_module_and_command_runs_are_not_scripts():
+    assert not runs_our_script("python.exe", ["python.exe", "-m", "server"], HERE, HERE)
+    assert not runs_our_script("python.exe", ["python.exe", "-c", "import x", "server.py"], HERE, HERE)
+
+
+def test_options_with_values_before_the_script():
+    assert runs_our_script("python.exe", ["python.exe", "-W", "ignore", "-X", "utf8", "server.py"], HERE, HERE)
+    assert runs_our_script("python.exe", ["python.exe", "-Wd", "-u", "app.py"], HERE, HERE)
+    assert not runs_our_script("python.exe", ["python.exe", "-W", "server.py", "other.py"], HERE, HERE)

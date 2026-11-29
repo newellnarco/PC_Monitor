@@ -403,3 +403,13 @@ def test_cards_and_window_can_be_dragged_and_resized_when_cards_overflow(crowded
     widths = [c[3] for c in page.evaluate("window.__calls") if c[0] == "set_bounds"]
     avail = page.evaluate("screen.availWidth * (window.devicePixelRatio || 1)")
     assert widths and min(widths) < avail, f"window could not be made narrower than the screen: {widths}"
+
+
+def test_page_goes_live_when_startup_requests_never_answer(open_page):
+    """CodeRabbit PR #2: /api/settings and /api/history are awaited before updates start.
+    If the server accepts them but never answers, the page must still go live."""
+    def hang(route):
+        pass                                  # never answered
+
+    open_page(app=True, setup=lambda page: (page.route(BASE + "/api/settings", hang),
+                                            page.route(BASE + "/api/history", hang)))

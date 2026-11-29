@@ -244,3 +244,11 @@ Not yet covered: the workflow wiring itself (checked by running it on this PR).
   Tests: system `test_cards_and_window_can_be_dragged_and_resized_when_cards_overflow`
   (app window on a small screen with a tall Events list) and
   `test_automatic_layout_is_never_wider_than_the_screen`.
+- 2026-11-29: **Review fixes in PR #2** (CodeRabbit). F12: `rotate_log()` runs after earlier
+  copies are stopped and closes this process's own handler before renaming `debug.log`.
+  `instances.script_of()` matches only the script Python runs (options skipped, `-c`/`-m`
+  excluded, later arguments ignored). F1: `/api/log` and `/api/settings` answer 400 to a
+  `Content-Length` outside 0..cap before reading. F10: the startup requests for settings and
+  history time out after 5 s, so updates always start. Tests: unit `test_instances.py`,
+  `test_log_rotation.py`; integration `test_negative_content_length_is_refused`; system
+  `test_page_goes_live_when_startup_requests_never_answer`.

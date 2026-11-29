@@ -38,14 +38,38 @@ DEFAULT = {"width": 1100, "height": 820, "x": None, "y": None}
 MIN_SIZE = (360, 300)
 LOG_FILE = os.path.join(HERE, "debug.log")
 
-try:    # keep the log small: start a new one past 2 MB, keeping the previous
-    if os.path.getsize(LOG_FILE) > 2_000_000:
-        os.replace(LOG_FILE, LOG_FILE + ".1")
-except OSError:
-    pass
-logging.basicConfig(filename=LOG_FILE, encoding="utf-8", level=logging.INFO,
-                    format="%(asctime)s %(name)s %(levelname)s %(message)s")
+LOG_LIMIT = 2_000_000
+LOG_FORMAT = "%(asctime)s %(name)s %(levelname)s %(message)s"
+logging.basicConfig(filename=LOG_FILE, encoding="utf-8", level=logging.INFO, format=LOG_FORMAT)
 log = logging.getLogger("app")
+
+
+def rotate_log(path=LOG_FILE, limit=LOG_LIMIT):
+    """Start a new debug.log past `limit` bytes, keeping the previous one as debug.log.1.
+    Call it once earlier copies have exited: on Windows a file another process (or this
+    one) has open cannot be renamed, so this process closes its own handler first."""
+    try:
+        if os.path.getsize(path) <= limit:
+            return False
+    except OSError:
+        return False
+    root = logging.getLogger()
+    for h in list(root.handlers):
+        if isinstance(h, logging.FileHandler) and os.path.abspath(h.baseFilename) == os.path.abspath(path):
+            root.removeHandler(h)
+            h.close()
+    try:
+        os.replace(path, path + ".1")
+        rotated = True
+    except OSError as e:
+        rotated = False
+        failure = e
+    handler = logging.FileHandler(path, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    root.addHandler(handler)
+    if not rotated:
+        log.warning("could not start a new debug.log (%s); still appending", failure)
+    return rotated
 
 
 def stop_previous():
@@ -239,6 +263,7 @@ if __name__ == "__main__":
         stop_previous()
     except Exception:
         log.exception("could not stop previous instances")
+    rotate_log()                      # only now: earlier copies had the log open
     ensure_server()
     geo = load_geometry()
     api = Api()

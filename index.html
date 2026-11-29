@@ -845,7 +845,7 @@ async function tick() {
     if (d.t) {
       render(d); push(d.temps_t, d.temps); legend(); layout();
       lastOk = Date.now();
-      if (lastErr) { pmLog('info', 'updates working again'); lastErr = null; }
+      if (lastErr) { window.pmLog('info', 'updates working again'); lastErr = null; }
       const secs = hist.t.length ? hist.t[hist.t.length-1] - hist.t[0] : 0;
       $('span').textContent = hist.t.length + ' samples · ' + (secs >= 60 ? Math.round(secs/60) + ' min' : Math.round(secs) + ' s');
       $('status').className = ''; $('status').textContent = 'live · updated ' + new Date(d.t*1000).toLocaleTimeString();
@@ -859,7 +859,8 @@ async function tick() {
 }
 (async () => {
   try {
-    const s = await (await fetch('/api/settings', {cache:'no-store'})).json();
+    // bounded, so a server that accepts but never answers cannot stop the updates from starting
+    const s = await (await fetch('/api/settings', {cache:'no-store', signal:AbortSignal.timeout(5000)})).json();
     prefs.interval = s.interval; prefs.hidden = s.hidden || []; prefs.layout = s.layout || null;
     savedKey = prefsKey(); savedGeo = s.window || null;
     $('interval').innerHTML = s.intervals.map(v => `<option value="${v}">${v >= 60 ? v/60 + ' min' : v + ' s'}</option>`).join('');
@@ -868,13 +869,13 @@ async function tick() {
     prefs.top_procs = s.top_procs || 5; prefs.events_shown = s.events_shown || 5;
     $('topprocs').innerHTML = $('evshown').innerHTML = counts;
     $('topprocs').value = prefs.top_procs; $('evshown').value = prefs.events_shown;
-    const h = await (await fetch('/api/history', {cache:'no-store'})).json();
+    const h = await (await fetch('/api/history', {cache:'no-store', signal:AbortSignal.timeout(5000)})).json();
     hist.t = h.t; for (const s of SERIES) hist[s.key] = h[s.key].map(F);
-  } catch (e) { pmLog('warn', 'could not load settings/history: ' + ((e && e.stack) || e)); }
+  } catch (e) { window.pmLog('warn', 'could not load settings/history: ' + ((e && e.stack) || e)); }
   hiddenChanged(); legend(); tick(); setInterval(tick, 1000);
 })();
 window.__pmStarted = true;
-pmLog('info', 'page started' + (APP ? ' (app window)' : ''));
+window.pmLog('info', 'page started' + (APP ? ' (app window)' : ''));
 </script>
 </body>
 </html>

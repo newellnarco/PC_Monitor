@@ -848,14 +848,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(b"{}", "application/json")
         if self.path == "/api/log":            # the page's errors and console output
             try:
-                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 20000)))
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 <= size <= 20000:          # a negative length would read to EOF
+                    return self._send(b"bad length", "text/plain", 400)
+                body = json.loads(self.rfile.read(size))
                 level = {"error": logging.ERROR, "warn": logging.WARNING}.get(body.get("level"), logging.INFO)
                 logging.getLogger("page").log(level, "%s", str(body.get("msg", ""))[:4000])
             except (ValueError, AttributeError):
                 pass
             return self._send(b"{}", "application/json")
         try:
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 <= size <= 1_000_000:          # a negative length would read to EOF
+                return self._send(b"bad length", "text/plain", 400)
+            body = json.loads(self.rfile.read(size))
             apply_settings(body if isinstance(body, dict) else {})
             with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
                 json.dump(settings, f, indent=2)

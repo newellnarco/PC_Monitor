@@ -98,3 +98,22 @@ Work on the person's PC must not disturb what they are using.
 - Test windows open off screen and close themselves; test servers use `PC_MONITOR_PORT`.
 - Say before restarting the live app (it clears the temperature history).
 - Run `python ci/check_page_js.py` before copying `index.html` to the live install.
+- 2026-11-29: Added rules for the families `instance-control` and `input-validation`, and one
+  more `page-startup` rule, from the CodeRabbit review of PR #2.
+
+### `page-startup` (added 2026-11-29, PR #2 review)
+- Every request awaited before the first update (`/api/settings`, `/api/history`) has a
+  timeout, so a server that never answers cannot keep the page on "connecting…".
+- The main script reaches the `<head>` helpers through `window.` (`window.pmLog`), so ESLint's
+  `no-undef` passes for each script on its own.
+
+### `instance-control`
+- Anything that stops processes matches the script Python actually runs
+  (`instances.script_of`), never any argument on the command line.
+- Rename or delete a file other copies may hold open (`debug.log`) only after they have
+  exited, close this process's own handle first, and log a failure instead of ignoring it.
+
+### `input-validation`
+- Check a request's declared size (`Content-Length`) is within 0..cap before reading the
+  body; a negative length makes `read()` read to the end of the stream.
+- Every POST endpoint keeps the same-origin check.
