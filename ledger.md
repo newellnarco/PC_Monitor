@@ -463,3 +463,52 @@ INPUT = `input-validation`.
 |---|---|
 | PCM-LAYOUT-002 | PR #2's drag fix missed the saved layout |
 | PCM-LAYOUT-003 | Cards could be resized smaller than their content |
+
+## 2026-11-29: PCM-PROC-002 — the real-window test opened its window on the person's desktop
+- **Family:** `process`
+- **Discovered:** 2026-11-29, CodeRabbit review of PR #4
+  ([r4733793439](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793439)).
+- **Symptom:** `tests/system/test_app_window.py` saved the test window at (40, 40), so a local
+  run put a PC Monitor window on the person's screen.
+- **Fix:** the test window is saved at x = -4000 (off every screen).
+- **Prevention:** best_practices `process` rule; reviewed in code. Not testable in CI.
+- **Lesson:** the PCM-PROC-001 rule applies to every new test that opens a window.
+
+## 2026-11-29: PCM-ISO-002 — real-window test could test another install, and leaked its server
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-29, CodeRabbit review of PR #4
+  ([r4733793447](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793447),
+  [r4733793454](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793454)).
+- **Symptom:** if port 8796 already had a PC Monitor server, `app.py` would reuse it and the
+  test would check that install's data. If the window failed to open, the server the app had
+  started was left running.
+- **Fix:** the fixture fails (CI) or skips (locally) when the app or DevTools port is in use,
+  and stops every process from its temp folder in a `finally`, on success or failure. On a
+  failed start it now prints the app's output and its debug.log.
+- **Prevention:** the same fixture pattern as `tests/system/test_dashboard.py::server`.
+- **Lesson:** a fixture that starts processes cleans them up in `finally`, not after `yield`.
+
+## 2026-11-29: PCM-ISO-003 — fixed sleeps in new system tests
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-29, CodeRabbit review of PR #4
+  ([r4733793460](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793460)).
+- **Symptom:** three new tests waited a fixed 0.3 to 2.5 s before asserting, which is slow and
+  can be too short on a busy runner.
+- **Fix:** each waits for the condition it then checks, with a deadline. The real-window
+  fixture waits until the board's size stops changing instead of 1.5 s.
+- **Lesson:** the `test-isolation` rule already said this; check new tests against it.
+
+## 2026-11-29: PCM-PAGE-008 — the escaped-newline slip again (PCM-PAGE-005), this time in a test
+- **Family:** `page-startup` (same mistake as PCM-PAGE-005)
+- **Symptom:** a generated edit to `tests/system/test_app_window.py` turned `"\n"` into a real
+  line break inside a Python string. ruff caught it before commit.
+- **Lesson:** PCM-PAGE-005's lesson holds: use the Edit tool, not generated edits, for any
+  string containing escapes. Recorded so the repeat is visible.
+
+## 2026-11-29: CodeRabbit findings index for PR #4
+| CodeRabbit finding (PR #4) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Open the test window off screen](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793439) | Yes, fixed | PCM-PROC-002 | `process` |
+| [Reject occupied test ports](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793447) | Yes, fixed | PCM-ISO-002 | `test-isolation` |
+| [Clean up the server when startup fails](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793454) | Yes, fixed | PCM-ISO-002 | `test-isolation` |
+| [Replace fixed sleeps with condition waits](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793460) | Yes, fixed | PCM-ISO-003 | `test-isolation` |

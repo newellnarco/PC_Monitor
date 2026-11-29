@@ -443,7 +443,7 @@ def test_saved_layout_wider_than_the_screen_is_replaced(server, browser, restore
     try:
         page.goto(BASE + "/?app=1")
         wait_live(page, errors)
-        page.wait_for_timeout(1000)
+        page.wait_for_function("document.getElementById('board').offsetWidth + 2 * PAD <= screen.availWidth", timeout=10000)
         width, avail = page.evaluate("[document.getElementById('board').offsetWidth + 2 * PAD, screen.availWidth]")
         assert width <= avail, f"saved layout kept: cards are {width}px wide on a {avail}px screen"
         assert page.evaluate("prefs.layout") is None
@@ -490,7 +490,7 @@ def test_cards_never_get_smaller_than_their_content(open_page, restore_settings)
     page.click("#bEdit")
     for cid in ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "temps"):
         _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), -250, -250)
-    page.wait_for_timeout(300)
+    page.wait_for_function(NO_OVERFLOW.replace('return bad;', 'return bad.length === 0;'), timeout=10000)
     assert page.evaluate(NO_OVERFLOW) == []
     widths = page.evaluate("[...document.querySelectorAll('[data-card]')].map(c => c.offsetWidth)")
     assert min(widths) >= 300, widths
@@ -511,7 +511,7 @@ def test_saved_layout_with_tiny_cards_is_shown_in_full(server, browser, restore_
     try:
         page.goto(BASE + "/?app=1")
         wait_live(page, errors)
-        page.wait_for_timeout(2500)
+        page.wait_for_function("document.querySelector('[data-card=issues]').offsetHeight > 200 && document.querySelectorAll('#recent .issue').length >= 20", timeout=15000)
         assert page.evaluate(NO_OVERFLOW) == []
         assert page.locator('[data-card="issues"]').bounding_box()["height"] > 200
     finally:
