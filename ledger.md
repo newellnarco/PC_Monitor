@@ -305,3 +305,112 @@ ledger entry from a review links back to its finding. Later PRs append their own
 | [Bound the startup fetches](https://github.com/newellnarco/PC_Monitor/pull/2#discussion_r4733192124) | Yes, fixed | "startup requests could hang the page" | `page-startup` |
 | [Match the executed script, not later arguments](https://github.com/newellnarco/PC_Monitor/pull/2#discussion_r4733192132) | Yes, fixed | "earlier-copy detection matched arguments" | `instance-control` |
 | [Reject negative lengths before reading](https://github.com/newellnarco/PC_Monitor/pull/2#discussion_r4733192140) | Yes, fixed (and the same bug in `/api/settings`) | "negative Content-Length bypassed the body cap" | `input-validation` |
+
+## 2026-11-29: Ledger ids and fleet fields adopted (format note)
+From here on, each new entry also gets a stable id, `PCM-<FAMILY>-NNN` (never reused), and
+the fields the owner's other repos use in `KNOWN_FAILURE_PATTERNS.md`: **Discovered**,
+**Symptom**, **Root cause**, **Prevention** (the test that guards it). Older entries keep
+their text (append only) and get ids in this index:
+
+| Id | Entry |
+|---|---|
+| PCM-PAGE-001 | Dashboard stuck on "connecting…" after the Memory card change |
+| PCM-TOOL-001 | Pull request creation refused by GitHub |
+| PCM-PAGE-002 | Review found two ways a broken page could still pass the tests |
+| PCM-CICHECK-001 | Docs check flagged our own design doc (false positive) |
+| PCM-ISO-001 | Tests depended on the developer's own saved settings |
+| PCM-PAGE-003 | Follow-up on errors `tick()` catches |
+| PCM-DOCS-001 | Design doc gap wording didn't match its own rule |
+| PCM-DOCS-002 | CodeRabbit was pointed at the wrong documents |
+| PCM-GIT-001 | Commit made with a partial set of staged files (below) |
+
+Scopes: PAGE = `page-startup`, TOOL = `tooling-access`, CICHECK = `ci-check-accuracy`,
+ISO = `test-isolation`, DOCS = `docs-consistency`, GIT = `commit-hygiene`.
+
+## 2026-11-29: PCM-GIT-001 — commit made with a partial set of staged files
+- **Family:** `commit-hygiene` (new family: what goes into a commit isn't what was meant)
+- **Discovered:** 2026-11-29, PR #1, commit a2ab7e3.
+- **Symptom:** a commit meant to carry the whole CodeRabbit change held only
+  `best_practices.md`. The config, docs check and tests landed in a second commit.
+- **Root cause:** files were staged with `git add -A`, then a `git stash` / `git stash apply`
+  round trip unstaged them before the commit. Nothing checked what was staged.
+- **Fix:** a follow-up commit (869f351). New rule (CLAUDE.md rule 15, from the fleet): stage
+  files by name, never `git add -A`, `git add .` or `git commit -a`, and read
+  `git status` and `git diff --cached --stat` before every commit.
+- **Prevention:** process rule only. CI can't see local staging; each commit's own CI run is
+  the backstop. Recorded as "Not yet covered" in docs/DESIGN.md F16.
+- **Lesson:** check the staged set right before committing, every time.
+
+| Family (added 2026-11-29) | What it covers | Family-level guard |
+|---|---|---|
+| `commit-hygiene` | A commit or push doesn't contain what was meant: missing or extra files, unintended deletions. | Process: stage by name, check `git diff --cached` (CLAUDE.md rule 15). |
+
+## 2026-11-29: Ids for the entries PR #2 added (continues the id index above)
+| Id | Entry |
+|---|---|
+| PCM-PAGE-004 | "connecting…" confirmed cause and fix |
+| PCM-PAGE-005 | A generated edit put a raw line break inside a JavaScript string |
+| PCM-LAYOUT-001 | Cards and the app window could not be dragged or resized |
+| PCM-PROC-001 | Test windows and server restarts on the person's PC |
+| PCM-PAGE-006 | PR #2 CI failed on ESLint `no-undef` for `pmLog` |
+| PCM-PAGE-007 | PR #2 startup requests could hang the page before updates started |
+| PCM-INST-001 | PR #2 earlier-copy detection matched arguments, not the script run |
+| PCM-INST-002 | PR #2 debug.log rotation ran while the log was still open |
+| PCM-INPUT-001 | PR #2 negative Content-Length bypassed the body cap |
+
+Scopes added: LAYOUT = `layout-interaction`, PROC = `process`, INST = `instance-control`,
+INPUT = `input-validation`.
+
+## 2026-11-29: PCM-CICHECK-002 — title check missed CodeRabbit's own skip keywords
+- **Family:** `ci-check-accuracy`
+- **Discovered:** 2026-11-29, CodeRabbit review of PR #3
+  ([r4733567586](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733567586)).
+- **Symptom:** a code PR titled `fix: update docs: examples` or `[skip review] update server`
+  passed the new title check, yet CodeRabbit would skip it.
+- **Root cause:** the check used its own anchored regex, while CodeRabbit matches
+  `ignore_title_keywords` anywhere in the title, case-insensitively. Two lists that can drift.
+- **Fix:** `ci/check_docs.py` reads `ignore_title_keywords` from `.coderabbit.yaml` and uses the
+  same containment match (plus the `docs:` prefix rule).
+- **Prevention:** `test_title_with_configured_skip_keyword_on_code_change_fails` (4 titles),
+  `test_skip_keyword_title_ok_on_docs_only_change`,
+  `test_repo_title_check_reads_the_real_coderabbit_keywords`. Mutation-checked: with keyword
+  matching removed, 4 tests fail.
+- **Lesson:** a check that mirrors another tool's rule reads that tool's config, not a copy.
+
+## 2026-11-29: PCM-CICHECK-003 — title check didn't re-run when the title changed
+- **Family:** `ci-check-accuracy`
+- **Discovered:** 2026-11-29, CodeRabbit review of PR #3
+  ([r4733567584](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733567584)).
+- **Symptom:** editing a PR's title, or readying a draft, didn't re-run CI, so a title changed
+  to `docs:` after CI passed would skip review with CI still green.
+- **Root cause:** the workflow used the default `pull_request` activities, which leave out
+  `edited` and `ready_for_review`.
+- **Fix:** `.github/workflows/ci.yml` lists `opened, synchronize, reopened, edited,
+  ready_for_review`.
+- **Prevention:** `test_ci_reruns_on_title_edit_and_ready_for_review`. Mutation-checked: with the
+  two activities removed, the test fails.
+- **Lesson:** a check on event data (a title) needs the events that change that data.
+
+## 2026-11-29: CodeRabbit findings index for PR #3
+| CodeRabbit finding (PR #3) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Match the reviewer's configured title filters](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733567586) | Yes, fixed | PCM-CICHECK-002 | `ci-check-accuracy` |
+| [Run title validation when the PR title changes](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733567584) | Yes, fixed | PCM-CICHECK-003 | `ci-check-accuracy` |
+
+## 2026-11-29: PCM-CICHECK-004 — title check passed when it couldn't read CodeRabbit's config
+- **Family:** `ci-check-accuracy`
+- **Discovered:** 2026-11-29, CodeRabbit follow-up on PR #3
+  ([r4733578125](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733578125)).
+- **Symptom:** with `.coderabbit.yaml` missing or unreadable, the keyword list came back empty,
+  so `[skip review] update server` on a code change passed.
+- **Root cause:** "could not read" collapsed into "no keywords" (fleet class F-STATUS-001,
+  "could not look" reported as an answer).
+- **Fix:** `review_skip_keywords()` returns `None` when the config can't be read, and the title
+  check fails with an error naming the file.
+- **Prevention:** `test_title_check_fails_closed_without_coderabbit_config`. Mutation-checked:
+  returning an empty list again fails the test.
+- **Lesson:** an unreadable input is an error, never an empty answer.
+
+| CodeRabbit finding (PR #3, continued) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Config read failure must fail the title check](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733578125) | Yes, fixed | PCM-CICHECK-004 | `ci-check-accuracy` |

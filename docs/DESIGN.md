@@ -252,3 +252,44 @@ Not yet covered: the workflow wiring itself (checked by running it on this PR).
   history time out after 5 s, so updates always start. Tests: unit `test_instances.py`,
   `test_log_rotation.py`; integration `test_negative_content_length_is_refused`; system
   `test_page_goes_live_when_startup_requests_never_answer`.
+
+
+## F16. Fleet alignment (added 2026-11-29)
+
+The owner asked for PC Monitor to follow the best practices and rules of their other repos:
+Muther (AlienInterface), Reef (netsniff), max4 and MAX3. Where one of those rules conflicts
+with a rule the owner set for PC Monitor, the PC Monitor rule wins and the conflict is listed
+in CLAUDE.md rule 15.
+
+What is adopted:
+- **Shared core.** The fleet's reviewer-agnostic best practices are copied unchanged into
+  `best_practices.md`, which CodeRabbit reads (F15).
+- **Process rules** in CLAUDE.md/AGENTS.md rule 15: stage files by name (never `git add -A`),
+  mutation-check every regression test, never guess, never ask the owner to run anything,
+  write new owner rules into the docs in the same session, check CI started after every
+  push, never push during a running review, conventional-commit titles, small PRs.
+- **Ledger IDs.** New ledger entries get a stable id `PCM-<FAMILY>-NNN` and the fleet's
+  Discovered / Symptom / Root cause / Prevention fields, on top of the existing fields.
+- **CI.** Every action pinned to a commit SHA with checkouts not keeping the token (the same
+  pins the fleet uses). "Agent files in sync": CLAUDE.md and AGENTS.md must match apart from
+  their title line. "Review bypass": a PR titled `docs:`, `docs(...)` or `chore(docs)` skips
+  CodeRabbit, so CI fails it if the change has any code file.
+
+Tests (`tests/unit/test_check_docs.py`): `test_docs_title_on_code_change_fails`,
+`test_title_ok_when_it_matches_the_change`, `test_agent_files_must_match_apart_from_title`,
+`test_repo_agent_files_match`, `test_ci_actions_pinned_and_no_persisted_token`, and
+`test_every_ledger_family_has_a_best_practices_rule` (covers the new `commit-hygiene` family).
+Each new test was mutation-checked: the guard was reverted and the test failed.
+
+Not yet covered: staging files by name is a local habit CI can't see; the shared-core copy
+isn't checked against the fleet's copy automatically (CI here can't read the other repos).
+- 2026-11-29 (F16, review fixes): the title check now reads `ignore_title_keywords` from
+  `.coderabbit.yaml` and matches them anywhere in the title, case-insensitively, as
+  CodeRabbit does; CI also re-runs on `edited` and `ready_for_review`. Tests:
+  `test_title_with_configured_skip_keyword_on_code_change_fails`,
+  `test_skip_keyword_title_ok_on_docs_only_change`,
+  `test_repo_title_check_reads_the_real_coderabbit_keywords`,
+  `test_ci_reruns_on_title_edit_and_ready_for_review`.
+- 2026-11-29 (F16, review follow-up): the title check fails if `.coderabbit.yaml` can't be
+  read, instead of treating it as "no keywords". Test:
+  `test_title_check_fails_closed_without_coderabbit_config`.
