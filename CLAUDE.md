@@ -1,0 +1,30 @@
+# CLAUDE.md
+
+<!-- handoff:learnings:begin -->
+## Session Learnings (auto-updated by handoff)
+
+### Implicit Rules
+- Stack: Python 3.14 at C:\Python314 (pythonw for background), packages psutil, pywebview, pystray, pillow, hidapi installed with pip --user; no build step
+- Server binds 127.0.0.1:8765; app loads /?app=1 to enable menu bar and grips; plain URL works in browser without them
+- LHM web server on port 8085 (listens on all interfaces despite listenerIp setting); LHM and PawnIO need admin, changes to LHM process need UAC prompt
+- Runtime data files in project folder: settings.json, power_log.jsonl, last_sample.json, icon.ico (regenerated from icon.png at app start)
+- Restart procedure: kill pythonw processes for app.py/server.py, then Start-Process pythonw app.py with WorkingDirectory C:\Users\jason\pc-monitor; index.html served fresh per request, server.py changes need server restart
+- Display scaling about 117 percent: pywebview window units = CSS px times devicePixelRatio
+- User prefers proactive execution, sends many requests mid-turn; report untested parts plainly
+
+### Key Decisions
+- Decision: sensor server separate background process (Startup shortcut 'PC Monitor server' runs pythonw server.py; app.py spawns if port 8765 closed) — Reason: closing window must not lose 1 h temperature history
+- Decision: LibreHardwareMonitor 0.9.6 + PawnIO via winget, elevated autostart through scheduled task 'LibreHardwareMonitor' — Reason: Windows exposes no CPU temp or board fan RPM without kernel driver
+- Decision: fetch LHM data.json over one keep-alive http.client connection — Reason: LHM truncates body when client sends Connection: close
+- Decision: UPS read directly over USB HID (vendor 0x0764, report IDs per NUT cps-hid) with hidapi — Reason: Windows battery driver gives only charge and runtime, not mains voltage or load
+- Decision: temperatures displayed in Fahrenheit, limit 176 F (LIMIT in index.html, TEMP_LIMIT_C=80 in server.py) — Reason: user request; single common sustained-load guideline
+- Decision: temperature readings follow user interval (1-60 s), other stats stay 1 s, issue detection uses live values — Reason: user asked interval for temps only; safety alerts must not lag
+- Decision: all prefs (interval, hidden cards, card layout, window geometry) in settings.json via Origin-checked POST /api/settings — Reason: one store shared by browser page and app window
+- Decision: automatic 300 px fixed-width column packing until card dragged/resized in Edit mode, then manual absolute layout until Reset layout — Reason: user wanted fixed card sizes plus movable/resizable cards
+- Decision: window auto-grows only when card cut off, never shrinks; frameless so resize via page grips calling pywebview api.resize — Reason: user rule 'no dynamic size change unless cards not showing'
+- Decision: stochastic on 15 s high/low/close bars of CPU temp, 14-3-3 — Reason: per-second samples too noisy, 1 min bars too sparse for 1 h window
+- Decision: speed test against speed.cloudflare.com, 25 MB requests, 6 conns down / 4 up, 6 s each, startup + every 2 h + on demand, 20 min retry after failure — Reason: no extra package; larger request sizes rejected
+- Decision: hard shut-off detection = last_sample.json older than boot time AND Kernel-Power 41 logged since — Reason: process cannot tell clean OS shutdown from power loss by itself
+- Decision: power issues on clearing go to permanent power_log.jsonl — Reason: user wants record surviving reboots
+
+<!-- handoff:learnings:end -->
