@@ -71,3 +71,5 @@ workaround. Don't remove a check to get around one.
   `docs/DESIGN.md`, CLAUDE.md and AGENTS.md directly. The owner's repos use a single
   root `best_practices.md` instead, so the rules from each ledger family were distilled
   here and `.coderabbit.yaml` now points at this file.
+- 2026-11-29: `.coderabbit.yaml` set to `drafts: false`. The owner's rule is one CodeRabbit
+  review per PR, on its first non-draft run, with no re-reviews (CLAUDE.md rule 14).

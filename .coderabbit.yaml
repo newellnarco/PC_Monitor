@@ -18,10 +18,9 @@ reviews:
 
   auto_review:
     enabled: true
-    drafts: true                    # review lands while CI runs on a draft
-    # Fleet standard: the opening push is reviewed automatically; later reviews are
-    # requested once per push round with "@coderabbitai review". Each push otherwise
-    # costs a review and lowers the refill rate.
+    drafts: false                   # owner rule: never review drafts
+    # Owner rule (2026-11-29, CLAUDE.md rule 14): CodeRabbit reviews a PR once, on its
+    # first non-draft run. No re-reviews on later pushes, and none requested by hand.
     auto_incremental_review: false
     auto_pause_after_reviewed_commits: 1
     base_branches:

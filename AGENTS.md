@@ -77,3 +77,9 @@
     ledger itself. It holds one rule per ledger family. When a ledger entry starts a new
     family, add that family's rule to `best_practices.md` in the same PR. This replaces the
     part of rule 12 that says `.coderabbit.yaml` points at `ledger.md` and `docs/DESIGN.md`.
+14. **CodeRabbit reviews once per PR** (added 2026-11-29). It runs only on the PR's first
+    non-draft run: never on drafts, and never again on later pushes (`.coderabbit.yaml`:
+    `drafts: false`, `auto_incremental_review: false`; don't ask for a re-review with
+    `@coderabbitai review`). Answer every finding on that review, fixed or explained why not,
+    with tests and ledger entries per rules 4, 7 and 12. When that's done and CI is green with
+    no conflicts, merge. This replaces the "check back on its review later" part of rule 10.

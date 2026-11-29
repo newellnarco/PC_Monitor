@@ -199,3 +199,6 @@ Not yet covered: the workflow wiring itself (checked by running it on this PR).
   `tests/unit/test_check_docs.py::test_every_ledger_family_has_a_best_practices_rule`,
   `test_reviewer_guidelines_file_is_required_and_append_only`,
   `test_rewriting_append_only_doc_fails`, `test_deleting_required_doc_fails[best_practices.md]`.
+- 2026-11-29 (F15): CodeRabbit reviews a PR once, on its first non-draft run. `drafts: false`
+  and `auto_incremental_review: false` in `.coderabbit.yaml` (CLAUDE.md rule 14), replacing
+  the earlier `drafts: true`. Test: `tests/unit/test_check_docs.py::test_coderabbit_reviews_once_not_on_drafts`.

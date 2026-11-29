@@ -109,3 +109,13 @@ def test_every_ledger_family_has_a_best_practices_rule():
     assert families, "no families found in ledger.md"
     missing = sorted(f for f in families if f"### `{f}`" not in rules)
     assert not missing, f"ledger families without a best_practices.md rule: {missing}"
+
+
+def test_coderabbit_reviews_once_not_on_drafts():
+    """CLAUDE.md rule 14: one review per PR, on its first non-draft run."""
+    import re
+    cfg = open(os.path.join(ROOT, ".coderabbit.yaml"), encoding="utf-8").read()
+    assert re.search(r"^\s*drafts:\s*false\b", cfg, re.M)
+    assert re.search(r"^\s*auto_incremental_review:\s*false\b", cfg, re.M)
+    rules = open(os.path.join(ROOT, "best_practices.md"), encoding="utf-8").read()
+    assert "@coderabbitai review" not in rules
