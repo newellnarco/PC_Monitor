@@ -5,10 +5,15 @@ Shows the dashboard with no browser chrome; the page draws its own menu bar
 the system tray. The sensor server runs as a separate background process, so
 closing this window does not interrupt the one-hour temperature history.
 
+Starting the app replaces any copy already running: earlier windows and the
+sensor server from this folder are stopped, then a fresh server is started.
+Diagnostics go to debug.log in this folder.
+
 Run:  pythonw app.py
 """
 import ctypes
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -18,16 +23,76 @@ import time
 
 from ctypes import wintypes
 
+import psutil
 import pystray
 import webview
 from PIL import Image, ImageDraw
 
+from instances import find_previous
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-HOST, PORT = "127.0.0.1", 8765
+HOST, PORT = "127.0.0.1", int(os.environ.get("PC_MONITOR_PORT", 8765))
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
 ICON_FILE = os.path.join(HERE, "icon.ico")
 DEFAULT = {"width": 1100, "height": 820, "x": None, "y": None}
 MIN_SIZE = (360, 300)
+LOG_FILE = os.path.join(HERE, "debug.log")
+
+LOG_LIMIT = 2_000_000
+LOG_FORMAT = "%(asctime)s %(name)s %(levelname)s %(message)s"
+logging.basicConfig(filename=LOG_FILE, encoding="utf-8", level=logging.INFO, format=LOG_FORMAT)
+log = logging.getLogger("app")
+
+
+def rotate_log(path=LOG_FILE, limit=LOG_LIMIT):
+    """Start a new debug.log past `limit` bytes, keeping the previous one as debug.log.1.
+    Call it once earlier copies have exited: on Windows a file another process (or this
+    one) has open cannot be renamed, so this process closes its own handler first."""
+    try:
+        if os.path.getsize(path) <= limit:
+            return False
+    except OSError:
+        return False
+    root = logging.getLogger()
+    for h in list(root.handlers):
+        if isinstance(h, logging.FileHandler) and os.path.abspath(h.baseFilename) == os.path.abspath(path):
+            root.removeHandler(h)
+            h.close()
+    try:
+        os.replace(path, path + ".1")
+        rotated = True
+    except OSError as e:
+        rotated = False
+        failure = e
+    handler = logging.FileHandler(path, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    root.addHandler(handler)
+    if not rotated:
+        log.warning("could not start a new debug.log (%s); still appending", failure)
+    return rotated
+
+
+def stop_previous():
+    """Stop earlier copies of this app (windows and sensor server) running from
+    this folder, so a launch always starts clean. Other Python programs are left alone."""
+    found = find_previous(HERE, os.getpid())
+    for p in found:
+        try:
+            log.info("stopping previous instance pid %d: %s", p.pid, " ".join(p.cmdline()))
+            p.terminate()
+        except psutil.Error:
+            pass
+    gone, alive = psutil.wait_procs(found, timeout=5)
+    for p in alive:
+        try:
+            p.kill()
+        except psutil.Error:
+            pass
+    psutil.wait_procs(alive, timeout=3)
+    for _ in range(20):                 # wait until the port is free again
+        if not server_up():
+            break
+        time.sleep(0.25)
 
 
 def server_up():
@@ -47,10 +112,12 @@ def ensure_server():
     flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     subprocess.Popen([exe, os.path.join(HERE, "server.py")], cwd=HERE,
                      creationflags=flags, close_fds=True)
+    log.info("starting sensor server")
     for _ in range(40):
         if server_up():
             return
         time.sleep(0.25)
+    log.error("sensor server did not open port %d within 10 s", PORT)
 
 
 def load_geometry():
@@ -191,6 +258,12 @@ if __name__ == "__main__":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PCMonitor.Dashboard")
     except Exception:
         pass
+    log.info("app starting (pid %d)", os.getpid())
+    try:
+        stop_previous()
+    except Exception:
+        log.exception("could not stop previous instances")
+    rotate_log()                      # only now: earlier copies had the log open
     ensure_server()
     geo = load_geometry()
     api = Api()
@@ -218,7 +291,9 @@ if __name__ == "__main__":
             api._window.move(geo["x"], geo["y"])
 
     api._window.events.shown += restore_geometry
+    api._window.events.loaded += lambda: log.info("page loaded: %s", api._window.get_current_url())
     webview.start()
+    log.info("window closed")
     try:
         api._tray.stop()
     except Exception:

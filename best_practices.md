@@ -73,3 +73,47 @@ workaround. Don't remove a check to get around one.
   here and `.coderabbit.yaml` now points at this file.
 - 2026-11-29: `.coderabbit.yaml` set to `drafts: false`. The owner's rule is one CodeRabbit
   review per PR, on its first non-draft run, with no re-reviews (CLAUDE.md rule 14).
+- 2026-11-29: Added rules for the new ledger families `layout-interaction` and `process`
+  (below), and two more `page-startup` rules, from the "connecting…" and dragging fixes.
+
+### `page-startup` (added 2026-11-29)
+- The page must recover from a load that stalls or is cut off: the `<head>` watchdog reloads
+  if `window.__pmStarted` is not set within 6 s. Keep `__pmStarted = true` as the last line of
+  the main script.
+- Call pywebview window methods only through `api()`, which is null until the bridge's methods
+  exist. App-window tests run with both `FAKE_PYWEBVIEW` and `FAKE_PYWEBVIEW_LATE`.
+- Only one `server.py` may own the port (exclusive bind). Don't reintroduce `SO_REUSEADDR`.
+
+### `layout-interaction`
+Cards and the app window must stay movable and resizable, and the automatic layout must stay
+on screen.
+- The automatic layout never uses more columns than fit `screen.availWidth`.
+- A guard that refuses moves past a limit must allow moves that don't make things worse, so a
+  layout already past the limit can still be fixed by the user.
+- Layout changes need a test in the "crowded" fixture (small screen, long lists) in
+  `tests/system/test_dashboard.py`, not only at the default size.
+
+### `process`
+Work on the person's PC must not disturb what they are using.
+- Test windows open off screen and close themselves; test servers use `PC_MONITOR_PORT`.
+- Say before restarting the live app (it clears the temperature history).
+- Run `python ci/check_page_js.py` before copying `index.html` to the live install.
+- 2026-11-29: Added rules for the families `instance-control` and `input-validation`, and one
+  more `page-startup` rule, from the CodeRabbit review of PR #2.
+
+### `page-startup` (added 2026-11-29, PR #2 review)
+- Every request awaited before the first update (`/api/settings`, `/api/history`) has a
+  timeout, so a server that never answers cannot keep the page on "connecting…".
+- The main script reaches the `<head>` helpers through `window.` (`window.pmLog`), so ESLint's
+  `no-undef` passes for each script on its own.
+
+### `instance-control`
+- Anything that stops processes matches the script Python actually runs
+  (`instances.script_of`), never any argument on the command line.
+- Rename or delete a file other copies may hold open (`debug.log`) only after they have
+  exited, close this process's own handle first, and log a failure instead of ignoring it.
+
+### `input-validation`
+- Check a request's declared size (`Content-Length`) is within 0..cap before reading the
+  body; a negative length makes `read()` read to the end of the stream.
+- Every POST endpoint keeps the same-origin check.

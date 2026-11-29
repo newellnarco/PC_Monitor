@@ -4,6 +4,30 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PC Monitor</title>
+<script>
+// Runs first: sends this page's errors and console output to debug.log (POST /api/log),
+// and reloads the page if the main script never starts.
+(function () {
+  const send = (level, msg) => {
+    try { fetch('/api/log', {method:'POST', headers:{'Content-Type':'application/json'},
+                             body:JSON.stringify({level, msg:String(msg).slice(0, 3000)})}).catch(() => {}); } catch (e) {}
+  };
+  window.pmLog = send;
+  addEventListener('error', e => send('error', (e.message || 'error') + ' at ' + (e.filename || '') + ':' + (e.lineno || '') + ':' +
+                                     (e.colno || '') + (e.error && e.error.stack ? ' | ' + e.error.stack : '')));
+  addEventListener('unhandledrejection', e => send('error', 'unhandled rejection: ' + ((e.reason && e.reason.stack) || e.reason)));
+  for (const k of ['error', 'warn', 'log']) {
+    const orig = console[k];
+    console[k] = (...a) => { send(k === 'log' ? 'info' : k, a.map(String).join(' ')); orig.apply(console, a); };
+  }
+  send('info', 'page loading ' + location.href + ' · ' + navigator.userAgent);
+  setTimeout(() => {
+    if (window.__pmStarted) return;
+    send('error', 'main script had not started after 6 s (readyState ' + document.readyState + '), reloading');
+    location.reload();
+  }, 6000);
+})();
+</script>
 <style>
   :root {
     --bg:#0d1117; --card:#161b22; --line:#262d36; --text:#e6edf3; --dim:#8b949e;
@@ -22,6 +46,8 @@
   /* app mode: the header doubles as the frameless window's title/menu bar */
   /* the app window always fits its cards and its screen, so it never scrolls */
   html:has(body.app), body.app { overflow:hidden; }
+  /* last resort when the cards cannot fit the screen even at full width: scroll, never cut off */
+  html:has(body.app.tall), body.app.tall { overflow-x:hidden; overflow-y:auto; }
   body.app header { position:sticky; top:0; z-index:5; padding:0 0 0 12px; height:32px;
                     align-items:center; background:#010409; border-bottom:1px solid var(--line); }
   #drag { flex:1; align-self:stretch; display:flex; align-items:center; gap:12px;
@@ -534,6 +560,8 @@ const snap = v => Math.round(v / 10) * 10;
 const boardTop = () => Math.ceil($('board').getBoundingClientRect().top + window.scrollY);
 const roomH = () => APP ? screen.availHeight - boardTop() - PAD : Infinity;
 let autoMinCols = 1;          // fewest columns whose packed height still fits on the screen
+// most columns the screen is wide enough for (the app window can never be wider than its screen)
+const screenCols = () => APP ? Math.max(1, Math.floor((screen.availWidth - 2*PAD + GAP) / (CARD_W + GAP))) : Infinity;
 function autoRects() {
   const small = cards.filter(c => !isHidden(c) && c.dataset.card !== 'temps');
   const temp = isHidden($('tempcard')) ? null : $('tempcard');
@@ -550,9 +578,10 @@ function autoRects() {
     const top = Math.max(0, ...colH);
     return {r, top, total: top + th};
   };
-  const maxN = Math.max(1, small.length);
-  // The window never scrolls, so a layout taller than the screen is not allowed:
-  // use at least as many columns as it takes to fit (this also sets the minimum window width).
+  const maxN = Math.max(1, Math.min(small.length, screenCols()));
+  // A layout taller than the screen is avoided by using more columns (this also sets the
+  // minimum window width), but never more than fit the screen's width: past that the graph
+  // shrinks and, as a last resort, the window scrolls (see layout()).
   autoMinCols = 1;
   while (autoMinCols < maxN && pack(autoMinCols).total > room) autoMinCols++;
   const fitN = Math.floor((window.innerWidth - 2*PAD + GAP + 4) / (CARD_W + GAP));
@@ -606,6 +635,7 @@ function layout() {
     W = Math.max(W, r.x + r.w); H = Math.max(H, r.y + c.offsetHeight);
   }
   $('board').style.width = W + 'px'; $('board').style.height = H + 'px';
+  if (APP) document.body.classList.toggle('tall', H > roomH() + 1);
   $('editbar').style.width = Math.max(W, CARD_W) + 'px';
   draw();
 }
@@ -631,12 +661,17 @@ function dragger(handle, card, onMove) {
   handle.addEventListener('pointermove', e => {
     if (!st) return;
     const r = prefs.layout[card.dataset.card], before = {...r};
+    // how far the cards stick out past the screen, across and down
+    const over = () => APP ? [Math.max(0, $('board').offsetWidth + 2*PAD - screen.availWidth),
+                              Math.max(0, $('board').offsetHeight - roomH())] : [0, 0];
+    const was = over();
     onMove(r, st, e.clientX - st.px, e.clientY - st.py);
     layout();
-    // the window cannot scroll, so the cards together may never outgrow the screen
-    if (APP && ($('board').offsetWidth + 2*PAD > screen.availWidth || $('board').offsetHeight > roomH())) {
-      Object.assign(r, before); layout();
-    }
+    // The cards may not grow wider than the screen, nor taller than it while they fit; once
+    // they are taller than the screen the window scrolls, so height is no longer the limit.
+    // A layout that is already too wide may still be rearranged, if it gets no wider.
+    const now = over();
+    if (now[0] > was[0] || (now[1] > was[1] && was[1] === 0)) { Object.assign(r, before); layout(); }
   });
   const end = () => {
     if (!st) return;
@@ -711,7 +746,8 @@ async function checkDirty() {
 
 // ---------- app window (frameless): menu bar, resize grips, fit-to-cards minimum
 const APP = new URLSearchParams(location.search).has('app');
-const api = () => window.pywebview && window.pywebview.api;
+// the bridge object appears before its methods do; treat it as missing until they exist
+const api = () => window.pywebview && window.pywebview.api && window.pywebview.api.geometry ? window.pywebview.api : null;
 // Smallest window (CSS px) that still shows every visible card in full.
 const minW = () => Math.min(prefs.layout ? $('board').offsetWidth + 2*PAD
                                          : autoMinCols * CARD_W + (autoMinCols - 1) * GAP + 2*PAD, screen.availWidth);
@@ -802,24 +838,29 @@ if (APP) {
   window.addEventListener('pywebviewready', fit);
 }
 
+let lastErr = null;
 async function tick() {
   try {
     const d = await (await fetch('/api/now', {cache:'no-store'})).json();
     if (d.t) {
       render(d); push(d.temps_t, d.temps); legend(); layout();
       lastOk = Date.now();
+      if (lastErr) { window.pmLog('info', 'updates working again'); lastErr = null; }
       const secs = hist.t.length ? hist.t[hist.t.length-1] - hist.t[0] : 0;
       $('span').textContent = hist.t.length + ' samples · ' + (secs >= 60 ? Math.round(secs/60) + ' min' : Math.round(secs) + ' s');
       $('status').className = ''; $('status').textContent = 'live · updated ' + new Date(d.t*1000).toLocaleTimeString();
       await fit(); checkDirty();
     }
   } catch (e) {
+    const why = (e && e.stack) || String(e);
+    if (why !== lastErr) { lastErr = why; console.error('update failed: ' + why); }   // also goes to debug.log
     if (Date.now() - lastOk > 3000) { $('status').className = 'dead'; $('status').textContent = 'monitor server not responding'; }
   }
 }
 (async () => {
   try {
-    const s = await (await fetch('/api/settings', {cache:'no-store'})).json();
+    // bounded, so a server that accepts but never answers cannot stop the updates from starting
+    const s = await (await fetch('/api/settings', {cache:'no-store', signal:AbortSignal.timeout(5000)})).json();
     prefs.interval = s.interval; prefs.hidden = s.hidden || []; prefs.layout = s.layout || null;
     savedKey = prefsKey(); savedGeo = s.window || null;
     $('interval').innerHTML = s.intervals.map(v => `<option value="${v}">${v >= 60 ? v/60 + ' min' : v + ' s'}</option>`).join('');
@@ -828,11 +869,13 @@ async function tick() {
     prefs.top_procs = s.top_procs || 5; prefs.events_shown = s.events_shown || 5;
     $('topprocs').innerHTML = $('evshown').innerHTML = counts;
     $('topprocs').value = prefs.top_procs; $('evshown').value = prefs.events_shown;
-    const h = await (await fetch('/api/history', {cache:'no-store'})).json();
+    const h = await (await fetch('/api/history', {cache:'no-store', signal:AbortSignal.timeout(5000)})).json();
     hist.t = h.t; for (const s of SERIES) hist[s.key] = h[s.key].map(F);
-  } catch (e) {}
+  } catch (e) { window.pmLog('warn', 'could not load settings/history: ' + ((e && e.stack) || e)); }
   hiddenChanged(); legend(); tick(); setInterval(tick, 1000);
 })();
+window.__pmStarted = true;
+window.pmLog('info', 'page started' + (APP ? ' (app window)' : ''));
 </script>
 </body>
 </html>

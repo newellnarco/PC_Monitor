@@ -9,3 +9,6 @@ __pycache__/
 .handoff/
 ci/.build/
 node_modules
+
+# debug output (server, app window and page errors)
+debug.log*
