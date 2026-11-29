@@ -107,3 +107,16 @@ record that family-level test next to the family.
   are on events, never fixed sleeps. Before pushing, run the suite once with a non-default
   `settings.json` present.
 - **Lesson:** A test that passes in CI but fails on the developer's PC is still a broken test.
+
+## 2026-11-29: Follow-up on errors `tick()` catches (see the "two ways" entry above)
+- **Family:** `page-startup`
+- **What's still open:** ESLint catches undefined names, but other run-time errors inside
+  `tick()` (for example a property read on `null`) are still caught and dropped without a trace,
+  as review pointed out.
+- **Done in this PR:** The system tests now also fail on any `console.error` from the page
+  (except the browser's own "Failed to load resource" network lines). I checked this with a
+  `null.x` inside `tick()` plus `console.error(e)` in its `catch`: the test failed with the
+  TypeError and the line number.
+- **Still to do (page change, left to the "connecting…" fix PR to avoid clashing edits to
+  `index.html`):** make `tick()`'s `catch` call `console.error(e)` (and write to the planned
+  debug.log). Once it does, the existing system tests guard the whole class.

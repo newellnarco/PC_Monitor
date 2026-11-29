@@ -95,6 +95,9 @@ def open_page(server, browser):
             ctx.add_init_script(FAKE_PYWEBVIEW)
         page = ctx.new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
+        # errors the page catches itself are only visible if it logs them
+        page.on("console", lambda m: m.type == "error" and not m.text.startswith(
+            "Failed to load resource") and errors.append("console.error: " + m.text))
         page.goto(BASE + ("/?app=1" if app else "/"))
         wait_live(page, errors)
         pages.append(ctx)

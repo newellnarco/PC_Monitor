@@ -188,3 +188,6 @@ Not yet covered: the workflow wiring itself (checked by running it on this PR).
   fixture, F9 a fake `hid` module). The earlier lines are kept because this file is append-only.
 - 2026-11-29: Test fixtures now use explicit factory settings and isolated data files
   (ledger: `test-isolation`).
+- 2026-11-29: F10: the page must report errors it catches itself (for example in `tick()`)
+  through `console.error`. The system tests fail on any page `console.error`. The `index.html`
+  change is part of the "connecting…" fix PR.
