@@ -66,3 +66,9 @@
     your own validation, check the ledger, add any tests and doc updates, and let CI run. If CI
     ("CI passed") is green and there are no merge conflicts, merge without waiting for a human.
     Review findings that are real get fixed first (rules 4 and 7 apply).
+12. **Keep the ledger and review findings in sync.** Every CodeRabbit (or Gemini) finding gets a
+    ledger entry with a family, or is recorded as not valid with the reason, in that PR's
+    "findings index" entry in `ledger.md`. Each ledger entry that came from a review links to the
+    comment. `.coderabbit.yaml` points CodeRabbit at `ledger.md`, `docs/DESIGN.md` and these rules,
+    so its reviews check changes against past failure families. Update that file when a new
+    family needs its own review instruction.

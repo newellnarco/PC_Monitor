@@ -120,3 +120,26 @@ record that family-level test next to the family.
 - **Still to do (page change, left to the "connecting…" fix PR to avoid clashing edits to
   `index.html`):** make `tick()`'s `catch` call `console.error(e)` (and write to the planned
   debug.log). Once it does, the existing system tests guard the whole class.
+
+## 2026-11-29: Design doc gap wording didn't match its own rule (review finding)
+- **Family:** `docs-consistency` (new: project docs that contradict their own rules or each other)
+- **What failed:** `docs/DESIGN.md` said "Tests: none yet" for F7 and F9. The rule in CLAUDE.md
+  says gaps are listed as "Not yet covered".
+- **Fix:** A dated note in DESIGN.md marks F7 and F9 as Not yet covered. The old lines stay,
+  because the file is append-only.
+- **Guarding check:** CodeRabbit now reads CLAUDE.md, DESIGN.md and this ledger as code
+  guidelines (`.coderabbit.yaml`).
+- **Lesson:** When a rule names an exact form, use that form.
+
+## 2026-11-29: CodeRabbit findings index for PR #1 (kept in sync with this ledger)
+Every CodeRabbit finding gets a ledger entry (or "not valid", with the reason), and every
+ledger entry from a review links back to its finding. Later PRs append their own index entry.
+
+| CodeRabbit finding (PR #1) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [tick() swallows runtime errors](https://github.com/newellnarco/PC_Monitor/pull/1#discussion_r4733021619) | Yes. ESLint guard added; logging belongs to the fix PR | "Review found two ways…" + "Follow-up on errors tick() catches" | `page-startup` |
+| [Fail fast when port 8765 is in use](https://github.com/newellnarco/PC_Monitor/pull/1#discussion_r4733021617) | Yes, fixed | "Review found two ways…" | `page-startup` |
+| [Fixtures copy saved user settings](https://github.com/newellnarco/PC_Monitor/pull/1#discussion_r4733053599) | Yes, reproduced and fixed | "Tests depended on the developer's own saved settings" | `test-isolation` |
+| [Sampler child keeps saved interval](https://github.com/newellnarco/PC_Monitor/pull/1#discussion_r4733053607) | Yes, reproduced and fixed | same | `test-isolation` |
+| [Fixed sleeps before reading settings](https://github.com/newellnarco/PC_Monitor/pull/1#discussion_r4733053611) | Yes, fixed | same | `test-isolation` |
+| F7/F9 "Tests: none yet" wording (review body) | Yes, fixed by appending | "Design doc gap wording…" | `docs-consistency` |

@@ -1,0 +1,31 @@
+# CodeRabbit configuration. Reviews use the project's own records so they check
+# changes against past mistakes (ledger.md) and the agreed design (docs/DESIGN.md).
+language: en-US
+reviews:
+  profile: assertive
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Before reviewing, read ledger.md. Each entry has a failure family (for example
+        page-startup, test-isolation, ci-check-accuracy). Flag any change that repeats a
+        family already in the ledger, or that weakens that family's guard test. Name the
+        family in your comment so it can be logged.
+        Check the change against docs/DESIGN.md. A new or changed feature needs a design
+        entry and unit, integration or system tests as applicable (see CLAUDE.md).
+        ledger.md and docs/DESIGN.md are append-only: flag any removed or rewritten line.
+    - path: "tests/**"
+      instructions: |
+        Tests must not depend on the developer's own files or saved settings, and must wait
+        on events rather than fixed sleeps (ledger family test-isolation).
+    - path: "index.html"
+      instructions: |
+        The page script must start in both browser and app-window mode, and must report errors
+        it catches through console.error (ledger family page-startup).
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "ledger.md"
+      - "docs/DESIGN.md"
+      - "CLAUDE.md"
+      - "AGENTS.md"
