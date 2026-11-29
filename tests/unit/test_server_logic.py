@@ -1,0 +1,151 @@
+"""Unit tests for server.py's pure logic: settings validation, sensor parsing,
+issue tracking and the permanent power log."""
+import json
+
+
+# ------------------------------------------------------------ apply_settings
+def test_interval_accepts_only_known_values(srv):
+    srv.apply_settings({"interval": 10})
+    assert srv.settings["interval"] == 10
+    srv.apply_settings({"interval": 7})
+    srv.apply_settings({"interval": "5"})
+    assert srv.settings["interval"] == 10
+
+
+def test_list_lengths_must_be_ints_in_range(srv):
+    srv.apply_settings({"top_procs": 20, "events_shown": 1})
+    assert (srv.settings["top_procs"], srv.settings["events_shown"]) == (20, 1)
+    for bad in (0, 21, 5.0, "5", True, None):
+        srv.apply_settings({"top_procs": bad, "events_shown": bad})
+    assert (srv.settings["top_procs"], srv.settings["events_shown"]) == (20, 1)
+
+
+def test_hidden_cards_filtered_to_known_ids_in_card_order(srv):
+    srv.apply_settings({"hidden": ["temps", "bogus", "cpu"]})
+    assert srv.settings["hidden"] == ["cpu", "temps"]
+    srv.apply_settings({"hidden": "cpu"})          # not a list: ignored
+    assert srv.settings["hidden"] == ["cpu", "temps"]
+
+
+def test_layout_is_sanitised_and_can_be_reset(srv):
+    srv.apply_settings({"layout": {
+        "cpu": {"x": 10.7, "y": 20, "w": 300, "h": 250.2},
+        "gpu": {"x": 0, "y": 0, "w": 300},            # no height: auto
+        "mem": {"x": "1", "y": 0, "w": 300},          # bad type: dropped
+        "nope": {"x": 0, "y": 0, "w": 300},           # unknown card: dropped
+    }})
+    assert srv.settings["layout"] == {
+        "cpu": {"x": 10, "y": 20, "w": 300, "h": 250},
+        "gpu": {"x": 0, "y": 0, "w": 300, "h": None}}
+    srv.apply_settings({"layout": None})
+    assert srv.settings["layout"] is None
+    srv.apply_settings({"layout": {"bad": 1}})        # nothing valid -> automatic
+    assert srv.settings["layout"] is None
+
+
+def test_window_geometry_needs_all_int_fields(srv):
+    srv.apply_settings({"window": {"x": 1, "y": 2, "width": 800, "height": 600, "extra": 9}})
+    assert srv.settings["window"] == {"x": 1, "y": 2, "width": 800, "height": 600}
+    srv.apply_settings({"window": {"x": 1, "y": 2, "width": 800}})
+    assert srv.settings["window"]["height"] == 600
+
+
+def test_unrelated_keys_leave_settings_alone(srv):
+    before = dict(srv.settings)
+    srv.apply_settings({"something": 1})
+    assert srv.settings == before
+
+
+# ------------------------------------------------------------ small helpers
+def test_num_parses_or_returns_none(srv):
+    assert srv._num("12.5") == 12.5
+    assert srv._num("[N/A]") is None
+
+
+def test_span_and_fahrenheit(srv):
+    assert srv._span(45) == "45 s"
+    assert srv._span(600) == "10 min"
+    assert srv._fmt_f(80) == "176 °F"
+    assert srv._fmt_f(0) == "32 °F"
+
+
+def test_event_categories(srv):
+    assert srv._event_cat("nvlddmkm", "") == "Video card"
+    assert srv._event_cat("Display", "") == "Video card"
+    assert srv._event_cat("Microsoft-Windows-WHEA-Logger", "A processor error") == "CPU"
+    assert srv._event_cat("Microsoft-Windows-WHEA-Logger", "PCI Express error") == "Motherboard"
+    assert srv._event_cat("Microsoft-Windows-Kernel-Processor-Power", "") == "CPU"
+    assert srv._event_cat("Microsoft-Windows-Kernel-Thermal", "") == "CPU"
+    assert srv._event_cat("Microsoft-Windows-Kernel-Power", "") == "Power"
+    assert srv._event_cat("ACPI", "") == "Motherboard"
+    assert srv._event_cat("Something", "") == "System"
+
+
+# ------------------------------------------------------------ LHM tree parsing
+LHM_TREE = {"Text": "Sensor", "Children": [{"Text": "OFFICE", "Children": [
+    {"Text": "AMD Ryzen 7", "ImageURL": "images_icon/cpu.png", "Children": [
+        {"Text": "Temperatures", "ImageURL": "images_icon/temperature.png", "Children": [
+            {"Text": "Core (Tctl/Tdie)", "Type": "Temperature", "Value": "61,5 °C"}]}]},
+    {"Text": "ASUS Board", "ImageURL": "images_icon/mainboard.png", "Children": [
+        {"Text": "Nuvoton", "ImageURL": "images_icon/chip.png", "Children": [
+            {"Text": "System", "Type": "Temperature", "Value": "34.0 °C"},
+            {"Text": "CPU Fan", "Type": "Fan", "Value": "1200 RPM"},
+            {"Text": "Pump", "Type": "Fan", "Value": "-"}]}]}]}]}
+
+
+def test_lhm_walk_extracts_temps_and_fans(srv):
+    temps, fans = [], []
+    srv._lhm_walk(LHM_TREE, [], set(), temps, fans)
+    assert temps == [
+        {"name": "Core (Tctl/Tdie)", "hw": "AMD Ryzen 7", "value": 61.5, "cpu": True},
+        {"name": "System", "hw": "ASUS Board", "value": 34.0, "cpu": False}]
+    assert fans == [{"name": "CPU Fan", "hw": "ASUS Board", "rpm": 1200.0}]
+
+
+# ------------------------------------------------------------ issue tracking
+def test_issue_waits_for_hold_time(srv):
+    found = {"cpu_temp": ("CPU", "warn", "hot", 3)}
+    assert srv.track_issues(100, found) == []
+    assert srv.track_issues(102, found) == []
+    active = srv.track_issues(103, found)
+    assert [(i["id"], i["since"]) for i in active] == [("cpu_temp", 100)]
+
+
+def test_issue_that_flickers_off_restarts_its_hold(srv):
+    found = {"x": ("CPU", "warn", "m", 3)}
+    srv.track_issues(100, found)
+    srv.track_issues(101, {})
+    assert srv.track_issues(103, found) == []
+
+
+def test_errors_sort_before_warnings(srv):
+    found = {"a": ("CPU", "warn", "w", 0), "b": ("CPU", "error", "e", 0)}
+    assert [i["id"] for i in srv.track_issues(100, found)] == ["b", "a"]
+
+
+def test_cleared_issue_goes_to_recent_log_and_disk(srv):
+    srv.track_issues(100, {"net_offline": ("Network", "error", "No internet", 0)})
+    srv.track_issues(160, {})
+    assert srv.issue_log[0]["id"] == "net_offline" and srv.issue_log[0]["end"] == 160
+    with open(srv.ISSUE_LOG_FILE, encoding="utf-8") as f:
+        assert json.loads(f.readline())["msg"] == "No internet"
+
+
+def test_cleared_power_issue_goes_to_permanent_power_log(srv):
+    srv.track_issues(100, {"power_battery": ("Power", "error", "On battery", 0)})
+    srv.track_issues(400, {})
+    assert not srv.issue_log
+    entry = srv.power_log[0]
+    assert entry["msg"] == "On battery — lasted 5 min" and entry["end"] == 100
+    with open(srv.POWER_LOG_FILE, encoding="utf-8") as f:
+        assert json.loads(f.readline())["sev"] == "error"
+
+
+# ------------------------------------------------------------ test isolation
+def test_fixture_starts_from_factory_defaults_not_saved_settings(srv):
+    """Family `test-isolation`: a developer's own settings.json (loaded when server.py
+    is imported) must never change what the tests see."""
+    from conftest import FACTORY_SETTINGS
+    assert srv.settings == FACTORY_SETTINGS
+    assert srv.SETTINGS_FILE != srv.os.path.join(srv.HERE, "settings.json")
+    assert srv.POWER_LOG_FILE != srv.os.path.join(srv.HERE, "power_log.jsonl")

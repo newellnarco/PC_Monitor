@@ -1,0 +1,50 @@
+"""Shared fixtures. Tests import the app modules straight from the repo root."""
+import copy
+import os
+import sys
+import types
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import server  # noqa: E402
+
+# Factory defaults, written out rather than copied from server.settings: importing
+# server.py loads the developer's own settings.json, which must not leak into tests.
+FACTORY_SETTINGS = {"interval": 1, "hidden": [], "window": None, "layout": None,
+                    "top_procs": 5, "events_shown": 5}
+
+
+@pytest.fixture
+def srv(tmp_path, monkeypatch):
+    """server module with its data files pointed at a temp folder and state reset."""
+    for name, fname in (("SETTINGS_FILE", "settings.json"), ("LAST_FILE", "last_sample.json"),
+                        ("ISSUE_LOG_FILE", "event_log.jsonl"),
+                        ("POWER_LOG_FILE", "power_log.jsonl")):
+        monkeypatch.setattr(server, name, str(tmp_path / fname))
+    server.settings.clear()
+    server.settings.update(copy.deepcopy(FACTORY_SETTINGS))
+    server._pending.clear()
+    server._active.clear()
+    server.issue_log.clear()
+    server.power_log.clear()
+    server.history.clear()
+    server.latest.clear()
+    server.speed_now.clear()
+    yield server
+
+
+@pytest.fixture
+def app_module(tmp_path, monkeypatch):
+    """app.py imported with pywebview and pystray stubbed (they need a desktop)."""
+    monkeypatch.setitem(sys.modules, "webview", types.ModuleType("webview"))
+    monkeypatch.setitem(sys.modules, "pystray", types.ModuleType("pystray"))
+    sys.modules.pop("app", None)
+    import app
+    monkeypatch.setattr(app, "SETTINGS_FILE", str(tmp_path / "settings.json"))
+    monkeypatch.setattr(app, "ICON_FILE", str(tmp_path / "icon.ico"))
+    yield app
+    sys.modules.pop("app", None)

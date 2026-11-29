@@ -1,0 +1,68 @@
+# CodeRabbit configuration for newellnarco/PC_Monitor.
+# Follows the owner's fleet standard (AlienInterface templates/coderabbit, as used in
+# max4, MAX3 and netsniff). Coding standards live in the repo-root best_practices.md,
+# which holds one rule per ledger.md failure family. A new ledger family gets its rule
+# there in the same PR (CLAUDE.md rule 12), so the reviewer checks every change against
+# the mistakes already made.
+language: en-US
+
+reviews:
+  profile: chill                    # few, high-confidence findings
+  high_level_summary: true
+  poem: false
+  request_changes_workflow: false
+
+  pre_merge_checks:
+    docstrings:
+      mode: "off"                   # the app has no docstring convention
+
+  auto_review:
+    enabled: true
+    drafts: false                   # owner rule: never review drafts
+    # Owner rule (2026-11-29, CLAUDE.md rule 14): CodeRabbit reviews a PR once, on its
+    # first non-draft run. No re-reviews on later pushes, and none requested by hand.
+    auto_incremental_review: false
+    auto_pause_after_reviewed_commits: 1
+    base_branches:
+      - "^main$"
+      - "^claude/.*"
+    ignore_usernames:
+      - "github-actions[bot]"
+      - "dependabot[bot]"
+      - "renovate[bot]"
+    ignore_title_keywords:
+      - "docs:"
+      - "docs("
+      - "[skip review]"
+      - "[no review]"
+      - "WIP"
+
+  # Negatives only: one positive pattern turns the list into an allowlist.
+  # Documents take the fast docs-only CI path (ci/check_docs.py) and are not
+  # line-reviewed; best_practices.md reaches the reviewer through knowledge_base.
+  path_filters:
+    - "!**/*.md"
+    - "!**/*.txt"
+    - "!**/*.pdf"
+    - "!**/*.png"
+    - "!**/*.jpg"
+    - "!**/*.gif"
+    - "!LICENSE"
+
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Apply best_practices.md. Name the ledger family (page-startup, test-isolation,
+        ci-check-accuracy, docs-consistency, tooling-access) in each finding so it can
+        be logged in ledger.md.
+
+knowledge_base:
+  opt_out: false
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "best_practices.md"
+  learnings:
+    scope: local
+  pull_requests:
+    scope: local

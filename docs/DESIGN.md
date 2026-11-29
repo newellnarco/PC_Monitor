@@ -1,0 +1,204 @@
+# PC Monitor design
+
+This is the design record for PC Monitor. Every feature is described here **before** it is
+built, together with the tests that check it. Code is then built and tested against this
+design.
+
+**This file is append-only.** Don't delete or rewrite earlier text. When a design changes,
+add a dated entry under the feature's *Changes* list (or under [Change log](#change-log))
+saying what changed and why. Failures and their fixes go in [`../ledger.md`](../ledger.md).
+
+Test levels:
+- **Unit**: `tests/unit/`, pure functions with no network or browser.
+- **Integration**: `tests/integration/`, real sockets and threads inside the Python code
+  (HTTP handler, sampler loop with fake sensor feeds).
+- **System**: `tests/system/`, the real `server.py` plus the dashboard in Chrome, as a web
+  page and as the app window (with a stand-in for pywebview's window API).
+- **Static**: CI lint job (`py_compile`, `ruff --select E9,F`, `node --check` of the page script).
+
+Run everything: `pip install pytest psutil pillow playwright` then `python -m pytest tests`.
+
+---
+
+## F1. Sensor server and HTTP API (`server.py`)
+Runs in the background on `127.0.0.1:8765`, separate from the window, so closing the window
+keeps the hour of history.
+- `GET /` and `/index.html` serve `index.html`, read fresh on every request.
+- `GET /api/now` returns the latest snapshot (see F3). It is `{}` until the first sample.
+- `GET /api/history` returns `{t, gpu, cpu, zone}` for the last hour only.
+- `GET /api/settings` returns the settings plus `intervals` and `list_max`.
+- `POST /api/settings` and `POST /api/speedtest` are accepted only with no `Origin` or one
+  from `127.0.0.1:8765` or `localhost:8765`. Anything else gets a 403. Bad JSON gets a 400.
+- Unknown paths get a 404.
+
+Tests: integration `test_http_api.py` (all of the points above). System `test_server_api_is_up`.
+
+## F2. Settings store
+One store, `settings.json`, shared by the browser page and the app window.
+- `interval` must be one of 1, 2, 5, 10, 30 or 60 s.
+- `top_procs` and `events_shown` must be ints from 1 to 20 (bools are rejected).
+- `hidden` is filtered to known card ids and kept in card order.
+- `layout` is per card `{x, y, w, h|None}`, with values turned into ints and bad entries
+  dropped. `None`, or nothing valid, means automatic layout.
+- `window` needs int `x`, `y`, `width` and `height`.
+- Bad values are ignored and the previous value stays.
+
+Tests: unit `test_server_logic.py::test_interval_*`, `test_list_lengths_*`, `test_hidden_*`,
+`test_layout_*`, `test_window_*`, `test_unrelated_*`. Integration `test_settings_post_*`.
+System `test_dropdowns_save_settings`, `test_hide_card_save_and_show_again`.
+
+## F3. Sampler snapshot
+Every second it publishes CPU, GPU (nvidia-smi), memory with the top processes grouped by
+name, fans, temperatures, network, power/UPS and issues. Temperatures are re-read on the
+user's interval and everything else stays at 1 s. The board's "System" sensor from LHM takes
+priority over the ACPI zone. A GPU fan with no LHM row gets a "GPU fan" row from nvidia-smi.
+The last readings go to `last_sample.json` every 2 s as a black box.
+
+Tests: integration `test_sampler.py::test_sampler_snapshot_and_issues` (snapshot shape,
+temperature priority, GPU fan row, battery, black-box file). System
+`test_page_goes_live_and_renders_every_card`.
+Not yet covered: the temperature interval other than 1 s, per-process grouping and network rates.
+
+## F4. Issue detection and tracking
+A condition becomes an active issue once it has held for its hold time. A condition that
+flickers off restarts its hold. Errors sort before warnings, then by start time. When an issue
+clears, it moves to the recent list and `event_log.jsonl`. Power issues (`power_*`) go to the
+permanent `power_log.jsonl` with how long they lasted. Thresholds: 80 °C (176 °F) for CPU,
+GPU and board temperature warnings, an error above 95 °C for the CPU and 90 °C for the GPU,
+a battery warning under 30 % and an error under 15 %, and more as listed in `sampler()`.
+
+Tests: unit `test_issue_*`, `test_errors_sort_*`, `test_cleared_*`. Integration
+`test_sampler.py` (battery, low battery, GPU temp error, CPU temp warn, offline after 5 s, no
+LHM warning when LHM is fresh).
+Not yet covered: UPS voltage and load, throttling, a stopped pump or fan, VRAM.
+
+## F5. LibreHardwareMonitor parsing
+Walks LHM's `data.json` tree for Temperature and Fan sensors, handles comma decimals, records
+the hardware name and whether a sensor sits under a CPU node, and skips non-numeric values.
+The CPU temperature is the first of package, tctl, core max and core average, otherwise the
+highest CPU sensor. It uses one keep-alive connection, because LHM truncates on Connection: close.
+
+Tests: unit `test_lhm_walk_extracts_temps_and_fans`.
+Not yet covered: the CPU-temp pick order in `lhm_loop`.
+
+## F6. Windows event log (hardware faults)
+System-log errors and warnings from the last 14 days, from WHEA, nvlddmkm, Display,
+Kernel-Power and similar sources, are sorted into Video card, CPU, Motherboard, Power and System.
+
+Tests: unit `test_event_categories`. The PowerShell query itself has no test yet.
+
+## F7. Hard shut-off detection
+The machine was hard shut off if `last_sample.json` is older than the boot time **and** a
+Kernel-Power 41 event is logged since. In that case the last readings are written to the power log.
+Tests: none yet (needs a Windows event-log fixture).
+
+## F8. Internet speed test
+Runs against speed.cloudflare.com with 25 MB requests, 6 connections down and 4 up, 6 s each
+way. It runs at startup, every 2 h and on demand, and retries 20 min after a failure.
+Tests: integration `test_speedtest_post_triggers_a_run` (the on-demand trigger only).
+The measurement has no test, because CI shouldn't depend on internet speed.
+
+## F9. UPS over USB HID
+Reads a CyberPower unit (0x0764) using NUT cps-hid report IDs: input and output voltage, load,
+watts, runtime and on-mains status.
+Tests: none yet (needs a fake `hid` module).
+
+## F10. Dashboard page (`index.html`)
+- On load it fetches settings and history, then polls `/api/now` every second. The status
+  shows "live · updated …". If the server doesn't answer for 3 s, it shows "monitor server not
+  responding" in red, and it recovers by itself.
+- Every card renders (Events, Power, Network, CPU, Video card, Memory, Fans, Temperature graph).
+  The CPU, Memory and Network cards show numbers.
+- The Interval, top-N and events-shown drop-downs save at once and survive a reload.
+- Helpers: `n`, `F`, `tempColor` (dim, normal, warn at 158 °F or more, bad above 176 °F),
+  `mbps`, `rate`, `dur` and `esc`.
+
+Tests: static `node --check`. System `test_page_goes_live_and_renders_every_card[browser]`,
+`test_status_turns_red_when_server_stops_answering`, `test_dropdowns_save_settings`,
+`test_page_helpers`.
+
+## F11. App window and Edit mode (`?app=1`)
+The window is frameless, with its own menu bar (Edit, Save, minimize, maximize, close) and
+resize grips that call the pywebview API. In Edit mode cards can be hidden and shown again,
+dragged and resized. Save stores the hidden cards, layout, list lengths and window geometry.
+The window grows only when a card would be cut off. Cards are packed into 300 px columns until
+the user drags one.
+
+Tests: system `test_page_goes_live_and_renders_every_card[app-window]`,
+`test_hide_card_save_and_show_again`, `test_app_menu_buttons_call_the_window`.
+Not yet covered: dragging and resizing cards, Reset layout, fit-to-cards window sizing.
+
+## F12. Desktop launcher (`app.py`)
+It starts `server.py` if port 8765 is closed and opens the window at the saved geometry, or at
+the default if the saved one is missing or bad. The icon comes from `icon.png` (cropped to a
+square, 256 px, written to `.ico`), with a drawn fallback. Window size is clamped to between
+`MIN_SIZE` and the monitor's work area. Maximize and restore toggle. Minimize goes to the tray,
+and Exit stops the tray.
+
+Tests: unit `test_app_logic.py` (geometry, icon, port check, clamping, maximize/restore,
+minimize/restore/close).
+Not yet covered: the real pywebview and Win32 calls (they need a desktop session).
+
+## F13. Temperature graph
+One hour of CPU, GPU and board temperatures in °F, with a hover tooltip and series toggles.
+It also draws a stochastic oscillator of CPU temperature, computed on 15 s high/low/close bars
+with 14-3-3 settings.
+Tests: system `test_page_goes_live_and_renders_every_card` (samples accumulate with no errors).
+Not yet covered: the stochastic values.
+
+## F14. Development process (CI)
+Every change goes through a PR. CI (`.github/workflows/ci.yml`) runs the lint job on Ubuntu and
+the full pytest suite (unit, integration and system) on Windows with Python 3.14 and Chrome.
+
+---
+
+## Change log
+- 2026-11-29: Wrote this document covering the features that already existed (F1 to F13) and
+  added F14. Tests were added for the parts marked as covered. The "Not yet covered" notes list
+  the known gaps.
+- 2026-11-29: F10 and F14 now include ESLint on the page script (`no-undef` and related
+  rules) in the lint job, because `tick()` catches its own errors and the browser tests can't
+  see them (see ledger.md). The system tests also refuse to run against a server that is
+  already using port 8765 in CI.
+
+## F15. CI paths and PR rules (added 2026-11-29)
+- A `changes` job compares the change with its base (the PR base, or the previous commit on a
+  push) using `ci/check_docs.py classify`. If every file is a document, `docs_only=true`.
+- `Docs check` always runs and checks the changed documents: UTF-8 with no NUL bytes, or the
+  right signature for binary docs, no merge-conflict markers, no active content outside code
+  spans, size limits, required docs still present, and no removed lines in `ledger.md` or
+  `docs/DESIGN.md`.
+- `Lint and syntax` and the Windows test job are skipped only when `docs_only=true`. A manual
+  run always runs everything.
+- `CI passed` fails if any job failed or was cancelled, or if lint or tests were skipped for a
+  change that isn't docs-only.
+- PR rules: one non-draft PR at a time, fold non-conflicting drafts in, delete the branch when
+  the PR closes.
+
+Tests: unit `tests/unit/test_check_docs.py` (classification, including that any single code file
+forces the full suite; clean docs pass; scripts, javascript: links, conflict markers, bad UTF-8,
+NUL bytes, bad image signature, edits to append-only files and deleting a required doc all fail).
+Not yet covered: the workflow wiring itself (checked by running it on this PR).
+
+## Change log (continued)
+- 2026-11-29: Added F15, a fast docs-only CI path plus a summary "CI passed" check, and the
+  one-open-PR and delete-branch rules, at the person's request, to cut CI time on docs changes.
+- 2026-11-29: Review note: F7 (hard shut-off detection) and F9 (UPS over USB HID) have no tests
+  yet. Read their "Tests: none yet" lines as **Not yet covered** (F7 needs a Windows event-log
+  fixture, F9 a fake `hid` module). The earlier lines are kept because this file is append-only.
+- 2026-11-29: Test fixtures now use explicit factory settings and isolated data files
+  (ledger: `test-isolation`).
+- 2026-11-29: F10: the page must report errors it catches itself (for example in `tick()`)
+  through `console.error`. The system tests fail on any page `console.error`. The `index.html`
+  change is part of the "connecting…" fix PR.
+- 2026-11-29 (F15): CodeRabbit's guideline file is now the repo-root `best_practices.md`,
+  matching the owner's other repos, instead of `ledger.md`/DESIGN.md/CLAUDE.md/AGENTS.md.
+  It holds one rule per ledger family and is a required, append-only doc in the docs check.
+  `.coderabbit.yaml` follows the fleet standard (chill profile, drafts reviewed, one
+  review per push round, docs excluded from line review). Tests:
+  `tests/unit/test_check_docs.py::test_every_ledger_family_has_a_best_practices_rule`,
+  `test_reviewer_guidelines_file_is_required_and_append_only`,
+  `test_rewriting_append_only_doc_fails`, `test_deleting_required_doc_fails[best_practices.md]`.
+- 2026-11-29 (F15): CodeRabbit reviews a PR once, on its first non-draft run. `drafts: false`
+  and `auto_incremental_review: false` in `.coderabbit.yaml` (CLAUDE.md rule 14), replacing
+  the earlier `drafts: true`. Test: `tests/unit/test_check_docs.py::test_coderabbit_reviews_once_not_on_drafts`.

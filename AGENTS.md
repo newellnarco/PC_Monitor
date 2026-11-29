@@ -28,3 +28,58 @@
 - Decision: power issues on clearing go to permanent power_log.jsonl — Reason: user wants record surviving reboots
 
 <!-- handoff:learnings:end -->
+- Decision: every change goes through a PR on a branch, never a direct push to main; CI (.github/workflows/ci.yml: ruff + py_compile, node --check of index.html script, Windows smoke test that starts server.py and waits for the page to show 'live') must pass first — Reason: user rule; catches regressions like the page stuck on 'connecting...'
+
+## Development process (standing rules, append-only)
+1. **Read `ledger.md` first** before starting any change, so you don't repeat a past mistake.
+2. **Design first.** Before building anything, describe it in `docs/DESIGN.md` (new feature
+   section, or a dated *Changes* note on an existing one), including the tests that will check it.
+3. **Tests from the design.** Write the unit (`tests/unit`), integration (`tests/integration`)
+   and system (`tests/system`) tests that apply, then build against the design and test against it.
+   Every present feature must have CI coverage, and gaps are listed in DESIGN.md as "Not yet covered".
+4. **Every failure gets a test and a ledger entry.** When something breaks (bug, regression, CI
+   failure), add a test that fails without the fix, at the right level, and append an entry to
+   `ledger.md` (family, what failed, root cause, fix, guarding test, lesson).
+5. **Append, don't remove.** `docs/DESIGN.md` and `ledger.md` are append-only, with dated notes
+   on what changed and why.
+6. **PR for every change**, never a direct push to main. CI (`.github/workflows/ci.yml`) must be
+   green before it counts as done. Run locally with `python -m pytest tests`
+   (needs `pytest psutil pillow playwright`, and Chrome).
+7. **Test the family, not just the bug.** Every ledger entry is tagged with a failure family.
+   When a failure becomes a test, read the ledger entries in the same family first and write a
+   test that guards the whole family where you can, then record it in the ledger's family table.
+8. **One PR open at a time.** At most one non-draft PR is open. Drafts are fine. Before
+   opening or readying a PR, fold any draft that doesn't conflict into it, to cut pushes and CI
+   runs. Delete the branch when its PR is merged or closed.
+9. **Docs-only changes take the fast path.** If every changed file is a document (md, txt, rst,
+   pdf, doc/docx, png/jpg/gif, LICENSE; see `ci/check_docs.py`), CI runs only the "Docs check".
+   That check makes sure the documents are valid UTF-8 or have the right file signature, have no
+   conflict markers or active content (script, iframe, javascript: links), that required docs
+   still exist, and that `ledger.md` and `docs/DESIGN.md` only gained lines. One code file in the
+   change, including HTML, SVG, workflow or config files, runs the full suite. "CI passed" is the
+   single check that sums up all the jobs.
+10. **Review bots.** After opening or updating a PR, check whether CodeRabbit or Gemini will
+    review it. If a review won't start within 5 minutes, go ahead without it. If CodeRabbit is
+    still running after 20 minutes and CI is green, merge, then check back on its review later
+    and fix anything real in a follow-up PR.
+11. **Merging.** PRs are opened under the owner's GitHub username. When the work is built, run
+    your own validation, check the ledger, add any tests and doc updates, and let CI run. If CI
+    ("CI passed") is green and there are no merge conflicts, merge without waiting for a human.
+    Review findings that are real get fixed first (rules 4 and 7 apply).
+12. **Keep the ledger and review findings in sync.** Every CodeRabbit (or Gemini) finding gets a
+    ledger entry with a family, or is recorded as not valid with the reason, in that PR's
+    "findings index" entry in `ledger.md`. Each ledger entry that came from a review links to the
+    comment. `.coderabbit.yaml` points CodeRabbit at `ledger.md`, `docs/DESIGN.md` and these rules,
+    so its reviews check changes against past failure families. Update that file when a new
+    family needs its own review instruction.
+13. **CodeRabbit reads `best_practices.md`** (added 2026-11-29). CodeRabbit's guideline file is
+    the repo-root `best_practices.md` (same convention as the owner's other repos), not the
+    ledger itself. It holds one rule per ledger family. When a ledger entry starts a new
+    family, add that family's rule to `best_practices.md` in the same PR. This replaces the
+    part of rule 12 that says `.coderabbit.yaml` points at `ledger.md` and `docs/DESIGN.md`.
+14. **CodeRabbit reviews once per PR** (added 2026-11-29). It runs only on the PR's first
+    non-draft run: never on drafts, and never again on later pushes (`.coderabbit.yaml`:
+    `drafts: false`, `auto_incremental_review: false`; don't ask for a re-review with
+    `@coderabbitai review`). Answer every finding on that review, fixed or explained why not,
+    with tests and ledger entries per rules 4, 7 and 12. When that's done and CI is green with
+    no conflicts, merge. This replaces the "check back on its review later" part of rule 10.

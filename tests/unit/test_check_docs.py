@@ -1,0 +1,121 @@
+"""Unit tests for ci/check_docs.py: docs-only classification and document checks."""
+import os
+import subprocess
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SCRIPT = os.path.join(ROOT, "ci", "check_docs.py")
+sys.path.insert(0, os.path.join(ROOT, "ci"))
+from check_docs import APPEND_ONLY, REQUIRED  # noqa: E402
+
+
+def sh(repo, *args):
+    return subprocess.run(args, cwd=repo, capture_output=True, text=True)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    sh(tmp_path, "git", "init", "-q")
+    sh(tmp_path, "git", "config", "user.email", "t@example.com")
+    sh(tmp_path, "git", "config", "user.name", "t")
+    for p in REQUIRED + ["server.py"]:
+        os.makedirs(os.path.dirname(tmp_path / p) or tmp_path, exist_ok=True)
+        (tmp_path / p).write_text("line one\n", encoding="utf-8")
+    sh(tmp_path, "git", "add", "-A")
+    sh(tmp_path, "git", "commit", "-qm", "base")
+    return tmp_path
+
+
+def commit(repo, files=None, delete=()):
+    for p, data in (files or {}).items():
+        os.makedirs(os.path.dirname(repo / p) or repo, exist_ok=True)
+        (repo / p).write_bytes(data if isinstance(data, bytes) else data.encode())
+    for p in delete:
+        os.remove(repo / p)
+    sh(repo, "git", "add", "-A")
+    sh(repo, "git", "commit", "-qm", "change")
+
+
+def run(repo, mode):
+    r = subprocess.run([sys.executable, SCRIPT, mode, "HEAD~1", "HEAD"], cwd=repo,
+                       capture_output=True, text=True)
+    return r.returncode, r.stdout
+
+
+def test_docs_only_change_is_classified_docs(repo):
+    commit(repo, {"README.md": "line one\nmore\n", "notes/a.txt": "hi\n"})
+    assert run(repo, "classify")[1].strip() == "docs_only=true"
+
+
+@pytest.mark.parametrize("path", ["server.py", "index.html", ".github/workflows/ci.yml",
+                                  "icon.svg", "tool.ps1"])
+def test_any_code_file_means_full_suite(repo, path):
+    commit(repo, {"README.md": "line one\nmore\n", path: "x\n"})
+    assert run(repo, "classify")[1].strip() == "docs_only=false"
+
+
+def test_clean_docs_pass(repo):
+    commit(repo, {"README.md": "line one\nUse `<script>` tags with care.\n"
+                                "Plain prose about javascript: links and onload= is fine.\n",
+                  "ledger.md": "line one\nnew entry\n", "pic.png": b"\x89PNG\r\n\x1a\n...."})
+    assert run(repo, "check")[0] == 0
+
+
+@pytest.mark.parametrize("files,expect", [
+    ({"README.md": "line one\n<script>alert(1)</script>\n"}, "active content"),
+    ({"README.md": "[x](javascript:alert(1))\n"}, "active content"),
+    ({"README.md": '<a href="javascript:alert(1)">x</a>\n'}, "active content"),
+    ({"README.md": '<img src=x onerror="alert(1)">\n'}, "active content"),
+    ({"README.md": "a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> x\n"}, "merge-conflict"),
+    ({"README.md": b"bad \xff\xfe bytes"}, "UTF-8"),
+    ({"README.md": b"nul\x00byte"}, "NUL"),
+    ({"pic.png": b"not a png"}, "signature"),
+    ({"ledger.md": "rewritten\n"}, "append-only"),
+    ({"docs/DESIGN.md": "something else\n"}, "append-only"),
+])
+def test_bad_docs_fail(repo, files, expect):
+    commit(repo, files)
+    code, out = run(repo, "check")
+    assert code == 1 and expect in out
+
+
+@pytest.mark.parametrize("path", REQUIRED)
+def test_deleting_required_doc_fails(repo, path):
+    commit(repo, delete=[path])
+    code, out = run(repo, "check")
+    assert code == 1 and "required document" in out
+
+
+def test_reviewer_guidelines_file_is_required_and_append_only():
+    assert "best_practices.md" in REQUIRED and "best_practices.md" in APPEND_ONLY
+
+
+@pytest.mark.parametrize("path", APPEND_ONLY)
+def test_rewriting_append_only_doc_fails(repo, path):
+    commit(repo, {path: "replaced\n"})
+    code, out = run(repo, "check")
+    assert code == 1
+
+
+def test_every_ledger_family_has_a_best_practices_rule():
+    """CLAUDE.md rule 13: each ledger family has a rule in the file CodeRabbit reads."""
+    import re
+    ledger = open(os.path.join(ROOT, "ledger.md"), encoding="utf-8").read()
+    rules = open(os.path.join(ROOT, "best_practices.md"), encoding="utf-8").read()
+    families = set(re.findall(r"\*\*Family:\*\*\s*`([a-z-]+)`", ledger))
+    families |= set(re.findall(r"^\| `([a-z-]+)` \|", ledger, re.M))
+    assert families, "no families found in ledger.md"
+    missing = sorted(f for f in families if f"### `{f}`" not in rules)
+    assert not missing, f"ledger families without a best_practices.md rule: {missing}"
+
+
+def test_coderabbit_reviews_once_not_on_drafts():
+    """CLAUDE.md rule 14: one review per PR, on its first non-draft run."""
+    import re
+    cfg = open(os.path.join(ROOT, ".coderabbit.yaml"), encoding="utf-8").read()
+    assert re.search(r"^\s*drafts:\s*false\b", cfg, re.M)
+    assert re.search(r"^\s*auto_incremental_review:\s*false\b", cfg, re.M)
+    rules = open(os.path.join(ROOT, "best_practices.md"), encoding="utf-8").read()
+    assert "@coderabbitai review" not in rules

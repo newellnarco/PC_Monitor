@@ -1,0 +1,132 @@
+name: CI
+
+# Docs-only changes (md, txt, rst, pdf, docx, images... see ci/check_docs.py) run
+# just the fast "Docs check". Any other file in the change, even one, runs the
+# full suite. "CI passed" sums up all jobs; it is the one check to require on main.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Classify change
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      base: ${{ steps.base.outputs.base }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: base
+        name: Find the commit to compare with
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          base="${PR_BASE:-$PUSH_BEFORE}"
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            base=$(git rev-parse HEAD~1 2>/dev/null || git hash-object -t tree /dev/null)
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - id: classify
+        name: Docs only?
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          else
+            python3 ci/check_docs.py classify "${{ steps.base.outputs.base }}" HEAD >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
+  docs:
+    name: Docs check
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Documents are valid, safe, and append-only records only grew
+        run: python3 ci/check_docs.py check "${{ needs.changes.outputs.base }}" HEAD
+
+  lint:
+    name: Lint and syntax
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install ruff
+        run: pip install ruff
+      - name: Python syntax
+        run: python -m py_compile app.py server.py ci/check_page_js.py ci/check_docs.py
+      - name: Ruff (syntax errors and pyflakes, e.g. undefined names)
+        run: ruff check --select E9,F --output-format=github app.py server.py ci tests
+      - name: Install ESLint
+        run: npm install --no-save --no-package-lock eslint@9.39.1 globals@16.5.0
+      - name: Page script syntax and lint (index.html)
+        run: python ci/check_page_js.py --lint
+
+  tests:
+    name: Unit, integration and system tests (Windows)
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install dependencies
+        run: pip install pytest psutil pillow playwright
+      - name: Unit tests
+        run: python -m pytest tests/unit -v
+      - name: Integration tests
+        run: python -m pytest tests/integration -v
+      - name: System tests (server.py + dashboard in Chrome)
+        run: python -m pytest tests/system -v
+
+  ci-passed:
+    name: CI passed
+    needs: [changes, docs, lint, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every job succeeded (or was skipped for a docs-only change)
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+        run: |
+          echo "$RESULTS"
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["RESULTS"])
+          docs_only = os.environ["DOCS_ONLY"] == "true"
+          bad = []
+          for job, r in needs.items():
+              ok = r["result"] == "success" or (
+                  r["result"] == "skipped" and docs_only and job in ("lint", "tests"))
+              if not ok:
+                  bad.append(f"{job}: {r['result']}")
+          print("docs-only change" if docs_only else "full suite")
+          sys.exit("Failed: " + ", ".join(bad) if bad else 0)
+          PY
