@@ -58,3 +58,11 @@
    still exist, and that `ledger.md` and `docs/DESIGN.md` only gained lines. One code file in the
    change, including HTML, SVG, workflow or config files, runs the full suite. "CI passed" is the
    single check that sums up all the jobs.
+10. **Review bots.** After opening or updating a PR, check whether CodeRabbit or Gemini will
+    review it. If a review won't start within 5 minutes, go ahead without it. If CodeRabbit is
+    still running after 20 minutes and CI is green, merge, then check back on its review later
+    and fix anything real in a follow-up PR.
+11. **Merging.** PRs are opened under the owner's GitHub username. When the work is built, run
+    your own validation, check the ledger, add any tests and doc updates, and let CI run. If CI
+    ("CI passed") is green and there are no merge conflicts, merge without waiting for a human.
+    Review findings that are real get fixed first (rules 4 and 7 apply).
