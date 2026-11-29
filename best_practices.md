@@ -3578,3 +3578,8 @@ endpoint is never evidence the owner's other entries are still there.
 A commit holds exactly what the change means. Stage files by name; never `git add -A`,
 `git add .` or `git commit -a`. Before committing, `git diff --cached --stat` shows the
 intended files and `git diff --cached --diff-filter=D` lists only deletions the change means.
+
+### `ci-check-accuracy` (addition, 2026-11-29)
+A check that mirrors another tool's rule reads that tool's own config (for example the title
+check reads `ignore_title_keywords` from `.coderabbit.yaml`), and runs on every event that can
+change what it checks (`edited`, `ready_for_review`).

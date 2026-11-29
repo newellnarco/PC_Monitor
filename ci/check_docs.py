@@ -37,6 +37,39 @@ DANGER = re.compile(r"<\s*script\b|<\s*iframe\b|<\s*object\b|<\s*embed\b"
 # Titles that make CodeRabbit skip a PR (.coderabbit.yaml ignore_title_keywords). Such a
 # title on a change with code in it would skip review of that code (fleet "review bypass").
 DOCS_TITLE = re.compile(r"^\s*(docs\s*(\(|:)|chore\(docs\))", re.I)
+CODERABBIT_CONFIG = ".coderabbit.yaml"
+
+
+def review_skip_keywords(path=CODERABBIT_CONFIG):
+    """ignore_title_keywords from the CodeRabbit config, read so the two can't disagree."""
+    words, inside, indent = [], False, 0
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return words
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("ignore_title_keywords:"):
+            inside, indent = True, len(line) - len(line.lstrip())
+            continue
+        if inside:
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.startswith("- ") and len(line) - len(line.lstrip()) >= indent:
+                words.append(stripped[2:].split(" #")[0].strip().strip("\"'"))
+            else:
+                break
+    return [w for w in words if w]
+
+
+def title_skips_review(title):
+    """CodeRabbit skips a PR whose title contains a keyword (case-insensitive)."""
+    low = title.lower()
+    hits = [w for w in review_skip_keywords() if w.lower() in low]
+    if DOCS_TITLE.search(title):
+        hits.append("docs title")
+    return hits
 AGENT_FILES = ("CLAUDE.md", "AGENTS.md")
 CONFLICT = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.M)
 
@@ -110,10 +143,11 @@ def main():
     docs_only = bool(files) and all(is_doc(p) for _, p in files)
     if mode == "title":
         title = os.environ.get("PR_TITLE", "")
-        if DOCS_TITLE.search(title) and not docs_only:
+        hits = title_skips_review(title)
+        if hits and not docs_only:
             code = [p for _, p in files if not is_doc(p)]
-            print(f"::error::PR title {title!r} marks a docs-only change, which skips review, "
-                  f"but the change has code: {', '.join(code[:10])}")
+            print(f"::error::PR title {title!r} has {', '.join(hits)}, which makes CodeRabbit "
+                  f"skip the PR, but the change has code: {', '.join(code[:10])}")
             return 1
         print("title ok")
         return 0

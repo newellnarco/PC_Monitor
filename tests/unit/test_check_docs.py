@@ -167,3 +167,49 @@ def test_repo_agent_files_match():
     claude = open(os.path.join(ROOT, "CLAUDE.md"), encoding="utf-8").read().split("\n", 1)[1]
     agents = open(os.path.join(ROOT, "AGENTS.md"), encoding="utf-8").read().split("\n", 1)[1]
     assert claude == agents
+
+
+def _write_coderabbit(repo, words):
+    body = "reviews:\n  auto_review:\n    ignore_title_keywords:\n" + "".join(
+        f'      - "{w}"\n' for w in words) + "  path_filters:\n    - \"!**/*.md\"\n"
+    (repo / ".coderabbit.yaml").write_text(body, encoding="utf-8")
+
+
+@pytest.mark.parametrize("title", ["fix: update docs: examples", "[skip review] update server",
+                                   "WIP server change", "Fix [No Review] thing"])
+def test_title_with_configured_skip_keyword_on_code_change_fails(repo, title):
+    """Review finding PR #3 r4733567586: match CodeRabbit's own keyword list, containment,
+    case-insensitive (ledger PCM-CICHECK-002)."""
+    _write_coderabbit(repo, ["docs:", "docs(", "[skip review]", "[no review]", "WIP"])
+    commit(repo, {"server.py": "print(3)\n"})
+    code, out = run_title(repo, title)
+    assert code == 1 and "server.py" in out
+
+
+def test_skip_keyword_title_ok_on_docs_only_change(repo):
+    _write_coderabbit(repo, ["[skip review]"])
+    commit(repo, {"server.py": "print(4)\n"})
+    commit(repo, {"README.md": "line one\nnew\n"})
+    assert run_title(repo, "[skip review] readme")[0] == 0
+
+
+def test_repo_title_check_reads_the_real_coderabbit_keywords():
+    sys.path.insert(0, os.path.join(ROOT, "ci"))
+    import check_docs
+    cwd = os.getcwd()
+    try:
+        os.chdir(ROOT)
+        words = check_docs.review_skip_keywords()
+    finally:
+        os.chdir(cwd)
+    assert "[skip review]" in words and "docs:" in words
+
+
+def test_ci_reruns_on_title_edit_and_ready_for_review():
+    """Review finding PR #3 r4733567584 (ledger PCM-CICHECK-003)."""
+    import re
+    wf = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+    m = re.search(r"pull_request:\s*\n(?:\s*#.*\n)*\s*types:\s*\[([^\]]*)\]", wf)
+    assert m, "pull_request must list its activity types"
+    types = {t.strip() for t in m.group(1).split(",")}
+    assert {"opened", "synchronize", "reopened", "edited", "ready_for_review"} <= types

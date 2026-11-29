@@ -360,3 +360,39 @@ ISO = `test-isolation`, DOCS = `docs-consistency`, GIT = `commit-hygiene`.
 
 Scopes added: LAYOUT = `layout-interaction`, PROC = `process`, INST = `instance-control`,
 INPUT = `input-validation`.
+
+## 2026-11-29: PCM-CICHECK-002 — title check missed CodeRabbit's own skip keywords
+- **Family:** `ci-check-accuracy`
+- **Discovered:** 2026-11-29, CodeRabbit review of PR #3
+  ([r4733567586](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733567586)).
+- **Symptom:** a code PR titled `fix: update docs: examples` or `[skip review] update server`
+  passed the new title check, yet CodeRabbit would skip it.
+- **Root cause:** the check used its own anchored regex, while CodeRabbit matches
+  `ignore_title_keywords` anywhere in the title, case-insensitively. Two lists that can drift.
+- **Fix:** `ci/check_docs.py` reads `ignore_title_keywords` from `.coderabbit.yaml` and uses the
+  same containment match (plus the `docs:` prefix rule).
+- **Prevention:** `test_title_with_configured_skip_keyword_on_code_change_fails` (4 titles),
+  `test_skip_keyword_title_ok_on_docs_only_change`,
+  `test_repo_title_check_reads_the_real_coderabbit_keywords`. Mutation-checked: with keyword
+  matching removed, 4 tests fail.
+- **Lesson:** a check that mirrors another tool's rule reads that tool's config, not a copy.
+
+## 2026-11-29: PCM-CICHECK-003 — title check didn't re-run when the title changed
+- **Family:** `ci-check-accuracy`
+- **Discovered:** 2026-11-29, CodeRabbit review of PR #3
+  ([r4733567584](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733567584)).
+- **Symptom:** editing a PR's title, or readying a draft, didn't re-run CI, so a title changed
+  to `docs:` after CI passed would skip review with CI still green.
+- **Root cause:** the workflow used the default `pull_request` activities, which leave out
+  `edited` and `ready_for_review`.
+- **Fix:** `.github/workflows/ci.yml` lists `opened, synchronize, reopened, edited,
+  ready_for_review`.
+- **Prevention:** `test_ci_reruns_on_title_edit_and_ready_for_review`. Mutation-checked: with the
+  two activities removed, the test fails.
+- **Lesson:** a check on event data (a title) needs the events that change that data.
+
+## 2026-11-29: CodeRabbit findings index for PR #3
+| CodeRabbit finding (PR #3) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Match the reviewer's configured title filters](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733567586) | Yes, fixed | PCM-CICHECK-002 | `ci-check-accuracy` |
+| [Run title validation when the PR title changes](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733567584) | Yes, fixed | PCM-CICHECK-003 | `ci-check-accuracy` |

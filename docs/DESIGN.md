@@ -283,3 +283,10 @@ Each new test was mutation-checked: the guard was reverted and the test failed.
 
 Not yet covered: staging files by name is a local habit CI can't see; the shared-core copy
 isn't checked against the fleet's copy automatically (CI here can't read the other repos).
+- 2026-11-29 (F16, review fixes): the title check now reads `ignore_title_keywords` from
+  `.coderabbit.yaml` and matches them anywhere in the title, case-insensitively, as
+  CodeRabbit does; CI also re-runs on `edited` and `ready_for_review`. Tests:
+  `test_title_with_configured_skip_keyword_on_code_change_fails`,
+  `test_skip_keyword_title_ok_on_docs_only_change`,
+  `test_repo_title_check_reads_the_real_coderabbit_keywords`,
+  `test_ci_reruns_on_title_edit_and_ready_for_review`.
