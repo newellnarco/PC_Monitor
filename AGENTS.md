@@ -29,3 +29,22 @@
 
 <!-- handoff:learnings:end -->
 - Decision: every change goes through a PR on a branch, never a direct push to main; CI (.github/workflows/ci.yml: ruff + py_compile, node --check of index.html script, Windows smoke test that starts server.py and waits for the page to show 'live') must pass first — Reason: user rule; catches regressions like the page stuck on 'connecting...'
+
+## Development process (standing rules, append-only)
+1. **Read `ledger.md` first** before starting any change, so you don't repeat a past mistake.
+2. **Design first.** Before building anything, describe it in `docs/DESIGN.md` (new feature
+   section, or a dated *Changes* note on an existing one), including the tests that will check it.
+3. **Tests from the design.** Write the unit (`tests/unit`), integration (`tests/integration`)
+   and system (`tests/system`) tests that apply, then build against the design and test against it.
+   Every present feature must have CI coverage, and gaps are listed in DESIGN.md as "Not yet covered".
+4. **Every failure gets a test and a ledger entry.** When something breaks (bug, regression, CI
+   failure), add a test that fails without the fix, at the right level, and append an entry to
+   `ledger.md` (family, what failed, root cause, fix, guarding test, lesson).
+5. **Append, don't remove.** `docs/DESIGN.md` and `ledger.md` are append-only, with dated notes
+   on what changed and why.
+6. **PR for every change**, never a direct push to main. CI (`.github/workflows/ci.yml`) must be
+   green before it counts as done. Run locally with `python -m pytest tests`
+   (needs `pytest psutil pillow playwright`, and Chrome).
+7. **Test the family, not just the bug.** Every ledger entry is tagged with a failure family.
+   When a failure becomes a test, read the ledger entries in the same family first and write a
+   test that guards the whole family where you can, then record it in the ledger's family table.
