@@ -183,3 +183,8 @@ Not yet covered: the workflow wiring itself (checked by running it on this PR).
 ## Change log (continued)
 - 2026-11-29: Added F15, a fast docs-only CI path plus a summary "CI passed" check, and the
   one-open-PR and delete-branch rules, at the person's request, to cut CI time on docs changes.
+- 2026-11-29: Review note: F7 (hard shut-off detection) and F9 (UPS over USB HID) have no tests
+  yet. Read their "Tests: none yet" lines as **Not yet covered** (F7 needs a Windows event-log
+  fixture, F9 a fake `hid` module). The earlier lines are kept because this file is append-only.
+- 2026-11-29: Test fixtures now use explicit factory settings and isolated data files
+  (ledger: `test-isolation`).

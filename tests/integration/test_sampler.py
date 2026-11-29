@@ -18,6 +18,9 @@ CHILD = textwrap.dedent("""
     import psutil, server
     for name in ("SETTINGS_FILE", "LAST_FILE", "ISSUE_LOG_FILE", "POWER_LOG_FILE"):
         setattr(server, name, os.path.join({tmp!r}, name.lower()))
+    # importing server loaded the developer's settings.json: use known values instead
+    server.settings.update(interval=1, hidden=[], window=None, layout=None,
+                           top_procs=5, events_shown=5)
     far = time.time() + 3600          # keep the fake feeds "fresh"
     Bat = collections.namedtuple("Bat", "percent secsleft power_plugged")
     psutil.sensors_battery = lambda: Bat(20.0, 1200, False)

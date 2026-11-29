@@ -139,3 +139,13 @@ def test_cleared_power_issue_goes_to_permanent_power_log(srv):
     assert entry["msg"] == "On battery — lasted 5 min" and entry["end"] == 100
     with open(srv.POWER_LOG_FILE, encoding="utf-8") as f:
         assert json.loads(f.readline())["sev"] == "error"
+
+
+# ------------------------------------------------------------ test isolation
+def test_fixture_starts_from_factory_defaults_not_saved_settings(srv):
+    """Family `test-isolation`: a developer's own settings.json (loaded when server.py
+    is imported) must never change what the tests see."""
+    from conftest import FACTORY_SETTINGS
+    assert srv.settings == FACTORY_SETTINGS
+    assert srv.SETTINGS_FILE != srv.os.path.join(srv.HERE, "settings.json")
+    assert srv.POWER_LOG_FILE != srv.os.path.join(srv.HERE, "power_log.jsonl")

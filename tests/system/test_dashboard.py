@@ -105,6 +105,12 @@ def open_page(server, browser):
     assert not errors, f"script errors on the page: {errors}"
 
 
+def saving(page):
+    """Context manager: wait for the page's settings POST to finish and succeed."""
+    return page.expect_response(
+        lambda r: r.url.endswith("/api/settings") and r.request.method == "POST")
+
+
 def wait_live(page, errors):
     try:
         page.wait_for_function(
@@ -159,10 +165,10 @@ def test_status_turns_red_when_server_stops_answering(open_page):
 
 def test_dropdowns_save_settings(open_page, restore_settings):
     page = open_page()
-    page.select_option("#interval", "5")
-    page.select_option("#topprocs", "10")
-    page.select_option("#evshown", "3")
-    page.wait_for_timeout(500)
+    for sel, val in (("#interval", "5"), ("#topprocs", "10"), ("#evshown", "3")):
+        with saving(page) as resp:
+            page.select_option(sel, val)
+        assert resp.value.ok
     s = _get("/api/settings")
     assert (s["interval"], s["top_procs"], s["events_shown"]) == (5, 10, 3)
     page.reload()
@@ -175,8 +181,9 @@ def test_hide_card_save_and_show_again(open_page, restore_settings):
     page.click("#bEdit")
     page.locator('[data-card="gpu"] .hidebtn').click()
     assert not page.locator('[data-card="gpu"]').is_visible()
-    page.click("#bSave")
-    page.wait_for_timeout(500)
+    with saving(page) as resp:
+        page.click("#bSave")
+    assert resp.value.ok
     s = _get("/api/settings")
     assert s["hidden"] == ["gpu"]
     assert s["window"] == {"x": 10, "y": 10, "width": 1200, "height": 900}
@@ -187,8 +194,9 @@ def test_hide_card_save_and_show_again(open_page, restore_settings):
     page.click("#bEdit")
     page.click('#hiddenlist [data-id="gpu"]')
     assert page.locator('[data-card="gpu"]').is_visible()
-    page.click("#bSave")
-    page.wait_for_timeout(500)
+    with saving(page) as resp:
+        page.click("#bSave")
+    assert resp.value.ok
     assert _get("/api/settings")["hidden"] == []
 
 

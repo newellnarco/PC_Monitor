@@ -84,3 +84,26 @@ record that family-level test next to the family.
 - **Family-level guard:** Each CI check script gets both "must pass" and "must fail" unit tests,
   and every new check is run against the repo's own files before it's pushed.
 - **Lesson:** Run a new checker against the real repo before relying on it.
+
+## 2026-11-29: Tests depended on the developer's own saved settings
+- **Family:** `test-isolation` (new: tests whose result depends on local files, saved
+  preferences, timing or other state outside the test)
+- **What failed (found in review, reproduced):** `server.py` loads `settings.json` when it's
+  imported. The `srv` fixture copied those loaded values as its "defaults", and the sampler
+  child process kept them. With a saved `{"interval": 60, "top_procs": 9}` on the PC, 4 tests
+  failed: `test_settings_get_includes_choices`, `test_settings_post_validates_and_persists`,
+  `test_post_from_other_origin_is_forbidden` and `test_sampler_snapshot_and_issues`. CI has no
+  `settings.json`, so it would have stayed green while local runs failed. The system tests also
+  waited a fixed 500 ms for saves to finish, which could have been flaky on a slow runner.
+- **Root cause:** Fixtures took their baseline from the module's live state instead of fixed
+  values, and the browser tests waited a guessed time instead of waiting for the save itself.
+- **Fix:** `tests/conftest.py` defines `FACTORY_SETTINGS` explicitly. The sampler child resets
+  its settings before starting. The system tests wait for each settings POST to finish and check
+  that it succeeded (`page.expect_response`).
+- **Guarding tests:** `tests/unit/test_server_logic.py::test_fixture_starts_from_factory_defaults_not_saved_settings`.
+  I reran the whole suite with a non-default `settings.json` in the repo folder, and it passes.
+- **Family-level guard:** Fixtures use explicit values, never copies of state loaded at import.
+  Data files are redirected to a temp folder. System tests run the server from a temp copy. Waits
+  are on events, never fixed sleeps. Before pushing, run the suite once with a non-default
+  `settings.json` present.
+- **Lesson:** A test that passes in CI but fails on the developer's PC is still a broken test.

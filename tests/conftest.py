@@ -12,7 +12,10 @@ if ROOT not in sys.path:
 
 import server  # noqa: E402
 
-_DEFAULT_SETTINGS = copy.deepcopy(server.settings)
+# Factory defaults, written out rather than copied from server.settings: importing
+# server.py loads the developer's own settings.json, which must not leak into tests.
+FACTORY_SETTINGS = {"interval": 1, "hidden": [], "window": None, "layout": None,
+                    "top_procs": 5, "events_shown": 5}
 
 
 @pytest.fixture
@@ -23,7 +26,7 @@ def srv(tmp_path, monkeypatch):
                         ("POWER_LOG_FILE", "power_log.jsonl")):
         monkeypatch.setattr(server, name, str(tmp_path / fname))
     server.settings.clear()
-    server.settings.update(copy.deepcopy(_DEFAULT_SETTINGS))
+    server.settings.update(copy.deepcopy(FACTORY_SETTINGS))
     server._pending.clear()
     server._active.clear()
     server.issue_log.clear()
