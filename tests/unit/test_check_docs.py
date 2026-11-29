@@ -7,7 +7,8 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, "ci", "check_docs.py")
-REQUIRED = ["README.md", "CLAUDE.md", "AGENTS.md", "ledger.md", "docs/DESIGN.md", "LICENSE"]
+sys.path.insert(0, os.path.join(ROOT, "ci"))
+from check_docs import APPEND_ONLY, REQUIRED  # noqa: E402
 
 
 def sh(repo, *args):
@@ -80,7 +81,31 @@ def test_bad_docs_fail(repo, files, expect):
     assert code == 1 and expect in out
 
 
-def test_deleting_required_doc_fails(repo):
-    commit(repo, delete=["ledger.md"])
+@pytest.mark.parametrize("path", REQUIRED)
+def test_deleting_required_doc_fails(repo, path):
+    commit(repo, delete=[path])
     code, out = run(repo, "check")
     assert code == 1 and "required document" in out
+
+
+def test_reviewer_guidelines_file_is_required_and_append_only():
+    assert "best_practices.md" in REQUIRED and "best_practices.md" in APPEND_ONLY
+
+
+@pytest.mark.parametrize("path", APPEND_ONLY)
+def test_rewriting_append_only_doc_fails(repo, path):
+    commit(repo, {path: "replaced\n"})
+    code, out = run(repo, "check")
+    assert code == 1
+
+
+def test_every_ledger_family_has_a_best_practices_rule():
+    """CLAUDE.md rule 13: each ledger family has a rule in the file CodeRabbit reads."""
+    import re
+    ledger = open(os.path.join(ROOT, "ledger.md"), encoding="utf-8").read()
+    rules = open(os.path.join(ROOT, "best_practices.md"), encoding="utf-8").read()
+    families = set(re.findall(r"\*\*Family:\*\*\s*`([a-z-]+)`", ledger))
+    families |= set(re.findall(r"^\| `([a-z-]+)` \|", ledger, re.M))
+    assert families, "no families found in ledger.md"
+    missing = sorted(f for f in families if f"### `{f}`" not in rules)
+    assert not missing, f"ledger families without a best_practices.md rule: {missing}"

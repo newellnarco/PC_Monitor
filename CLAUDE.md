@@ -72,3 +72,8 @@
     comment. `.coderabbit.yaml` points CodeRabbit at `ledger.md`, `docs/DESIGN.md` and these rules,
     so its reviews check changes against past failure families. Update that file when a new
     family needs its own review instruction.
+13. **CodeRabbit reads `best_practices.md`** (added 2026-11-29). CodeRabbit's guideline file is
+    the repo-root `best_practices.md` (same convention as the owner's other repos), not the
+    ledger itself. It holds one rule per ledger family. When a ledger entry starts a new
+    family, add that family's rule to `best_practices.md` in the same PR. This replaces the
+    part of rule 12 that says `.coderabbit.yaml` points at `ledger.md` and `docs/DESIGN.md`.

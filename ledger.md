@@ -143,3 +143,19 @@ ledger entry from a review links back to its finding. Later PRs append their own
 | [Sampler child keeps saved interval](https://github.com/newellnarco/PC_Monitor/pull/1#discussion_r4733053607) | Yes, reproduced and fixed | same | `test-isolation` |
 | [Fixed sleeps before reading settings](https://github.com/newellnarco/PC_Monitor/pull/1#discussion_r4733053611) | Yes, fixed | same | `test-isolation` |
 | F7/F9 "Tests: none yet" wording (review body) | Yes, fixed by appending | "Design doc gap wording…" | `docs-consistency` |
+
+## 2026-11-29: CodeRabbit was pointed at the wrong documents
+- **Family:** `docs-consistency`
+- **What failed:** `.coderabbit.yaml` listed `ledger.md`, `docs/DESIGN.md`, CLAUDE.md and
+  AGENTS.md as guideline files. The owner noticed CodeRabbit uses a different document.
+- **Root cause:** the owner's other repos (max4, MAX3, netsniff) give CodeRabbit one
+  repo-root `best_practices.md`, holding a rule per failure class, and keep the failure
+  ledger separate. This repo didn't follow that convention.
+- **Fix:** added `best_practices.md` with one rule per ledger family, and rewrote
+  `.coderabbit.yaml` to the fleet standard pointing at it alone. `best_practices.md` is now
+  a required, append-only doc in `ci/check_docs.py`. CLAUDE.md/AGENTS.md rule 13: a new
+  family goes into both files in the same PR.
+- **Guarding test:** `tests/unit/test_check_docs.py` (deleting or rewriting
+  `best_practices.md` fails the docs check), and
+  `test_every_ledger_family_has_a_best_practices_rule`.
+- **Lesson:** before wiring a tool, check how the owner's other repos already wire it.

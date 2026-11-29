@@ -24,8 +24,9 @@ BINARY_SIG = {".pdf": [b"%PDF-"], ".docx": [b"PK\x03\x04"], ".doc": [b"\xd0\xcf\
               ".jpeg": [b"\xff\xd8\xff"], ".gif": [b"GIF87a", b"GIF89a"]}
 DOC_EXT = TEXT_EXT | set(BINARY_SIG)
 DOC_NAMES = {"LICENSE", "LICENCE", "NOTICE", "AUTHORS"}
-REQUIRED = ["README.md", "CLAUDE.md", "AGENTS.md", "ledger.md", "docs/DESIGN.md", "LICENSE"]
-APPEND_ONLY = ["ledger.md", "docs/DESIGN.md"]
+REQUIRED = ["README.md", "CLAUDE.md", "AGENTS.md", "ledger.md", "docs/DESIGN.md", "LICENSE",
+            "best_practices.md"]
+APPEND_ONLY = ["ledger.md", "docs/DESIGN.md", "best_practices.md"]
 MAX_TEXT, MAX_BINARY = 1_000_000, 10_000_000
 DANGER = re.compile(r"<\s*script\b|<\s*iframe\b|<\s*object\b|<\s*embed\b"
                     r"|\]\(\s*<?\s*javascript\s*:"                  # [x](javascript:...)

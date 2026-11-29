@@ -191,3 +191,11 @@ Not yet covered: the workflow wiring itself (checked by running it on this PR).
 - 2026-11-29: F10: the page must report errors it catches itself (for example in `tick()`)
   through `console.error`. The system tests fail on any page `console.error`. The `index.html`
   change is part of the "connecting…" fix PR.
+- 2026-11-29 (F15): CodeRabbit's guideline file is now the repo-root `best_practices.md`,
+  matching the owner's other repos, instead of `ledger.md`/DESIGN.md/CLAUDE.md/AGENTS.md.
+  It holds one rule per ledger family and is a required, append-only doc in the docs check.
+  `.coderabbit.yaml` follows the fleet standard (chill profile, drafts reviewed, one
+  review per push round, docs excluded from line review). Tests:
+  `tests/unit/test_check_docs.py::test_every_ledger_family_has_a_best_practices_rule`,
+  `test_reviewer_guidelines_file_is_required_and_append_only`,
+  `test_rewriting_append_only_doc_fails`, `test_deleting_required_doc_fails[best_practices.md]`.
