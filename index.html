@@ -105,10 +105,11 @@
           padding:10px 12px; margin:0; overflow:hidden; position:absolute;
           display:flex; flex-direction:column; }
   .card > div { min-height:0; }
-  .card.fixedh > h2 + div:not(.legend) { flex:1; overflow:auto; }
+  /* only the graph card has a fixed height; other cards grow to fit their content, so they never scroll */
+  .card.fixedh > h2 + div:not(.legend) { flex:1; }
   body.edit .card { border-color:#3d444d; }
   body.edit .card h2 { cursor:move; user-select:none; touch-action:none; }
-  .rs { display:none; position:absolute; right:0; bottom:0; width:16px; height:16px; cursor:nwse-resize;
+  .rs { display:none; position:absolute; right:0; bottom:0; width:16px; height:16px; cursor:nwse-resize; z-index:3;
         touch-action:none; background:linear-gradient(135deg,transparent 50%,var(--accent) 50%); }
   body.edit .rs { display:block; }
   h2 select { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:5px;
@@ -215,7 +216,7 @@ const SERIES = [
   {key:'zone', label:'Motherboard', color:'#a78bfa'},
 ];
 const CARD_NAMES = {issues:'Events', power:'Power', net:'Network', cpu:'CPU', gpu:'Video card', mem:'Memory', fans:'Fans', temps:'Temperature graph'};
-const CARD_W = 300, GAP = 8, PAD = 14;      // fixed card width, column gap, page padding (px)
+const CARD_W = 300, GAP = 8, PAD = 14, TEMP_MIN_H = 240;      // fixed card width, column gap, page padding (px)
 const WINDOW = 3600;
 const hist = {t:[], gpu:[], cpu:[], zone:[]};
 const hiddenSeries = new Set();
@@ -565,7 +566,7 @@ const screenCols = () => APP ? Math.max(1, Math.floor((screen.availWidth - 2*PAD
 function autoRects() {
   const small = cards.filter(c => !isHidden(c) && c.dataset.card !== 'temps');
   const temp = isHidden($('tempcard')) ? null : $('tempcard');
-  for (const c of small) { c.style.width = CARD_W + 'px'; c.style.height = ''; }
+  for (const c of small) { c.style.width = CARD_W + 'px'; c.style.height = ''; c.style.minHeight = ''; }
   if (temp) temp.style.height = '';
   const hs = small.map(c => c.offsetHeight), th = temp ? temp.offsetHeight : 0, room = roomH();
   const pack = n => {
@@ -592,7 +593,20 @@ function autoRects() {
   return p.r;
 }
 let draggingId = null;        // card being moved/resized right now: it keeps its spot, others make room
+// A saved layout wider than this screen (saved on a bigger screen, or before the automatic
+// layout was capped) would pin the window at full-screen size with cards cut off and moves
+// refused, so it is not used: the automatic layout takes over and Save can keep it.
+function dropOversizedLayout() {
+  if (!APP || !prefs.layout || draggingId) return false;
+  const w = Math.max(0, ...Object.values(prefs.layout).map(r => r.x + r.w));
+  if (w + 2*PAD <= screen.availWidth) return false;
+  window.pmLog('info', `saved card layout is ${w} px wide, screen is ${screen.availWidth} px: using the automatic layout`);
+  prefs.layout = null;
+  setTimeout(() => toast('Saved layout was wider than this screen, so cards were rearranged. Save to keep it'), 500);
+  return true;
+}
 function layout() {
+  dropOversizedLayout();
   for (const c of cards) c.style.display = isHidden(c) ? 'none' : '';
   const manual = !!prefs.layout, rects = prefs.layout || autoRects();
   const shown = cards.filter(c => !isHidden(c));
@@ -601,8 +615,17 @@ function layout() {
   for (const c of shown) {
     const r = rects[c.dataset.card];
     if (!r) { late.push(c); continue; }
+    // Never smaller than the content needs: at least CARD_W wide (the width every card is
+    // designed for), and a chosen height is only a minimum, so content that grows (a longer
+    // list, a wrapped line) makes the card taller and the layout makes room. Only the graph,
+    // which fills whatever space it gets, has a fixed height (at least TEMP_MIN_H).
+    if (r.w < CARD_W) r.w = CARD_W;
+    const graph = c.dataset.card === 'temps';
+    if (graph && r.h && r.h < TEMP_MIN_H) r.h = TEMP_MIN_H;
     c.style.left = r.x + 'px'; c.style.width = r.w + 'px';
-    c.style.height = r.h ? r.h + 'px' : ''; c.classList.toggle('fixedh', !!r.h);
+    c.style.height = graph && r.h ? r.h + 'px' : '';
+    c.style.minHeight = !graph && r.h ? r.h + 'px' : '';
+    c.classList.toggle('fixedh', graph && !!r.h);
     items.push({c, id: c.dataset.card, x: r.x, y: r.y, w: r.w});
   }
   for (const it of items) it.h = it.c.offsetHeight;
@@ -631,7 +654,7 @@ function layout() {
   for (const it of items) { it.c.style.left = it.x + 'px'; it.c.style.top = it.y + 'px'; W = Math.max(W, it.x + it.w); H = Math.max(H, it.y + it.h); }
   for (const c of late) {                   // revealed after a manual layout: add below everything
     const r = rects[c.dataset.card] = {x: 0, y: H ? H + GAP : 0, w: c.dataset.card === 'temps' ? Math.max(W, CARD_W) : CARD_W, h: null};
-    c.style.left = r.x + 'px'; c.style.top = r.y + 'px'; c.style.width = r.w + 'px'; c.style.height = ''; c.classList.remove('fixedh');
+    c.style.left = r.x + 'px'; c.style.top = r.y + 'px'; c.style.width = r.w + 'px'; c.style.height = ''; c.style.minHeight = ''; c.classList.remove('fixedh');
     W = Math.max(W, r.x + r.w); H = Math.max(H, r.y + c.offsetHeight);
   }
   $('board').style.width = W + 'px'; $('board').style.height = H + 'px';
@@ -689,7 +712,10 @@ for (const c of cards) {
   dragger(c.querySelector('h2'), c, (r, st, dx, dy) => { r.x = Math.max(0, snap(st.x + dx)); r.y = Math.max(0, snap(st.y + dy)); });
   const rs = document.createElement('div'); rs.className = 'rs'; rs.title = 'Drag to resize';
   c.appendChild(rs);
-  dragger(rs, c, (r, st, dx, dy) => { r.w = Math.max(200, snap(st.w + dx)); r.h = Math.max(70, snap(st.h + dy)); });
+  dragger(rs, c, (r, st, dx, dy) => {
+    r.w = Math.max(CARD_W, snap(st.w + dx));
+    r.h = Math.max(c.dataset.card === 'temps' ? TEMP_MIN_H : 0, snap(st.h + dy));
+  });
 }
 
 // ---------- hide / reveal cards, reading interval (Edit mode)

@@ -414,3 +414,52 @@ INPUT = `input-validation`.
 | CodeRabbit finding (PR #3, continued) | Valid? | Ledger entry | Family |
 |---|---|---|---|
 | [Config read failure must fail the title check](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733578125) | Yes, fixed | PCM-CICHECK-004 | `ci-check-accuracy` |
+
+## 2026-11-29: PCM-LAYOUT-002 — PR #2's drag fix missed the saved layout (the earlier fix guessed wrong)
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-29, the person after PR #2: "resizing is still not working on cards
+  or window, or moving".
+- **Symptom:** in the app window, cards could not be moved or resized, the window could not be
+  resized, and the temperature card's resize corner could not be reached.
+- **Root cause:** PCM-LAYOUT-001 was diagnosed in a browser with a pywebview stand-in and the
+  *automatic* layout. The person's app uses a *saved manual* layout (their `settings.json`):
+  1840 px wide on a 1641 CSS px screen (1920 px at 117 %). PR #2 capped only the automatic
+  layout, so the saved one stayed wider than the screen. The window's minimum size was then the
+  whole screen, the right-hand cards (and the graph's corner at x = 1840) were off screen, and
+  moves were refused. Reproduced this time in the real pywebview window (WebView2 over its
+  DevTools port) with the person's saved layout.
+- **Fix:** a saved layout wider than the screen is not used in the app window; the automatic
+  layout takes over, it is logged, and Save offers to keep it.
+- **Prevention:** `test_saved_layout_wider_than_the_screen_is_replaced` (stand-in, also checks
+  the graph's corner is on screen) and the new real-window tests
+  `tests/system/test_app_window.py` (`test_real_window_cards_fit_the_screen`,
+  `test_real_window_resizes_and_cards_move`), which start the real `app.py` with the person's
+  saved layout. Mutation-checked: with the old `index.html`, the stand-in test and both
+  real-window tests fail.
+- **Lesson:** reproduce a UI bug in the real app with the person's own saved state before
+  declaring it fixed. A stand-in browser with default settings tested a different situation.
+
+## 2026-11-29: PCM-LAYOUT-003 — cards could be resized smaller than their content
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-29, the person: "allows me to make the card smaller than it can show
+  without scrolling and cards don't dynamically adjust", with a screenshot of Power, Network and
+  Fans showing scrollbars and overlapping numbers.
+- **Symptom:** a card could be dragged down to 200 x 70 px. Its content then scrolled inside it
+  or ran together, and a card with a chosen height did not grow when its content did.
+- **Root cause:** the resize handle allowed any size above 200 x 70, and a chosen height was a
+  fixed height with `overflow:auto`, so content that didn't fit scrolled.
+- **Fix:** cards are at least 300 px wide (the width every card is designed for). A chosen
+  height is a minimum (`min-height`), so a card always grows to fit its content and the layout
+  pushes neighbours down. Only the graph card has a fixed height, at least 240 px. Saved
+  layouts with smaller cards are shown at the minimum.
+- **Prevention:** `test_cards_never_get_smaller_than_their_content` (shrinks every card as far
+  as it goes, then checks for content cut off, scrollbars and clipped numbers),
+  `test_saved_layout_with_tiny_cards_is_shown_in_full` (a saved layout of 150 x 40 cards and a
+  long Events list), `test_graph_card_resizes`, and the no-scrollbar check in the real-window
+  test. Mutation-checked: with the old `index.html`, the first two fail.
+- **Lesson:** a size limit has to come from the content, not a fixed small number.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-002 | PR #2's drag fix missed the saved layout |
+| PCM-LAYOUT-003 | Cards could be resized smaller than their content |

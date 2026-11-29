@@ -339,7 +339,10 @@ SMALL_SCREEN = {"width": 1000, "height": 700}
 
 def _many_events(route):
     """Make the Events card long, as on a PC with a busy event log."""
-    resp = route.fetch()
+    try:
+        resp = route.fetch()
+    except Exception:              # the page closed while this request was in flight
+        return
     data = json.loads(resp.text())
     if data:
         data["issues"]["events"] = [{"t": data["t"] - i * 60, "cat": "Power", "sev": "warn",
@@ -385,11 +388,16 @@ def test_cards_and_window_can_be_dragged_and_resized_when_cards_overflow(crowded
 
     cpu = page.locator('[data-card="cpu"]')
     before = cpu.bounding_box()
-    # the layout already sticks out (too tall for the screen), so growing a card is refused,
-    # but making it smaller, which brings the layout back towards fitting, must work
-    _drag(page, page.locator('[data-card="cpu"] .rs').bounding_box(), -60, -20)
-    after = cpu.bounding_box()
-    assert after["width"] < before["width"], f"card resize was refused: {before} -> {after}"
+    # (2026-11-29, follow-up) cards can no longer be made smaller than their content, so the
+    # resize checked here is the graph card's height, which may shrink down to TEMP_MIN_H
+    temps = page.locator('[data-card="temps"]')
+    t0 = temps.bounding_box()
+    page.locator('[data-card="temps"] .rs').scroll_into_view_if_needed()     # the window scrolls here
+    t0 = temps.bounding_box()
+    _drag(page, page.locator('[data-card="temps"] .rs').bounding_box(), 0, 60)
+    t1 = temps.bounding_box()
+    assert t1["height"] > t0["height"], f"graph card resize was refused: {t0} -> {t1}"
+    assert cpu.bounding_box()["width"] >= before["width"]
 
     power = page.locator('[data-card="power"]')
     start = power.bounding_box()
@@ -413,3 +421,112 @@ def test_page_goes_live_when_startup_requests_never_answer(open_page):
 
     open_page(app=True, setup=lambda page: (page.route(BASE + "/api/settings", hang),
                                             page.route(BASE + "/api/history", hang)))
+
+
+# The person's real saved layout (PR #2 follow-up): 1840 px wide, saved before the automatic
+# layout was capped to the screen.
+WIDE_LAYOUT = {"issues": {"x": 0, "y": 0, "w": 300, "h": None}, "power": {"x": 308, "y": 0, "w": 300, "h": None},
+               "net": {"x": 616, "y": 0, "w": 300, "h": None}, "cpu": {"x": 924, "y": 0, "w": 300, "h": None},
+               "gpu": {"x": 1232, "y": 0, "w": 300, "h": None}, "mem": {"x": 1540, "y": 0, "w": 300, "h": None},
+               "fans": {"x": 924, "y": 158, "w": 300, "h": None}, "temps": {"x": 0, "y": 348, "w": 1840, "h": 402}}
+
+
+def test_saved_layout_wider_than_the_screen_is_replaced(server, browser, restore_settings):
+    """A saved layout that doesn't fit the screen must not lock the window at full-screen size
+    with cards cut off: the page switches to the automatic layout and the window can shrink."""
+    _post("/api/settings", {"layout": WIDE_LAYOUT, "hidden": []})
+    ctx = browser.new_context(viewport=SMALL_SCREEN, screen=SMALL_SCREEN)
+    ctx.add_init_script(FAKE_PYWEBVIEW)
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(BASE + "/?app=1")
+        wait_live(page, errors)
+        page.wait_for_timeout(1000)
+        width, avail = page.evaluate("[document.getElementById('board').offsetWidth + 2 * PAD, screen.availWidth]")
+        assert width <= avail, f"saved layout kept: cards are {width}px wide on a {avail}px screen"
+        assert page.evaluate("prefs.layout") is None
+        # the person couldn't resize the temperature card: its corner was off the right edge
+        corner = page.locator('[data-card="temps"] .rs')
+        page.click("#bEdit")
+        box = corner.bounding_box()
+        assert box["x"] + box["width"] <= page.evaluate("innerWidth"), f"graph resize corner off screen: {box}"
+        page.click("#bEdit")
+        page.evaluate("window.__calls = []")
+        _drag(page, page.locator("#gripC").bounding_box(), -80, 0)
+        widths = [c[3] for c in page.evaluate("window.__calls") if c[0] == "set_bounds"]
+        assert widths and min(widths) < avail * page.evaluate("devicePixelRatio"), widths
+    finally:
+        ctx.close()
+    assert not errors, errors
+
+
+# ---- family layout-interaction: a card is never smaller than its content (no scrollbars,
+# no overlapping numbers), at any size the person can choose (follow-up to PR #2).
+NO_OVERFLOW = """() => {
+  const bad = [], cards = [...document.querySelectorAll('[data-card]')].filter(c => c.offsetParent);
+  for (const c of cards) {
+    const id = c.dataset.card;
+    if (c.scrollHeight > c.clientHeight + 1) bad.push(id + ': content cut off at the bottom');
+    for (const e of c.querySelectorAll('*')) {          // a scrollbar inside a card
+      const o = getComputedStyle(e);
+      if (e.id !== 'recent' && /auto|scroll/.test(o.overflowY + o.overflowX) &&
+          (e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1))
+        bad.push(id + ': scrollbar on ' + (e.id || e.className || e.tagName));
+    }
+    for (const e of c.querySelectorAll('.big'))      // numbers clipped or running into each other
+      if (e.scrollWidth > e.clientWidth + 1) bad.push(id + ': number clipped "' + e.textContent + '"');
+  }
+  return bad;
+}"""
+TINY = {cid: {"x": i * 160, "y": 0, "w": 150, "h": 40} for i, cid in enumerate(
+    ("issues", "power", "net", "cpu", "gpu", "mem", "fans"))}
+TINY["temps"] = {"x": 0, "y": 400, "w": 150, "h": 60}
+
+
+def test_cards_never_get_smaller_than_their_content(open_page, restore_settings):
+    page = open_page(app=True)
+    page.click("#bEdit")
+    for cid in ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "temps"):
+        _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), -250, -250)
+    page.wait_for_timeout(300)
+    assert page.evaluate(NO_OVERFLOW) == []
+    widths = page.evaluate("[...document.querySelectorAll('[data-card]')].map(c => c.offsetWidth)")
+    assert min(widths) >= 300, widths
+    assert page.locator('[data-card="temps"]').bounding_box()["height"] >= 240
+
+
+def test_saved_layout_with_tiny_cards_is_shown_in_full(server, browser, restore_settings):
+    """A layout saved while cards could be shrunk below their content (the person's screenshot:
+    scrollbars, overlapping numbers) must display every card in full, and a card whose
+    content grows (a longer Events list) grows with it."""
+    _post("/api/settings", {"layout": TINY, "hidden": [], "events_shown": 20})
+    ctx = browser.new_context(viewport={"width": 1400, "height": 1000})
+    ctx.add_init_script(FAKE_PYWEBVIEW)
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route(BASE + "/api/now", _many_events)
+    try:
+        page.goto(BASE + "/?app=1")
+        wait_live(page, errors)
+        page.wait_for_timeout(2500)
+        assert page.evaluate(NO_OVERFLOW) == []
+        assert page.locator('[data-card="issues"]').bounding_box()["height"] > 200
+    finally:
+        ctx.close()
+    assert not errors, errors
+
+
+def test_graph_card_resizes(open_page, restore_settings):
+    """The person couldn't resize the temperature card: its resize corner was under the graph."""
+    page = open_page(app=True)
+    page.click("#bEdit")
+    corner = page.locator('[data-card="temps"] .rs').bounding_box()
+    hit = page.evaluate("([x, y]) => document.elementFromPoint(x, y).className", [corner["x"] + 8, corner["y"] + 8])
+    assert hit == "rs", f"the resize corner is covered by {hit!r}"
+    t0 = page.locator('[data-card="temps"]').bounding_box()
+    _drag(page, corner, 0, -60)
+    t1 = page.locator('[data-card="temps"]').bounding_box()
+    assert t1["height"] < t0["height"], f"{t0} -> {t1}"
