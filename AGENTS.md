@@ -48,3 +48,13 @@
 7. **Test the family, not just the bug.** Every ledger entry is tagged with a failure family.
    When a failure becomes a test, read the ledger entries in the same family first and write a
    test that guards the whole family where you can, then record it in the ledger's family table.
+8. **One PR open at a time.** At most one non-draft PR is open. Drafts are fine. Before
+   opening or readying a PR, fold any draft that doesn't conflict into it, to cut pushes and CI
+   runs. Delete the branch when its PR is merged or closed.
+9. **Docs-only changes take the fast path.** If every changed file is a document (md, txt, rst,
+   pdf, doc/docx, png/jpg/gif, LICENSE; see `ci/check_docs.py`), CI runs only the "Docs check".
+   That check makes sure the documents are valid UTF-8 or have the right file signature, have no
+   conflict markers or active content (script, iframe, javascript: links), that required docs
+   still exist, and that `ledger.md` and `docs/DESIGN.md` only gained lines. One code file in the
+   change, including HTML, SVG, workflow or config files, runs the full suite. "CI passed" is the
+   single check that sums up all the jobs.

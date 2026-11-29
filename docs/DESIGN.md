@@ -160,3 +160,26 @@ the full pytest suite (unit, integration and system) on Windows with Python 3.14
   rules) in the lint job, because `tick()` catches its own errors and the browser tests can't
   see them (see ledger.md). The system tests also refuse to run against a server that is
   already using port 8765 in CI.
+
+## F15. CI paths and PR rules (added 2026-11-29)
+- A `changes` job compares the change with its base (the PR base, or the previous commit on a
+  push) using `ci/check_docs.py classify`. If every file is a document, `docs_only=true`.
+- `Docs check` always runs and checks the changed documents: UTF-8 with no NUL bytes, or the
+  right signature for binary docs, no merge-conflict markers, no active content outside code
+  spans, size limits, required docs still present, and no removed lines in `ledger.md` or
+  `docs/DESIGN.md`.
+- `Lint and syntax` and the Windows test job are skipped only when `docs_only=true`. A manual
+  run always runs everything.
+- `CI passed` fails if any job failed or was cancelled, or if lint or tests were skipped for a
+  change that isn't docs-only.
+- PR rules: one non-draft PR at a time, fold non-conflicting drafts in, delete the branch when
+  the PR closes.
+
+Tests: unit `tests/unit/test_check_docs.py` (classification, including that any single code file
+forces the full suite; clean docs pass; scripts, javascript: links, conflict markers, bad UTF-8,
+NUL bytes, bad image signature, edits to append-only files and deleting a required doc all fail).
+Not yet covered: the workflow wiring itself (checked by running it on this PR).
+
+## Change log (continued)
+- 2026-11-29: Added F15, a fast docs-only CI path plus a summary "CI passed" check, and the
+  one-open-PR and delete-branch rules, at the person's request, to cut CI time on docs changes.

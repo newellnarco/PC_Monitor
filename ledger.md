@@ -67,3 +67,20 @@ record that family-level test next to the family.
   `no-undef` on the page script in the lint job.
 - **Lesson:** A test that watches for uncaught errors misses errors the code catches itself.
   Pair runtime checks with static analysis for the same family.
+
+## 2026-11-29: Docs check flagged our own design doc (false positive)
+- **Family:** `ci-check-accuracy` (new: a CI check that blocks good changes or lets bad ones through)
+- **What failed:** The first version of `ci/check_docs.py` treated any appearance of
+  `javascript:` as active content, so it failed `docs/DESIGN.md` for a sentence that *describes*
+  the check.
+- **Root cause:** The pattern matched the bare word instead of only places where a link would
+  actually run it.
+- **Fix:** Active-content patterns now match only real link targets (`](javascript:`,
+  `href=`/`src=` attributes, reference definitions), event-handler attributes inside HTML tags,
+  and script/iframe/object/embed tags. Text inside Markdown code spans is ignored.
+- **Guarding tests:** `tests/unit/test_check_docs.py::test_clean_docs_pass` (prose mentioning
+  `javascript:` and `onload=` passes) plus `test_bad_docs_fail` (real `href="javascript:…"`,
+  `onerror=` and `[x](javascript:…)` still fail).
+- **Family-level guard:** Each CI check script gets both "must pass" and "must fail" unit tests,
+  and every new check is run against the repo's own files before it's pushed.
+- **Lesson:** Run a new checker against the real repo before relying on it.
