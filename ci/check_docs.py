@@ -2,6 +2,7 @@
 
     python ci/check_docs.py classify BASE HEAD   -> prints docs_only=true|false
     python ci/check_docs.py check BASE HEAD      -> checks the changed doc files
+    python ci/check_docs.py title BASE HEAD      -> a docs-titled PR (PR_TITLE) must be docs only
 
 A change is "docs only" when every changed file is a document (see DOC_EXT /
 DOC_NAMES). Anything else, including workflow files, scripts, HTML, SVG and
@@ -33,6 +34,10 @@ DANGER = re.compile(r"<\s*script\b|<\s*iframe\b|<\s*object\b|<\s*embed\b"
                     r"|\b(href|src)\s*=\s*[\"']?\s*javascript\s*:"     # href="javascript:..."
                     r"|^\s*\[[^\]]+\]:\s*<?javascript\s*:"            # [ref]: javascript:...
                     r"|<[a-z][^>]*\son[a-z]+\s*=", re.I | re.M)
+# Titles that make CodeRabbit skip a PR (.coderabbit.yaml ignore_title_keywords). Such a
+# title on a change with code in it would skip review of that code (fleet "review bypass").
+DOCS_TITLE = re.compile(r"^\s*(docs\s*(\(|:)|chore\(docs\))", re.I)
+AGENT_FILES = ("CLAUDE.md", "AGENTS.md")
 CONFLICT = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.M)
 
 
@@ -87,11 +92,32 @@ def check_append_only(base, path):
     return [f"append-only file lost or changed line: {line[1:]!r}" for line in removed[:5]]
 
 
+def agent_files_differ():
+    """CLAUDE.md and AGENTS.md must match apart from their title line."""
+    bodies = []
+    for path in AGENT_FILES:
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8", errors="replace") as f:
+            bodies.append(f.read().split("\n", 1)[-1])
+    return [] if bodies[0] == bodies[1] else [
+        "CLAUDE.md and AGENTS.md differ (they must match apart from the title line)"]
+
+
 def main():
     mode, base, head = sys.argv[1:4]
     files = changed(base, head)
+    docs_only = bool(files) and all(is_doc(p) for _, p in files)
+    if mode == "title":
+        title = os.environ.get("PR_TITLE", "")
+        if DOCS_TITLE.search(title) and not docs_only:
+            code = [p for _, p in files if not is_doc(p)]
+            print(f"::error::PR title {title!r} marks a docs-only change, which skips review, "
+                  f"but the change has code: {', '.join(code[:10])}")
+            return 1
+        print("title ok")
+        return 0
     if mode == "classify":
-        docs_only = bool(files) and all(is_doc(p) for _, p in files)
         print(f"docs_only={'true' if docs_only else 'false'}")
         for status, p in files:
             print(f"  {status} {p} -> {'doc' if is_doc(p) else 'code'}", file=sys.stderr)
@@ -110,6 +136,9 @@ def main():
             print(f"::error file={path}::{e}")
         print(f"{path}: {'FAIL' if errs else 'ok'}")
         failed |= bool(errs)
+    for e in agent_files_differ():
+        print(f"::error file=AGENTS.md::{e}")
+        failed = True
     for path in REQUIRED:
         if not os.path.exists(path):
             print(f"::error file={path}::required document is missing")

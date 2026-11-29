@@ -83,3 +83,32 @@
     `@coderabbitai review`). Answer every finding on that review, fixed or explained why not,
     with tests and ledger entries per rules 4, 7 and 12. When that's done and CI is green with
     no conflicts, merge. This replaces the "check back on its review later" part of rule 10.
+15. **Follow the fleet's rules** (added 2026-11-29; owner: "check with there muther
+    repo=alieninterface and max4 and max3 for best practices and rules we follow"). PC Monitor
+    follows the rules of Muther (AlienInterface), Reef (netsniff), max4 and MAX3. Their shared
+    best practices are copied into `best_practices.md`. Adopted from them:
+    - **Stage by name.** Never `git add -A`, `git add .` or `git commit -a`. Check
+      `git diff --cached --stat` and `git diff --cached --diff-filter=D` before every commit.
+    - **Mutation-check every regression test.** Revert the fix, watch the test fail, restore.
+      Say in the PR that you did.
+    - **Never guess.** Don't hand over a command, path or claim that wasn't verified; if it
+      can't be checked from here, say so.
+    - **Never ask the owner to run anything** unless they must see or decide something with
+      their own eyes. Ship the fix so it runs by itself instead.
+    - **Write new owner rules down in the same session**, with the date and the owner's words,
+      in every doc they affect. Ask about a contradiction instead of resolving it silently.
+    - **After every push**, check that CI started on the new commit and the PR has no
+      conflicts. **Never push while a review is running**, unless the push fixes a broken
+      build, a leaked secret or a wrong branch.
+    - **Conventional-commit PR titles** (`feat(scope):`, `fix(scope):`, `docs(scope):`), and
+      small PRs (about 400 changed code lines at most). A `docs` title must mean a docs-only
+      change, because it skips CodeRabbit (CI checks this).
+    - **Ledger ids**: new entries get `PCM-<FAMILY>-NNN` and the Discovered / Symptom /
+      Root cause / Prevention fields (see `ledger.md`).
+    - **CI**: actions pinned to a commit SHA, checkouts with `persist-credentials: false`.
+    Where a fleet rule conflicts with a rule the owner set here, this repo's rule wins:
+    CodeRabbit reviews once and never drafts (rule 14; the fleet reviews drafts and allows
+    one requested re-review per push round); waiting on review bots follows rule 10; at most
+    one non-draft PR is open, docs PRs included (rule 8; the fleet lets a docs PR run beside
+    a code PR); the failure record stays `ledger.md` (rule 4; the fleet uses
+    `KNOWN_FAILURE_PATTERNS.md`).

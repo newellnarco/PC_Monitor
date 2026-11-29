@@ -3,6 +3,8 @@ name: CI
 # Docs-only changes (md, txt, rst, pdf, docx, images... see ci/check_docs.py) run
 # just the fast "Docs check". Any other file in the change, even one, runs the
 # full suite. "CI passed" sums up all jobs; it is the one check to require on main.
+# Actions are pinned to a commit SHA and checkouts don't keep the token (fleet standard,
+# same pins as Muther/Reef/max4/MAX3).
 
 on:
   pull_request:
@@ -26,9 +28,10 @@ jobs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       base: ${{ steps.base.outputs.base }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: base
         name: Find the commit to compare with
         env:
@@ -56,11 +59,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Documents are valid, safe, and append-only records only grew
         run: python3 ci/check_docs.py check "${{ needs.changes.outputs.base }}" HEAD
+      - name: A docs-titled PR has no code in it (the title skips CodeRabbit)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python3 ci/check_docs.py title "${{ needs.changes.outputs.base }}" HEAD
 
   lint:
     name: Lint and syntax
@@ -69,8 +78,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
       - name: Install ruff
@@ -91,8 +102,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
       - name: Install dependencies

@@ -119,3 +119,51 @@ def test_coderabbit_reviews_once_not_on_drafts():
     assert re.search(r"^\s*auto_incremental_review:\s*false\b", cfg, re.M)
     rules = open(os.path.join(ROOT, "best_practices.md"), encoding="utf-8").read()
     assert "@coderabbitai review" not in rules
+
+
+def run_title(repo, title):
+    r = subprocess.run([sys.executable, SCRIPT, "title", "HEAD~1", "HEAD"], cwd=repo,
+                       capture_output=True, text=True, env={**os.environ, "PR_TITLE": title})
+    return r.returncode, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("title", ["docs: tidy", "docs(ledger): note", "chore(docs): x"])
+def test_docs_title_on_code_change_fails(repo, title):
+    """Fleet "review bypass" check: a docs title skips CodeRabbit, so it must mean docs only."""
+    commit(repo, {"server.py": "print(1)\n"})
+    code, out = run_title(repo, title)
+    assert code == 1 and "server.py" in out
+
+
+@pytest.mark.parametrize("title", ["docs: tidy", "fix(server): retry"])
+def test_title_ok_when_it_matches_the_change(repo, title):
+    commit(repo, {"README.md": "line one\nmore\n"})
+    assert run_title(repo, title)[0] == 0
+    commit(repo, {"server.py": "print(2)\n"})
+    assert run_title(repo, "fix(server): retry")[0] == 0
+
+
+def test_agent_files_must_match_apart_from_title(repo):
+    commit(repo, {"CLAUDE.md": "# CLAUDE.md\nrule\n", "AGENTS.md": "# AGENTS.md\nrule\n"})
+    assert run(repo, "check")[0] == 0
+    commit(repo, {"AGENTS.md": "# AGENTS.md\nrule\nextra\n"})
+    code, out = run(repo, "check")
+    assert code == 1 and "differ" in out
+
+
+def test_ci_actions_pinned_and_no_persisted_token():
+    """Fleet CI standard: every action pinned to a commit SHA; checkouts drop the token."""
+    import re
+    wf = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+    uses = re.findall(r"uses:\s*(\S+)", wf)
+    assert uses
+    unpinned = [u for u in uses if not re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u)]
+    assert not unpinned, unpinned
+    checkouts = wf.count("uses: actions/checkout@")
+    assert wf.count("persist-credentials: false") == checkouts
+
+
+def test_repo_agent_files_match():
+    claude = open(os.path.join(ROOT, "CLAUDE.md"), encoding="utf-8").read().split("\n", 1)[1]
+    agents = open(os.path.join(ROOT, "AGENTS.md"), encoding="utf-8").read().split("\n", 1)[1]
+    assert claude == agents
