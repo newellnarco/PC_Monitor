@@ -7,6 +7,7 @@ Sources
   GPU temp/fan/usage/power  nvidia-smi (streaming, 1 s)
   Power / UPS               psutil.sensors_battery
   Network                   psutil + a TCP reachability probe
+  Memory / top processes    psutil (every 2 s)
   CPU temp + fan RPM        LibreHardwareMonitor web server (optional,
                             http://127.0.0.1:8085) - Windows exposes neither
                             without a kernel driver.
@@ -52,15 +53,21 @@ TEMP_LIMIT_C = 80              # same 176 °F ceiling the page marks in red
 # User preferences, edited from the page (Edit / Save) and kept across restarts
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
 LAST_FILE = os.path.join(HERE, "last_sample.json")
-CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "fans", "temps")
+CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "temps")
 INTERVALS = (1, 2, 5, 10, 30, 60)   # seconds between temperature readings
-settings = {"interval": 1, "hidden": [], "window": None, "layout": None}
+LIST_MAX = 20                       # most rows the Memory / Events lists can show
+settings = {"interval": 1, "hidden": [], "window": None, "layout": None,
+            "top_procs": 5, "events_shown": 5}
 
 
 def apply_settings(new):
     """Merge validated values from `new` into settings."""
     if new.get("interval") in INTERVALS:
         settings["interval"] = new["interval"]
+    for key in ("top_procs", "events_shown"):     # rows listed on the Memory / Events cards
+        v = new.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= LIST_MAX:
+            settings[key] = v
     if isinstance(new.get("hidden"), list):
         settings["hidden"] = [c for c in CARD_IDS if c in new["hidden"]]
     if "layout" in new:           # per-card position/size, or None for automatic
@@ -329,6 +336,32 @@ def speed_loop():
         speed_now.clear()
         # two hours (20 min after a failure), or sooner when the page asks
         speed_now.wait(SPEED_EVERY if not speed_state["error"] else 1200)
+
+
+# ------------------------------------------------- memory + top processes
+# Walking every process takes a moment, so it runs on its own thread every 2 s.
+# Processes sharing an executable name (browser tabs, svchost...) are added up,
+# as Task Manager's grouped view does; the page shows the first N of these.
+mem_state = {"procs": [], "at": 0.0}
+
+
+def mem_loop():
+    while True:
+        try:
+            groups = {}
+            for p in psutil.process_iter(["name", "memory_info"]):
+                mi, name = p.info.get("memory_info"), p.info.get("name")
+                if not mi or not name or name in ("System Idle Process", "Memory Compression"):
+                    continue
+                g = groups.setdefault(name, [0, 0])
+                g[0] += mi.rss          # working set, as Task Manager's Memory column
+                g[1] += 1
+            top = sorted(groups.items(), key=lambda kv: -kv[1][0])[:LIST_MAX]
+            mem_state.update(procs=[{"name": k, "bytes": v[0], "count": v[1]} for k, v in top],
+                             at=time.time())
+        except Exception:
+            pass
+        time.sleep(2)
 
 
 # ------------------------------------------- LibreHardwareMonitor (if running)
@@ -602,6 +635,12 @@ def sampler():
         prev_io, prev_t = io, now
         ifaces.sort(key=lambda i: (not i["up"], i["name"]))
 
+        # Memory
+        vm = psutil.virtual_memory()
+        mem = {"total": vm.total, "used": vm.total - vm.available, "free": vm.available,
+               "percent": round((vm.total - vm.available) / vm.total * 100, 1),
+               "procs": mem_state["procs"] if now - mem_state["at"] < 10 else []}
+
         # Power
         bat = psutil.sensors_battery()
         power = {"has_battery": bat is not None,
@@ -687,7 +726,7 @@ def sampler():
                     "mhz": round(mhz) if mhz else None,
                     "base_mhz": round(base) if base else None,
                     "temp": cpu_temp},
-            "gpu": gpu, "fans": fans, "temps": temps,
+            "gpu": gpu, "mem": mem, "fans": fans, "temps": temps,
             "extra_temps": [{"name": x["name"], "hw": x["hw"], "value": x["value"]}
                             for x in lhm_state["temps"]] if lhm_ok else [],
             "net": {"online": net_state["online"],
@@ -747,7 +786,8 @@ class Handler(BaseHTTPRequestHandler):
             }).encode()
             self._send(body, "application/json")
         elif path == "/api/settings":
-            self._send(json.dumps({**settings, "intervals": INTERVALS}).encode(), "application/json")
+            self._send(json.dumps({**settings, "intervals": INTERVALS,
+                                   "list_max": LIST_MAX}).encode(), "application/json")
         elif path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 self._send(f.read(), "text/html; charset=utf-8")
@@ -811,7 +851,7 @@ def check_last_shutdown():
 
 if __name__ == "__main__":
     check_last_shutdown()
-    for fn in (gpu_loop, internet_loop, lhm_loop, events_loop, speed_loop, ups_loop, sampler):
+    for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, events_loop, speed_loop, ups_loop, sampler):
         threading.Thread(target=fn, daemon=True).start()
     print(f"PC monitor running at http://{HOST}:{PORT}  (Ctrl+C to stop)")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

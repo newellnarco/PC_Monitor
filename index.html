@@ -167,11 +167,12 @@
    <span class="sep"></span><span id="hiddenlbl">Hidden cards:</span><span id="hiddenlist"></span>
  </div>
  <div id="board">
-  <section class="card" data-card="issues"><h2><span class="t">Events</span><span class="x" id="issuecount"></span></h2><div id="issues"></div></section>
+  <section class="card" data-card="issues"><h2><span class="t">Events</span><span class="x"><span id="issuecount"></span>show <select id="evshown" title="How many past events to list"></select></span></h2><div id="issues"></div></section>
   <section class="card" data-card="power"><h2><span class="t">Power</span><span class="x"></span></h2><div id="power"></div></section>
   <section class="card" data-card="net"><h2><span class="t">Network</span><span class="x"></span></h2><div id="net"></div></section>
   <section class="card" data-card="cpu"><h2><span class="t">CPU</span><span class="x" id="cpuname"></span></h2><div id="cpu"></div></section>
   <section class="card" data-card="gpu"><h2><span class="t">Video card</span><span class="x" id="gpuname"></span></h2><div id="gpu"></div></section>
+  <section class="card" data-card="mem"><h2><span class="t">Memory</span><span class="x">top <select id="topprocs" title="How many processes to list"></select> by RAM</span></h2><div id="mem"></div></section>
   <section class="card" data-card="fans"><h2><span class="t">Fans</span><span class="x"></span></h2><div id="fans"></div></section>
   <section class="card" data-card="temps" id="tempcard">
    <h2><span class="t">Temperature — last hour</span><span class="x"><span id="span"></span> · read every <select id="interval" title="How often temperatures are read"></select></span></h2>
@@ -187,12 +188,12 @@ const SERIES = [
   {key:'cpu',  label:'CPU package',       color:'#58a6ff'},
   {key:'zone', label:'Motherboard', color:'#a78bfa'},
 ];
-const CARD_NAMES = {issues:'Events', power:'Power', net:'Network', cpu:'CPU', gpu:'Video card', fans:'Fans', temps:'Temperature graph'};
+const CARD_NAMES = {issues:'Events', power:'Power', net:'Network', cpu:'CPU', gpu:'Video card', mem:'Memory', fans:'Fans', temps:'Temperature graph'};
 const CARD_W = 300, GAP = 8, PAD = 14;      // fixed card width, column gap, page padding (px)
 const WINDOW = 3600;
 const hist = {t:[], gpu:[], cpu:[], zone:[]};
 const hiddenSeries = new Set();
-const prefs = {interval:1, hidden:[], layout:null};
+const prefs = {interval:1, hidden:[], layout:null, top_procs:5, events_shown:5};
 let hoverX = null, lastOk = 0;
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -220,12 +221,12 @@ function render(d) {
   const clock = t => { const dt = new Date(t*1000), tm = dt.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
     return dt.toDateString() === today ? tm : dt.toLocaleDateString([], {month:'short', day:'numeric'}) + ' ' + tm; };
   const errs = iss.active.filter(i => i.sev === 'error').length;
-  $('issuecount').textContent = iss.active.length ? iss.active.length + ' active' : '';
+  $('issuecount').textContent = iss.active.length ? iss.active.length + ' active · ' : '';
   let ih = iss.active.length
     ? iss.active.map(i => `<div class="issue ${i.sev}"><i class="dot"></i><div class="txt"><b>${esc(i.cat)}</b> · ${esc(i.msg)}</div><span class="when">since ${clock(i.since)}</span></div>`).join('')
     : `<div class="pill ok"><i class="dot"></i>No active events</div>`;
   const past = iss.recent.map(i => ({t:i.end, cat:i.cat, sev:i.sev, msg:i.last ? i.msg : i.msg + ' (cleared)'}))
-    .concat(iss.events).filter(i => i.sev === 'error' || i.sev === 'warn').sort((a, b) => b.t - a.t).slice(0, 45);
+    .concat(iss.events).filter(i => i.sev === 'error' || i.sev === 'warn').sort((a, b) => b.t - a.t).slice(0, prefs.events_shown);
   ih += `<div class="cap">${past.length ? 'Last ' + past.length + ' critical and warning events' : 'No critical or warning events logged'}</div>`;
   if (past.length) ih += `<div id="recent">${past.map(i =>
     `<div class="issue past ${i.sev}" data-cat="${esc(i.cat)}" data-full="${esc(i.msg)}" data-when="${esc(new Date(i.t*1000).toLocaleString([], {dateStyle:'medium', timeStyle:'short'}))}"><i class="dot"></i><div class="txt"><b>${esc(i.cat)}</b> · ${esc(i.msg)}</div><span class="when">${clock(i.t)}</span></div>`).join('')}</div>`;
@@ -308,6 +309,25 @@ function render(d) {
        <div class="sub">VRAM ${(g.mem_used/1024).toFixed(1)} of ${(g.mem_total/1024).toFixed(1)} GB · fan duty ${n(g.fan_pct)}%</div>`;
   } else {
     $('gpu').innerHTML = `<div class="sub">No reading from nvidia-smi.</div>`;
+  }
+
+  // Memory
+  const m = d.mem;
+  if (m) {
+    const GB = b => (b / 1073741824).toFixed(1), MB = b => b >= 1073741824 ? GB(b) + ' GB' : Math.round(b / 1048576) + ' MB';
+    const mc = m.percent >= 90 ? 'var(--bad)' : m.percent >= 75 ? 'var(--warn)' : 'var(--zone)';
+    const top = m.procs.slice(0, prefs.top_procs);
+    $('mem').innerHTML =
+      `<div class="stats">
+         ${stat('Used', GB(m.used), 'GB', m.percent >= 90 ? 'var(--bad)' : '')}
+         ${stat('Free', GB(m.free), 'GB')}
+         ${stat('Total', GB(m.total), 'GB')}
+       </div>
+       <div class="bar"><i style="width:${m.percent}%;background:${mc}"></i></div>
+       <div class="sub">${n(m.percent)}% in use</div>
+       ${top.length ? `<table style="margin-top:6px">${top.map(x =>
+         `<tr><td>${esc(x.name)}${x.count > 1 ? `<span style="color:var(--dim)"> × ${x.count}</span>` : ''}</td><td class="r">${MB(x.bytes)}</td></tr>`).join('')}</table>`
+         : '<div class="note">Reading processes…</div>'}`;
   }
 
   // Fans
@@ -666,6 +686,16 @@ $('interval').onchange = async () => {
   await postSettings({interval: prefs.interval});
   toast('Reading temperatures every ' + $('interval').selectedOptions[0].textContent);
 };
+$('evshown').onchange = async () => {
+  prefs.events_shown = +$('evshown').value;
+  await postSettings({events_shown: prefs.events_shown});
+  toast('Listing the last ' + prefs.events_shown + ' event' + (prefs.events_shown > 1 ? 's' : ''));
+};
+$('topprocs').onchange = async () => {
+  prefs.top_procs = +$('topprocs').value;
+  await postSettings({top_procs: prefs.top_procs});
+  toast('Listing the top ' + prefs.top_procs + ' process' + (prefs.top_procs > 1 ? 'es' : ''));
+};
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 1800); }
 
 // ---------- unsaved changes: Save is shown only while the window or the cards differ from what is stored
@@ -722,7 +752,7 @@ if (APP) {
   };
   $('bEdit').onclick = () => setEdit(!document.body.classList.contains('edit'));
   $('bSave').onclick = async () => {
-    const body = {hidden: prefs.hidden, interval: prefs.interval, layout: prefs.layout};
+    const body = {hidden: prefs.hidden, interval: prefs.interval, top_procs: prefs.top_procs, events_shown: prefs.events_shown, layout: prefs.layout};
     if (api()) body.window = await api().geometry();
     const r = await postSettings(body);
     if (r.ok) { savedKey = prefsKey(); if (body.window) savedGeo = body.window; }
@@ -794,6 +824,10 @@ async function tick() {
     savedKey = prefsKey(); savedGeo = s.window || null;
     $('interval').innerHTML = s.intervals.map(v => `<option value="${v}">${v >= 60 ? v/60 + ' min' : v + ' s'}</option>`).join('');
     $('interval').value = s.interval;
+    const counts = Array.from({length: s.list_max || 20}, (_, i) => `<option>${i + 1}</option>`).join('');
+    prefs.top_procs = s.top_procs || 5; prefs.events_shown = s.events_shown || 5;
+    $('topprocs').innerHTML = $('evshown').innerHTML = counts;
+    $('topprocs').value = prefs.top_procs; $('evshown').value = prefs.events_shown;
     const h = await (await fetch('/api/history', {cache:'no-store'})).json();
     hist.t = h.t; for (const s of SERIES) hist[s.key] = h[s.key].map(F);
   } catch (e) {}

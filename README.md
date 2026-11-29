@@ -10,7 +10,7 @@ The dashboard is made of panels. Each panel shows a one-line status with a color
 
 ### Events
 - Shows whether any critical or warning events are active right now.
-- Lists the last 15 critical and warning entries from the Windows event logs, with source (for example **Power**), message and time.
+- Lists the most recent critical and warning entries from the Windows event logs, with source (for example **Power**), message and time. The **show** drop-down in the card's title picks how many (1 to 20, default 5); the choice is remembered.
 
 ### Power (UPS)
 - AC or battery state, with the UPS model and battery charge (for example a CyberPower CP1500PFCLCD at 100%).
@@ -34,6 +34,11 @@ The dashboard is made of panels. Each panel shows a one-line status with a color
 - GPU model, usage, core temperature, clock and power draw.
 - Hot-spot and memory temperatures, fan RPM and fan duty.
 - VRAM used out of total, with a usage bar.
+
+### Memory
+- Total RAM, with used and free in GB and a usage bar (turns amber at 75% and red at 90%).
+- A live list of the processes using the most RAM, refreshed every 2 seconds. Processes with the same name are added together (for example **chrome.exe × 13**), like Task Manager's grouped view, and sized by working set.
+- The **top** drop-down in the card's title picks how many to list (1 to 20, default 5); the choice is remembered.
 
 ### Temperature history
 - A rolling one-hour chart of GPU, CPU package and motherboard temperatures, with the current value of each above the chart.
@@ -65,6 +70,7 @@ Where each reading comes from:
 | Reading | Source |
 | --- | --- |
 | CPU usage and per-core load | `psutil` |
+| RAM in use and top processes by memory | `psutil` |
 | CPU clock speed | Windows performance counters |
 | CPU temperature, motherboard temperature, fan RPM | [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) web server on port 8085 (optional) |
 | GPU temperature, usage, clock, power, fans, VRAM | `nvidia-smi` |
@@ -129,8 +135,9 @@ On the dashboard:
 
 1. A green dot at the top of a card means that area is healthy.
 2. In **Network**, press **Test now** to run a speed test.
-3. In **Temperature — last hour**, choose how often temperatures are read from the **read every** drop-down (1 to 60 s). Other readings stay at 1 s.
-4. Press **Edit** to move, resize or hide cards, then **Save**.
+3. In **Memory** and **Events**, use the drop-down in the card's title to choose how many processes or events to list.
+4. In **Temperature — last hour**, choose how often temperatures are read from the **read every** drop-down (1 to 60 s). Other readings stay at 1 s.
+5. Press **Edit** to move, resize or hide cards, then **Save**.
 
 ## Configuration
 
@@ -139,7 +146,9 @@ Settings are stored in `settings.json` in the app folder. It is created and upda
 | Key | Meaning |
 | --- | --- |
 | `interval` | Seconds between temperature readings: 1, 2, 5, 10, 30 or 60. |
-| `hidden` | Cards to hide: any of `issues`, `power`, `net`, `cpu`, `gpu`, `fans`, `temps`. |
+| `hidden` | Cards to hide: any of `issues`, `power`, `net`, `cpu`, `gpu`, `mem`, `fans`, `temps`. |
+| `top_procs` | Processes listed on the Memory card, 1 to 20 (default 5). |
+| `events_shown` | Past events listed on the Events card, 1 to 20 (default 5). |
 | `window` | Saved window position and size (`x`, `y`, `width`, `height`). |
 | `layout` | Card positions and sizes after you move them in Edit mode, or `null` for the automatic layout. |
 
@@ -160,7 +169,7 @@ The server only listens on `127.0.0.1`.
 | --- | --- | --- |
 | GET | `/api/now` | The latest readings as JSON. |
 | GET | `/api/history` | Up to one hour of GPU, CPU and motherboard temperatures. |
-| GET | `/api/settings` | Current settings and allowed intervals. |
+| GET | `/api/settings` | Current settings, allowed intervals and the longest list length (`list_max`). |
 | POST | `/api/settings` | Saves settings (only accepted from the dashboard's own origin). |
 | POST | `/api/speedtest` | Starts a speed test. |
 
