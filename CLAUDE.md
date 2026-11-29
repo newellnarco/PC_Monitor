@@ -28,3 +28,4 @@
 - Decision: power issues on clearing go to permanent power_log.jsonl — Reason: user wants record surviving reboots
 
 <!-- handoff:learnings:end -->
+- Decision: every change goes through a PR on a branch, never a direct push to main; CI (.github/workflows/ci.yml: ruff + py_compile, node --check of index.html script, Windows smoke test that starts server.py and waits for the page to show 'live') must pass first — Reason: user rule; catches regressions like the page stuck on 'connecting...'

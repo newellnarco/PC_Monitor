@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint and syntax
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install ruff
+        run: pip install ruff
+      - name: Python syntax
+        run: python -m py_compile app.py server.py ci/check_page_js.py ci/smoke_test.py
+      - name: Ruff (syntax errors and pyflakes, e.g. undefined names)
+        run: ruff check --select E9,F --output-format=github app.py server.py ci
+      - name: Page script syntax (index.html)
+        run: python ci/check_page_js.py
+
+  smoke:
+    name: Smoke test on Windows
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install dependencies
+        run: pip install psutil playwright
+      - name: Start server and load dashboard in Chrome
+        run: python ci/smoke_test.py
