@@ -18,6 +18,10 @@ record that family-level test next to the family.
 |---|---|---|
 | `page-startup` | The dashboard script fails to start or stalls: syntax errors, runtime errors during load, a missing element, a failed first fetch, app-window-only breakage. The page sits on "connecting…" or cards are missing. | `node --check` in the lint job. `tests/system/test_dashboard.py::test_page_goes_live_and_renders_every_card`, which runs in both browser and app-window mode and fails on any script error, any missing or collapsed card, or a status that never goes live. |
 | `tooling-access` | CI, GitHub or environment permissions block the workflow. | None yet (process: see entries). |
+| `layout-interaction` | Card moves and resizes, window resizing and the automatic layout stop working or put cards off screen. | `tests/system/test_dashboard.py` "crowded" fixture tests: layout never wider than the screen; cards and window still drag and resize when the cards overflow. |
+| `process` | Working practices that cost the person time or data (test windows on their screen, restarts of the live app). | None (see entries). |
+| `instance-control` | Finding, stopping or coordinating with other running copies of the app, and files they hold open. | `tests/unit/test_instances.py`, `tests/unit/test_log_rotation.py`, integration `test_second_server_on_the_same_port_refuses_to_start`. |
+| `input-validation` | Request data that reaches the server unchecked (sizes, types, origins). | integration `test_negative_content_length_is_refused`, `test_post_from_other_origin_is_forbidden`, settings validation unit tests. |
 
 ---
 
@@ -121,6 +125,79 @@ record that family-level test next to the family.
   `index.html`):** make `tick()`'s `catch` call `console.error(e)` (and write to the planned
   debug.log). Once it does, the existing system tests guard the whole class.
 
+## 2026-11-29: "connecting…" confirmed cause and fix (follows the first entry above)
+- **Family:** `page-startup`
+- **What failed:** See the first entry. Reproduced on the PC with a debug log: on a cold start
+  the app window's page was still in `readyState "loading"` 6 s after it began, so the main
+  script at the end of the body never ran (no menu bar, cards stacked, "connecting…"). The
+  server answered normally. Most launches were fine, so it was intermittent.
+- **Root cause:** Nothing on the page could recover from a load that stalls or is cut off, and
+  nothing logged it. Three faults made such loads likely or hid them:
+  1. Two `server.py` copies could hold port 8765 at once (Python sets `SO_REUSEADDR`, which on
+     Windows lets a second process bind a busy port), so requests went to either at random.
+  2. Relaunching the app opened a second window beside the old one instead of replacing it.
+  3. The page called pywebview's window methods before pywebview had attached them
+     (`api().resize is not a function`), and `tick()` swallowed its errors.
+- **Fix:** A watchdog in `<head>` reloads the page if the main script hasn't started within 6 s
+  and logs why. `server.py` binds the port exclusively and a second copy exits. `app.py` stops
+  earlier copies (window and server) from its own folder before starting. `debug.log` collects
+  server, app and page errors. The page waits for the bridge's methods. `tick()` reports
+  failures with `console.error`.
+- **Guarding tests:** system `test_page_recovers_when_its_main_script_never_arrives` (browser,
+  app window, late bridge: fails without the watchdog), `test_page_goes_live_and_renders_every_card[app-window-late-bridge]`
+  (fails on the bridge timing), `test_page_goes_live_when_a_reading_is_missing`,
+  `test_startup_script_error_is_written_to_debug_log`; integration
+  `test_second_server_on_the_same_port_refuses_to_start` (fails with `SO_REUSEADDR`),
+  `test_page_messages_reach_debug_log`; unit `tests/unit/test_instances.py`.
+- **Family-level guard (addition to the table above):** the `FAKE_PYWEBVIEW_LATE` stand-in runs
+  every "goes live" check with the real pywebview's late bridge, and the cut-off-load test
+  covers any cause of the main script not arriving or not starting.
+- **Lesson:** Make the page able to recover and say why, rather than only preventing the one
+  cause you found. Intermittent startup faults need a log on the user's machine.
+
+## 2026-11-29: A generated edit put a raw line break inside a JavaScript string
+- **Family:** `page-startup`
+- **What failed:** While adding the watchdog, a Python script that edited `index.html` wrote
+  `'\\n'` inside a non-raw string, which became a real line break inside a JS string literal.
+  The `<head>` script then failed to parse. It was copied to the live install before any check
+  ran. The same slip happened again in a test file and was caught by ruff.
+- **Root cause:** Escape sequences pass through two languages (Python, then JS). Nothing ran the
+  page-script syntax check before deploying to the PC.
+- **Fix:** Replaced the string. `ci/check_page_js.py` (node --check, ESLint) catches it.
+- **Lesson:** Run `python ci/check_page_js.py` before copying `index.html` to the live install,
+  not only in CI. Prefer the Edit tool over generated edits for strings containing escapes.
+
+## 2026-11-29: Cards and the app window could not be dragged or resized
+- **Family:** `layout-interaction` (new: card moves/resizes, window resize and the automatic
+  layout stop working or put cards off screen)
+- **What failed:** In the app window, dragging or resizing cards did nothing, and the window
+  could not be resized narrower.
+- **Root cause:** The automatic layout added columns until the cards fitted the screen's height,
+  with no limit on width. With the Memory card (one more card) and a long Events list it needed
+  more columns than fit, so the cards were wider than the screen. The drag guard undoes any move
+  that leaves the cards bigger than the screen, so it undid every move. The window's minimum
+  width was capped at the full screen width, so the window could not shrink either.
+- **Fix:** The automatic layout never uses more columns than fit the screen's width; if the
+  cards are still too tall the graph shrinks and, as a last resort, the window scrolls. The
+  drag guard only undoes a move that makes the cards wider than before, or taller than the
+  screen while they still fit it.
+- **Guarding tests:** system `test_automatic_layout_is_never_wider_than_the_screen` and
+  `test_cards_and_window_can_be_dragged_and_resized_when_cards_overflow`, run on a small screen
+  with a long Events list. Both failed before the fix.
+- **Family-level guard:** the "crowded" fixture (small screen, long lists) is the place to add
+  any further layout checks. Card dragging and resizing are no longer "not covered" in F11.
+- **Lesson:** A guard that rejects any state over a limit must allow moves that don't make it
+  worse, or it locks the user out once the limit is passed for another reason. Adding a card
+  changes the layout's limits, so test the layout with more content than the default.
+
+## 2026-11-29: Test windows and server restarts on the person's PC
+- **Family:** `process`
+- **What failed:** While reproducing the fault, test pywebview windows titled "probe" appeared
+  on the person's screen, and the live server was restarted several times, clearing the
+  temperature history.
+- **Fix / lesson:** Run test windows off screen and close them, test servers on another port
+  (`PC_MONITOR_PORT`), and say before restarting the live app.
+
 ## 2026-11-29: Design doc gap wording didn't match its own rule (review finding)
 - **Family:** `docs-consistency` (new: project docs that contradict their own rules or each other)
 - **What failed:** `docs/DESIGN.md` said "Tests: none yet" for F7 and F9. The rule in CLAUDE.md
@@ -160,6 +237,75 @@ ledger entry from a review links back to its finding. Later PRs append their own
   `test_every_ledger_family_has_a_best_practices_rule`.
 - **Lesson:** before wiring a tool, check how the owner's other repos already wire it.
 
+## 2026-11-29: PR #2 CI failed on ESLint `no-undef` for `pmLog`
+- **Family:** `page-startup`
+- **What failed:** The lint job failed: `'pmLog' is not defined` (3 places) in the main page
+  script. `pmLog` is set on `window` by the `<head>` script, and ESLint checks each script on
+  its own, so it can't see that.
+- **Root cause:** I ran `node --check` locally but not `--lint` (npx would not install ESLint
+  without confirmation), so the gap only showed in CI.
+- **Fix:** the main script calls `window.pmLog(...)`.
+- **Guarding test:** the existing lint job (`ci/check_page_js.py --lint`).
+- **Lesson:** run the same lint CI runs before pushing; if a tool won't install locally, say
+  so rather than treating the check as passed.
+
+## 2026-11-29: PR #2 startup requests could hang the page before updates started
+- **Family:** `page-startup`
+- **Review:** [CodeRabbit](https://github.com/newellnarco/PC_Monitor/pull/2#discussion_r4733192124)
+- **What failed:** the page awaited `/api/settings` and `/api/history` before starting
+  `tick()`. A server that accepted those requests but never answered left the page on
+  "connecting…", and the watchdog didn't help because the script itself had started.
+- **Fix:** both requests time out after 5 s (`AbortSignal.timeout`); the existing catch logs
+  it and the updates start anyway.
+- **Guarding test:** system `test_page_goes_live_when_startup_requests_never_answer`.
+- **Lesson:** "the script started" is not "the page is live". Every await on the way to the
+  first update needs a bound.
+
+## 2026-11-29: PR #2 earlier-copy detection matched arguments, not the script run
+- **Family:** `instance-control` (new: finding, stopping or coordinating with other running
+  copies of the app, and the files they hold open)
+- **Review:** [CodeRabbit](https://github.com/newellnarco/PC_Monitor/pull/2#discussion_r4733192132)
+- **What failed:** `runs_our_script` looked at every command-line argument, so
+  `python other.py C:\...\server.py` counted as our server and would have been stopped.
+- **Fix:** `instances.script_of()` finds the script Python actually runs: skips options (and
+  the values of `-W`, `-X`, `--check-hash-based-pycs`), returns nothing for `-c`/`-m`, and
+  ignores arguments after the script.
+- **Guarding test:** unit `test_arguments_after_another_script_are_not_matched`,
+  `test_module_and_command_runs_are_not_scripts`, `test_options_with_values_before_the_script`.
+- **Lesson:** anything that stops processes must match exactly what they run.
+
+## 2026-11-29: PR #2 debug.log rotation ran while the log was still open
+- **Family:** `instance-control`
+- **Review:** [CodeRabbit](https://github.com/newellnarco/PC_Monitor/pull/2#discussion_r4733192117)
+- **What failed:** `app.py` renamed an over-size `debug.log` at import, before stopping the
+  earlier copies that still had it open. On Windows that rename fails, and the error was
+  ignored, so the log kept growing.
+- **Fix:** `rotate_log()` runs after `stop_previous()`, closes this process's own handler,
+  renames, reopens, and logs a warning if the rename still fails.
+- **Guarding test:** unit `tests/unit/test_log_rotation.py`.
+- **Lesson:** on Windows, rename or delete a shared file only after everything holding it has
+  let go, and never swallow the failure.
+
+## 2026-11-29: PR #2 negative Content-Length bypassed the body cap
+- **Family:** `input-validation` (new: request data from the page or anything else that
+  reaches the server unchecked)
+- **Review:** [CodeRabbit](https://github.com/newellnarco/PC_Monitor/pull/2#discussion_r4733192140)
+- **What failed:** `/api/log` capped the read with `min(length, 20000)`, but a length of -1
+  made `read(-1)` read to the end of the stream. `/api/settings` had the same pattern
+  (found while fixing the first, same family).
+- **Fix:** both endpoints answer 400 to a length outside 0..cap before reading.
+- **Guarding test:** integration `test_negative_content_length_is_refused` (both endpoints).
+- **Lesson:** check a declared size before using it; a cap on a value is not a cap on what
+  gets read.
+
+## 2026-11-29: CodeRabbit findings index for PR #2
+| CodeRabbit finding (PR #2) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Rotate debug.log only after earlier copies release it](https://github.com/newellnarco/PC_Monitor/pull/2#discussion_r4733192117) | Yes, fixed | "debug.log rotation ran while the log was still open" | `instance-control` |
+| [Bound the startup fetches](https://github.com/newellnarco/PC_Monitor/pull/2#discussion_r4733192124) | Yes, fixed | "startup requests could hang the page" | `page-startup` |
+| [Match the executed script, not later arguments](https://github.com/newellnarco/PC_Monitor/pull/2#discussion_r4733192132) | Yes, fixed | "earlier-copy detection matched arguments" | `instance-control` |
+| [Reject negative lengths before reading](https://github.com/newellnarco/PC_Monitor/pull/2#discussion_r4733192140) | Yes, fixed (and the same bug in `/api/settings`) | "negative Content-Length bypassed the body cap" | `input-validation` |
+
 ## 2026-11-29: Ledger ids and fleet fields adopted (format note)
 From here on, each new entry also gets a stable id, `PCM-<FAMILY>-NNN` (never reused), and
 the fields the owner's other repos use in `KNOWN_FAILURE_PATTERNS.md`: **Discovered**,
@@ -198,3 +344,19 @@ ISO = `test-isolation`, DOCS = `docs-consistency`, GIT = `commit-hygiene`.
 | Family (added 2026-11-29) | What it covers | Family-level guard |
 |---|---|---|
 | `commit-hygiene` | A commit or push doesn't contain what was meant: missing or extra files, unintended deletions. | Process: stage by name, check `git diff --cached` (CLAUDE.md rule 15). |
+
+## 2026-11-29: Ids for the entries PR #2 added (continues the id index above)
+| Id | Entry |
+|---|---|
+| PCM-PAGE-004 | "connecting…" confirmed cause and fix |
+| PCM-PAGE-005 | A generated edit put a raw line break inside a JavaScript string |
+| PCM-LAYOUT-001 | Cards and the app window could not be dragged or resized |
+| PCM-PROC-001 | Test windows and server restarts on the person's PC |
+| PCM-PAGE-006 | PR #2 CI failed on ESLint `no-undef` for `pmLog` |
+| PCM-PAGE-007 | PR #2 startup requests could hang the page before updates started |
+| PCM-INST-001 | PR #2 earlier-copy detection matched arguments, not the script run |
+| PCM-INST-002 | PR #2 debug.log rotation ran while the log was still open |
+| PCM-INPUT-001 | PR #2 negative Content-Length bypassed the body cap |
+
+Scopes added: LAYOUT = `layout-interaction`, PROC = `process`, INST = `instance-control`,
+INPUT = `input-validation`.
