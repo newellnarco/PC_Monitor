@@ -396,3 +396,21 @@ INPUT = `input-validation`.
 |---|---|---|---|
 | [Match the reviewer's configured title filters](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733567586) | Yes, fixed | PCM-CICHECK-002 | `ci-check-accuracy` |
 | [Run title validation when the PR title changes](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733567584) | Yes, fixed | PCM-CICHECK-003 | `ci-check-accuracy` |
+
+## 2026-11-29: PCM-CICHECK-004 — title check passed when it couldn't read CodeRabbit's config
+- **Family:** `ci-check-accuracy`
+- **Discovered:** 2026-11-29, CodeRabbit follow-up on PR #3
+  ([r4733578125](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733578125)).
+- **Symptom:** with `.coderabbit.yaml` missing or unreadable, the keyword list came back empty,
+  so `[skip review] update server` on a code change passed.
+- **Root cause:** "could not read" collapsed into "no keywords" (fleet class F-STATUS-001,
+  "could not look" reported as an answer).
+- **Fix:** `review_skip_keywords()` returns `None` when the config can't be read, and the title
+  check fails with an error naming the file.
+- **Prevention:** `test_title_check_fails_closed_without_coderabbit_config`. Mutation-checked:
+  returning an empty list again fails the test.
+- **Lesson:** an unreadable input is an error, never an empty answer.
+
+| CodeRabbit finding (PR #3, continued) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Config read failure must fail the title check](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733578125) | Yes, fixed | PCM-CICHECK-004 | `ci-check-accuracy` |

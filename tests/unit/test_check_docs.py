@@ -23,6 +23,9 @@ def repo(tmp_path):
     for p in REQUIRED + ["server.py"]:
         os.makedirs(os.path.dirname(tmp_path / p) or tmp_path, exist_ok=True)
         (tmp_path / p).write_text("line one\n", encoding="utf-8")
+    (tmp_path / ".coderabbit.yaml").write_text(
+        'reviews:\n  auto_review:\n    ignore_title_keywords:\n      - "docs:"\n'
+        '      - "[skip review]"\n', encoding="utf-8")
     sh(tmp_path, "git", "add", "-A")
     sh(tmp_path, "git", "commit", "-qm", "base")
     return tmp_path
@@ -213,3 +216,10 @@ def test_ci_reruns_on_title_edit_and_ready_for_review():
     assert m, "pull_request must list its activity types"
     types = {t.strip() for t in m.group(1).split(",")}
     assert {"opened", "synchronize", "reopened", "edited", "ready_for_review"} <= types
+
+
+def test_title_check_fails_closed_without_coderabbit_config(repo):
+    """Review follow-up PR #3 r4733578125: an unreadable config must not pass (PCM-CICHECK-004)."""
+    commit(repo, {"server.py": "print(5)\n"}, delete=[".coderabbit.yaml"])
+    code, out = run_title(repo, "fix(server): retry")
+    assert code == 1 and ".coderabbit.yaml" in out

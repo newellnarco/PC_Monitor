@@ -41,13 +41,15 @@ CODERABBIT_CONFIG = ".coderabbit.yaml"
 
 
 def review_skip_keywords(path=CODERABBIT_CONFIG):
-    """ignore_title_keywords from the CodeRabbit config, read so the two can't disagree."""
+    """ignore_title_keywords from the CodeRabbit config, read so the two can't disagree.
+
+    Returns None when the config can't be read: "could not check" must not pass."""
     words, inside, indent = [], False, 0
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
-    except OSError:
-        return words
+    except (OSError, UnicodeDecodeError):
+        return None
     for line in lines:
         stripped = line.strip()
         if stripped.startswith("ignore_title_keywords:"):
@@ -66,7 +68,10 @@ def review_skip_keywords(path=CODERABBIT_CONFIG):
 def title_skips_review(title):
     """CodeRabbit skips a PR whose title contains a keyword (case-insensitive)."""
     low = title.lower()
-    hits = [w for w in review_skip_keywords() if w.lower() in low]
+    words = review_skip_keywords()
+    if words is None:
+        return None
+    hits = [w for w in words if w.lower() in low]
     if DOCS_TITLE.search(title):
         hits.append("docs title")
     return hits
@@ -144,6 +149,10 @@ def main():
     if mode == "title":
         title = os.environ.get("PR_TITLE", "")
         hits = title_skips_review(title)
+        if hits is None:
+            print(f"::error file={CODERABBIT_CONFIG}::could not read {CODERABBIT_CONFIG}, so the "
+                  "title can't be checked against CodeRabbit's skip keywords")
+            return 1
         if hits and not docs_only:
             code = [p for _, p in files if not is_doc(p)]
             print(f"::error::PR title {title!r} has {', '.join(hits)}, which makes CodeRabbit "

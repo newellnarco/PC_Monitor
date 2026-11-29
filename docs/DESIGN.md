@@ -290,3 +290,6 @@ isn't checked against the fleet's copy automatically (CI here can't read the oth
   `test_skip_keyword_title_ok_on_docs_only_change`,
   `test_repo_title_check_reads_the_real_coderabbit_keywords`,
   `test_ci_reruns_on_title_edit_and_ready_for_review`.
+- 2026-11-29 (F16, review follow-up): the title check fails if `.coderabbit.yaml` can't be
+  read, instead of treating it as "no keywords". Test:
+  `test_title_check_fails_closed_without_coderabbit_config`.
