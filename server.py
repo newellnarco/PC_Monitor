@@ -1,0 +1,817 @@
+"""Local PC monitor: samples sensors once a second, keeps one hour of
+temperature history, and serves a dashboard at http://127.0.0.1:8765
+
+Sources
+  CPU usage / per-core      psutil
+  CPU actual clock speed    Windows performance counters (PDH)
+  GPU temp/fan/usage/power  nvidia-smi (streaming, 1 s)
+  Power / UPS               psutil.sensors_battery
+  Network                   psutil + a TCP reachability probe
+  CPU temp + fan RPM        LibreHardwareMonitor web server (optional,
+                            http://127.0.0.1:8085) - Windows exposes neither
+                            without a kernel driver.
+"""
+import ctypes
+import http.client
+import json
+import os
+import re
+import socket
+import subprocess
+import threading
+import time
+import urllib.parse
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import psutil
+
+HOST, PORT = "127.0.0.1", 8765
+INTERVAL = 1.0
+HISTORY_SECONDS = 3600
+LHM_URL = "http://127.0.0.1:8085/data.json"
+HERE = os.path.dirname(os.path.abspath(__file__))
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+lock = threading.Lock()
+latest = {}
+history = deque(maxlen=int(HISTORY_SECONDS / INTERVAL))  # (t, gpu, cpu, zone)
+issue_log = deque(maxlen=45)   # warnings/errors that have cleared, newest first (kept on disk)
+ISSUE_LOG_FILE = os.path.join(HERE, "event_log.jsonl")
+try:
+    with open(ISSUE_LOG_FILE, encoding="utf-8") as _f:
+        for _line in _f:
+            try:
+                issue_log.appendleft(json.loads(_line))
+            except ValueError:
+                pass
+except OSError:
+    pass
+TEMP_LIMIT_C = 80              # same 176 °F ceiling the page marks in red
+
+# User preferences, edited from the page (Edit / Save) and kept across restarts
+SETTINGS_FILE = os.path.join(HERE, "settings.json")
+LAST_FILE = os.path.join(HERE, "last_sample.json")
+CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "fans", "temps")
+INTERVALS = (1, 2, 5, 10, 30, 60)   # seconds between temperature readings
+settings = {"interval": 1, "hidden": [], "window": None, "layout": None}
+
+
+def apply_settings(new):
+    """Merge validated values from `new` into settings."""
+    if new.get("interval") in INTERVALS:
+        settings["interval"] = new["interval"]
+    if isinstance(new.get("hidden"), list):
+        settings["hidden"] = [c for c in CARD_IDS if c in new["hidden"]]
+    if "layout" in new:           # per-card position/size, or None for automatic
+        lay, ok = new["layout"], {}
+        if isinstance(lay, dict):
+            for cid in CARD_IDS:
+                r = lay.get(cid)
+                if isinstance(r, dict) and all(isinstance(r.get(k), (int, float)) for k in "xyw"):
+                    h = r.get("h")
+                    ok[cid] = {"x": int(r["x"]), "y": int(r["y"]), "w": int(r["w"]),
+                               "h": int(h) if isinstance(h, (int, float)) else None}
+        settings["layout"] = ok or None
+    win = new.get("window")
+    if isinstance(win, dict) and all(isinstance(win.get(k), int) for k in ("x", "y", "width", "height")):
+        settings["window"] = {k: win[k] for k in ("x", "y", "width", "height")}
+
+
+try:
+    with open(SETTINGS_FILE, encoding="utf-8") as _f:
+        apply_settings(json.load(_f))
+except (OSError, ValueError):
+    pass
+
+
+# ---------------------------------------------------------------- PDH counters
+class _PdhValue(ctypes.Structure):
+    _fields_ = [("CStatus", ctypes.c_ulong), ("value", ctypes.c_double)]
+
+
+class Pdh:
+    FMT_DOUBLE, NOCAP100, MORE_DATA = 0x200, 0x8000, 0x800007D2
+
+    def __init__(self):
+        self.ok = False
+        self.counters = {}
+        try:
+            self.pdh = ctypes.windll.pdh
+            self.query = ctypes.c_void_p()
+            self.ok = self.pdh.PdhOpenQueryW(None, 0, ctypes.byref(self.query)) == 0
+        except Exception:
+            pass
+
+    def add(self, key, path):
+        if not self.ok:
+            return
+        h = ctypes.c_void_p()
+        if self.pdh.PdhAddEnglishCounterW(self.query, path, 0, ctypes.byref(h)) == 0:
+            self.counters[key] = h
+
+    def expand(self, wildcard):
+        if not self.ok:
+            return []
+        size = ctypes.c_ulong(0)
+        self.pdh.PdhExpandWildCardPathW(None, wildcard, None, ctypes.byref(size), 0)
+        if not size.value:
+            return []
+        buf = ctypes.create_unicode_buffer(size.value + 2)
+        if self.pdh.PdhExpandWildCardPathW(None, wildcard, buf, ctypes.byref(size), 0) != 0:
+            return []
+        return [p for p in ctypes.wstring_at(buf, size.value).split("\0") if p]
+
+    def collect(self):
+        if self.ok:
+            self.pdh.PdhCollectQueryData(self.query)
+
+    def get(self, key):
+        h = self.counters.get(key)
+        if h is None:
+            return None
+        v = _PdhValue()
+        rc = self.pdh.PdhGetFormattedCounterValue(
+            h, self.FMT_DOUBLE | self.NOCAP100, None, ctypes.byref(v))
+        return v.value if rc == 0 and v.CStatus in (0, 1) else None
+
+
+# ------------------------------------------------------------------ GPU thread
+GPU_FIELDS = ("name,temperature.gpu,utilization.gpu,fan.speed,memory.used,"
+              "memory.total,power.draw,clocks.current.graphics")
+gpu_state = {"data": None, "at": 0.0}
+
+
+def _num(s):
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def gpu_loop():
+    while True:
+        try:
+            p = subprocess.Popen(
+                ["nvidia-smi", f"--query-gpu={GPU_FIELDS}",
+                 "--format=csv,noheader,nounits", "-l", "1"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, creationflags=NO_WINDOW)
+            for line in p.stdout:
+                f = [x.strip() for x in line.split(",")]
+                if len(f) < 8:
+                    continue
+                gpu_state["data"] = {
+                    "name": f[0], "temp": _num(f[1]), "util": _num(f[2]),
+                    "fan_pct": _num(f[3]), "mem_used": _num(f[4]),
+                    "mem_total": _num(f[5]), "power": _num(f[6]),
+                    "clock": _num(f[7])}
+                gpu_state["at"] = time.time()
+        except FileNotFoundError:
+            return  # no NVIDIA tooling on this machine
+        except Exception:
+            pass
+        time.sleep(3)
+
+
+# ------------------------------------------------------------- internet thread
+net_state = {"online": None, "latency_ms": None, "at": 0.0}
+
+
+def internet_loop():
+    targets = [("1.1.1.1", 443), ("8.8.8.8", 53)]
+    while True:
+        online, latency = False, None
+        for target in targets:
+            t0 = time.perf_counter()
+            try:
+                socket.create_connection(target, timeout=1.5).close()
+                online, latency = True, round((time.perf_counter() - t0) * 1000, 1)
+                break
+            except OSError:
+                continue
+        net_state.update(online=online, latency_ms=latency, at=time.time())
+        time.sleep(2)
+
+
+# ------------------------------------------------------- UPS over USB (HID)
+# CyberPower units (USB vendor 0x0764) report mains and load figures that
+# Windows' battery driver doesn't pass on. Report IDs follow NUT's cps-hid map.
+ups_state = {"at": 0.0}
+
+
+def ups_loop():
+    try:
+        import hid
+    except ImportError:
+        return
+    dev = None
+    while True:
+        try:
+            if dev is None:
+                info = next(d for d in hid.enumerate(0x0764) if d.get("usage_page") == 0x84)
+                dev = hid.device()
+                dev.open_path(info["path"])
+            rep = lambda rid, size=8: dev.get_feature_report(rid, size)
+            word = lambda r, i=1: r[i] | (r[i + 1] << 8)
+            status = rep(0x0b)[1]
+            ups_state.update(
+                at=time.time(), input_v=word(rep(0x0f)), output_v=word(rep(0x12)),
+                load_pct=rep(0x13)[1], watts=word(rep(0x19)), max_watts=word(rep(0x18)),
+                nominal_v=rep(0x0e)[1], low_v=word(rep(0x10), 1), high_v=word(rep(0x10), 3),
+                runtime_s=word(rep(0x08), 2), on_mains=bool(status & 1),
+                discharging=bool(status & 4))
+            time.sleep(2)
+        except StopIteration:
+            time.sleep(30)          # no such UPS attached
+        except Exception:
+            try:
+                dev and dev.close()
+            except Exception:
+                pass
+            dev = None
+            time.sleep(10)
+
+
+# ------------------------------------------------------- internet speed test
+# Measures real throughput against Cloudflare's speed-test endpoint: several
+# parallel connections for a few seconds each way. Runs at startup, every two
+# hours, and on demand from the page.
+SPEED_HOST = "speed.cloudflare.com"
+SPEED_EVERY = 2 * 3600
+SPEED_SECONDS = 6
+speed_state = {"running": False, "down": None, "up": None, "at": None,
+               "isp": None, "error": None}
+speed_now = threading.Event()
+
+
+def _speed_run(worker, conns):
+    total, errors, lock = [0], [], threading.Lock()
+    stop = time.time() + SPEED_SECONDS
+
+    def add(nbytes):
+        with lock:
+            total[0] += nbytes
+
+    def guarded():
+        try:
+            worker(stop, add)
+        except Exception as e:
+            errors.append(e)
+
+    t0 = time.time()
+    threads = [threading.Thread(target=guarded, daemon=True) for _ in range(conns)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(SPEED_SECONDS + 8)
+    if not total[0]:
+        raise errors[0] if errors else OSError("no data transferred")
+    return total[0] * 8 / (time.time() - t0) / 1e6   # Mb/s
+
+
+def _speed_down(stop, add):
+    c = http.client.HTTPSConnection(SPEED_HOST, timeout=5)
+    while time.time() < stop:
+        c.request("GET", "/__down?bytes=25000000", headers={"User-Agent": "pc-monitor"})
+        r = c.getresponse()
+        if r.status != 200:
+            raise OSError(f"speed server answered {r.status}")
+        while True:
+            if time.time() >= stop:
+                c.close()
+                return
+            block = r.read(262144)
+            if not block:
+                break
+            add(len(block))
+    c.close()
+
+
+def _speed_up(stop, add):
+    chunk, size = os.urandom(65536), 25_000_000
+    while time.time() < stop:
+        c = http.client.HTTPSConnection(SPEED_HOST, timeout=5)
+        c.putrequest("POST", "/__up")
+        c.putheader("Content-Length", str(size))
+        c.putheader("Content-Type", "application/octet-stream")
+        c.putheader("User-Agent", "pc-monitor")
+        c.endheaders()
+        sent = 0
+        while sent < size and time.time() < stop:
+            c.send(chunk)
+            sent += len(chunk)
+            add(len(chunk))
+        if sent >= size:
+            c.getresponse().read()
+        c.close()
+
+
+def speed_loop():
+    time.sleep(8)   # let the machine settle after startup
+    while True:
+        speed_state.update(running=True, error=None)
+        try:
+            if speed_state["isp"] is None:
+                try:
+                    c = http.client.HTTPSConnection(SPEED_HOST, timeout=5)
+                    c.request("GET", "/meta", headers={"User-Agent": "pc-monitor"})
+                    speed_state["isp"] = json.loads(c.getresponse().read()).get("asOrganization")
+                    c.close()
+                except Exception:
+                    pass
+            down = _speed_run(_speed_down, 6)
+            up = _speed_run(_speed_up, 4)
+            speed_state.update(down=round(down, 1), up=round(up, 1), at=round(time.time()))
+        except Exception as e:
+            speed_state["error"] = str(e)[:120] or type(e).__name__
+        speed_state["running"] = False
+        speed_now.clear()
+        # two hours (20 min after a failure), or sooner when the page asks
+        speed_now.wait(SPEED_EVERY if not speed_state["error"] else 1200)
+
+
+# ------------------------------------------- LibreHardwareMonitor (if running)
+lhm_state = {"ok": False, "cpu_temp": None, "temps": [], "fans": [], "at": 0.0}
+
+
+def _lhm_walk(node, trail, kinds, temps, fans):
+    text = node.get("Text", "")
+    kind = os.path.basename(node.get("ImageURL", "")).split(".")[0]
+    typ = node.get("Type")
+    if typ in ("Temperature", "Fan"):
+        m = re.match(r"-?[\d.,]+", node.get("Value", "") or "")
+        if m:
+            val = float(m.group().replace(",", "."))
+            hw = trail[2] if len(trail) > 2 else ""  # root / computer / hardware
+            if typ == "Temperature":
+                temps.append({"name": text, "hw": hw, "value": val,
+                              "cpu": "cpu" in kinds})
+            else:
+                fans.append({"name": text, "hw": hw, "rpm": val})
+    for child in node.get("Children", []):
+        _lhm_walk(child, trail + [text], kinds | {kind}, temps, fans)
+
+
+def lhm_loop():
+    # LHM truncates its response when the client sends "Connection: close"
+    # (urllib's default), so hold one keep-alive connection instead.
+    url = urllib.parse.urlsplit(LHM_URL)
+    conn = None
+    while True:
+        try:
+            if conn is None:
+                conn = http.client.HTTPConnection(url.hostname, url.port, timeout=2)
+            conn.request("GET", url.path, headers={"Connection": "keep-alive"})
+            tree = json.loads(conn.getresponse().read())
+            temps, fans = [], []
+            _lhm_walk(tree, [], set(), temps, fans)
+            cpu = [t for t in temps if t["cpu"]]
+            pick = None
+            for pat in ("package", "tctl", "core max", "core average"):
+                pick = next((t for t in cpu if pat in t["name"].lower()), None)
+                if pick:
+                    break
+            cpu_temp = pick["value"] if pick else (
+                max(t["value"] for t in cpu) if cpu else None)
+            lhm_state.update(ok=True, cpu_temp=cpu_temp, temps=temps, fans=fans,
+                             at=time.time())
+            time.sleep(1)
+        except Exception:
+            if conn is not None:
+                conn.close()
+                conn = None
+            lhm_state.update(ok=False, cpu_temp=None, temps=[], fans=[])
+            time.sleep(5)
+
+
+# ------------------------------------------ Windows event log (hardware faults)
+EVENT_PS = r"""
+$e = Get-WinEvent -FilterHashtable @{LogName='System';Level=1,2,3;StartTime=(Get-Date).AddDays(-14)} -ErrorAction SilentlyContinue |
+  Where-Object { $_.ProviderName -match 'WHEA|nvlddmkm|^Display$|Kernel-Power|Kernel-Processor-Power|Kernel-Thermal|^ACPI$|SystemErrorReporting' } |
+  Select-Object -First 45 @{n='t';e={([DateTimeOffset]$_.TimeCreated).ToUnixTimeSeconds()}}, @{n='src';e={$_.ProviderName}}, Id,
+    @{n='level';e={$_.Level}}, @{n='msg';e={(($_.Message -split "`n")[0]).Trim()}}
+ConvertTo-Json -Compress -InputObject @($e)
+"""
+events_state = {"items": []}
+
+
+def _event_cat(src, msg):
+    s = src.lower()
+    if "nvlddmkm" in s or s == "display":
+        return "Video card"
+    if "whea" in s:
+        return "CPU" if "processor" in msg.lower() else "Motherboard"
+    if "processor-power" in s or "thermal" in s:
+        return "CPU"
+    if "kernel-power" in s:
+        return "Power"
+    if s == "acpi":
+        return "Motherboard"
+    return "System"
+
+
+def events_loop():
+    while True:
+        try:
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", EVENT_PS],
+                capture_output=True, text=True, timeout=40, creationflags=NO_WINDOW)
+            rows = json.loads(out.stdout or "[]") or []
+            events_state["items"] = [
+                {"t": r["t"], "cat": _event_cat(r["src"], r.get("msg") or ""),
+                 "sev": "error" if r["level"] <= 2 else "warn",
+                 "msg": f'{(r.get("msg") or r["src"])[:160]} (event {r["Id"]})'}
+                for r in rows if isinstance(r, dict)]
+        except Exception:
+            pass
+        time.sleep(60)
+
+
+# ---------------------------------------- permanent power / shut-off record
+POWER_LOG_FILE = os.path.join(HERE, "power_log.jsonl")
+power_log = deque(maxlen=200)      # newest first
+try:
+    with open(POWER_LOG_FILE, encoding="utf-8") as _f:
+        for _line in _f:
+            try:
+                power_log.appendleft(json.loads(_line))
+            except ValueError:
+                pass
+except OSError:
+    pass
+
+
+def log_power(sev, msg, t=None):
+    """Record a power event; kept on disk so it survives reboots and crashes."""
+    entry = {"id": "power_log", "cat": "Power", "sev": sev, "msg": msg,
+             "end": round(t or time.time()), "last": True}
+    power_log.appendleft(entry)
+    try:
+        with open(POWER_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + chr(10))
+    except OSError:
+        pass
+
+
+def _span(seconds):
+    return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min"
+
+
+# ------------------------------------------------------------- issue tracking
+_pending, _active = {}, {}
+_seen_spinning = set()
+
+
+def _fmt_f(c):
+    return f"{c * 9 / 5 + 32:.0f} °F"
+
+
+def track_issues(now, found):
+    """found: {id: (category, severity, message, hold_seconds)} true right now."""
+    for key in list(_pending):
+        if key not in found:
+            del _pending[key]
+    for key, (cat, sev, msg, hold) in found.items():
+        first = _pending.setdefault(key, now)
+        if now - first >= hold:
+            cur = _active.setdefault(key, {"id": key, "since": round(first)})
+            cur.update(cat=cat, sev=sev, msg=msg)
+    for key in list(_active):
+        if key not in found:
+            done = _active.pop(key)
+            done["end"] = round(now)
+            if key.startswith("power_"):   # power trouble goes in the permanent record
+                log_power(done["sev"], f"{done['msg']} — lasted {_span(now - done['since'])}",
+                          done["since"])
+            else:
+                issue_log.appendleft(done)
+                try:
+                    with open(ISSUE_LOG_FILE, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(done) + chr(10))
+                except OSError:
+                    pass
+    order = {"error": 0, "warn": 1, "info": 2}
+    return sorted(_active.values(), key=lambda i: (order[i["sev"]], i["since"]))
+
+
+# ------------------------------------------------------------------ static info
+def cpu_name():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+            return winreg.QueryValueEx(k, "ProcessorNameString")[0].strip()
+    except Exception:
+        return "CPU"
+
+
+def battery_name():
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-CimInstance Win32_Battery | Select-Object -First 1).Name"],
+            capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW)
+        return out.stdout.strip() or None
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- main sampler
+def sampler():
+    pdh = Pdh()
+    pdh.add("perf", r"\Processor Information(_Total)\% Processor Performance")
+    pdh.add("freq", r"\Processor Information(_Total)\Processor Frequency")
+    zones = pdh.expand(r"\Thermal Zone Information(*)\High Precision Temperature")
+    for i, path in enumerate(zones):
+        pdh.add(f"zone{i}", path)
+    pdh.collect()
+
+    static = {"cpu_name": cpu_name(), "battery_name": None,
+              "cores": psutil.cpu_count(logical=False),
+              "threads": psutil.cpu_count(), "host": socket.gethostname()}
+    threading.Thread(target=lambda: static.update(battery_name=battery_name()),
+                     daemon=True).start()
+
+    psutil.cpu_percent(percpu=True)
+    temps, temp_t, saved_t = {"gpu": None, "cpu": None, "zone": None}, 0.0, 0.0
+    prev_io, prev_t = psutil.net_io_counters(pernic=True), time.time()
+    next_tick = time.time() + INTERVAL
+
+    while True:
+        time.sleep(max(0, next_tick - time.time()))
+        next_tick += INTERVAL
+        now = time.time()
+        if next_tick < now:  # machine slept / stalled: don't burst to catch up
+            next_tick = now + INTERVAL
+
+        # CPU
+        per_core = psutil.cpu_percent(percpu=True)
+        pdh.collect()
+        perf, base = pdh.get("perf"), pdh.get("freq")
+        if perf and base:
+            mhz = base * perf / 100
+        else:
+            f = psutil.cpu_freq()
+            mhz, base = (f.current, f.max) if f else (None, None)
+        zone_vals = [v for v in (pdh.get(f"zone{i}") for i in range(len(zones)))
+                     if v]
+        zone = round(max(zone_vals) / 10 - 273.15, 1) if zone_vals else None
+
+        # GPU
+        gpu = gpu_state["data"] if now - gpu_state["at"] < 5 else None
+
+        # LibreHardwareMonitor extras
+        lhm_ok = lhm_state["ok"] and now - lhm_state["at"] < 6
+        cpu_temp = lhm_state["cpu_temp"] if lhm_ok else None
+
+        # Prefer the board's own "System" sensor over the (often frozen) ACPI zone
+        if lhm_ok:
+            board = next((x["value"] for x in lhm_state["temps"]
+                          if x["name"] == "System" and not x["cpu"]), None)
+            if board is not None:
+                zone = board
+
+        # Fans
+        fans = []
+        if lhm_ok:
+            fans += [{"name": f["name"], "hw": f["hw"], "rpm": f["rpm"], "pct": None}
+                     for f in lhm_state["fans"]]
+        gpu_rows = [f for f in fans if "nvidia" in f["hw"].lower()]
+        for f in gpu_rows:  # LHM has the RPM; add nvidia-smi's duty cycle
+            f["pct"] = gpu["fan_pct"] if gpu else None
+        if gpu and gpu["fan_pct"] is not None and not gpu_rows:
+            fans.append({"name": "GPU fan", "hw": gpu["name"], "rpm": None,
+                         "pct": gpu["fan_pct"]})
+
+        # Network
+        io, stats = psutil.net_io_counters(pernic=True), psutil.net_if_stats()
+        dt = max(now - prev_t, 1e-3)
+        ifaces, down_total, up_total = [], 0.0, 0.0
+        for name, st in stats.items():
+            if "loopback" in name.lower():
+                continue
+            a, b = prev_io.get(name), io.get(name)
+            down = max(0, (b.bytes_recv - a.bytes_recv) / dt) if a and b else 0
+            up = max(0, (b.bytes_sent - a.bytes_sent) / dt) if a and b else 0
+            if st.isup:
+                down_total += down
+                up_total += up
+            ifaces.append({"name": name, "up": st.isup, "speed_mbps": st.speed,
+                           "down": down, "up_rate": up})
+        prev_io, prev_t = io, now
+        ifaces.sort(key=lambda i: (not i["up"], i["name"]))
+
+        # Power
+        bat = psutil.sensors_battery()
+        power = {"has_battery": bat is not None,
+                 "name": static["battery_name"]}
+        if bat:
+            secs = bat.secsleft if isinstance(bat.secsleft, int) and bat.secsleft >= 0 else None
+            power.update(plugged=bat.power_plugged, percent=bat.percent,
+                         secs_left=secs)
+
+        ups = dict(ups_state) if now - ups_state["at"] < 10 else None
+        power["ups"] = ups
+
+        # Issues happening right now
+        found = {}
+        if ups and ups["on_mains"] and not ups["low_v"] + 4 <= ups["input_v"] <= ups["high_v"] - 4:
+            found["power_volts"] = ("Power", "warn", f"Mains voltage out of range: {ups['input_v']} V "
+                                    f"(UPS switches to battery outside {ups['low_v']}–{ups['high_v']} V)", 0)
+        if ups and ups["load_pct"] >= 90:
+            found["power_load"] = ("Power", "error", f"UPS nearly overloaded: {ups['load_pct']}% "
+                                   f"({ups['watts']} W)", 3)
+        if bat and not bat.power_plugged:
+            left = f", about {round(power['secs_left'] / 60)} min left" if power.get("secs_left") else ""
+            found["power_battery"] = ("Power", "error",
+                                      f"Mains power lost — running on battery at {bat.percent:.0f}%{left}", 0)
+        if bat and bat.percent < 30:
+            found["power_low"] = ("Power", "error" if bat.percent < 15 else "warn",
+                                  f"Battery low: {bat.percent:.0f}%", 0)
+        if gpu_state["at"] and not gpu:
+            found["gpu_silent"] = ("Video card", "error",
+                                   "Video card stopped reporting (driver not responding?)", 8)
+        if gpu and gpu["temp"] is not None and gpu["temp"] > TEMP_LIMIT_C:
+            found["gpu_temp"] = ("Video card", "error" if gpu["temp"] > 90 else "warn",
+                                 f"GPU temperature high: {_fmt_f(gpu['temp'])}", 3)
+        if gpu and gpu["mem_total"] and gpu["mem_used"] / gpu["mem_total"] > 0.97:
+            found["gpu_vram"] = ("Video card", "warn", "Video memory almost full "
+                                 f"({gpu['mem_used'] / 1024:.1f} of {gpu['mem_total'] / 1024:.1f} GB)", 10)
+        if lhm_ok:
+            for x in lhm_state["temps"]:
+                if x["name"] in ("GPU Hot Spot", "GPU Memory Junction") and x["value"] > 100:
+                    found["gpu_" + x["name"]] = ("Video card", "warn",
+                                                 f"{x['name']} high: {_fmt_f(x['value'])}", 3)
+        if cpu_temp is not None and cpu_temp > TEMP_LIMIT_C:
+            found["cpu_temp"] = ("CPU", "error" if cpu_temp > 95 else "warn",
+                                 f"CPU temperature high: {_fmt_f(cpu_temp)}", 3)
+        usage = sum(per_core) / len(per_core)
+        if usage >= 95:
+            found["cpu_pegged"] = ("CPU", "warn", "CPU pinned at full load for over 2 minutes", 120)
+        if mhz and base and mhz < base * 0.7 and usage > 60:
+            found["cpu_throttle"] = ("CPU", "warn", "CPU clock held below base speed under load "
+                                     f"({mhz / 1000:.2f} GHz) — possible throttling", 10)
+        if zone is not None and zone > TEMP_LIMIT_C:
+            found["board_temp"] = ("Motherboard", "warn",
+                                   f"Motherboard temperature high: {_fmt_f(zone)}", 3)
+        if not lhm_ok:
+            found["board_sensors"] = ("Motherboard", "warn", "Sensor service (LibreHardwareMonitor) "
+                                      "not running — CPU temperature unavailable", 20)
+        # A pump or CPU fan that was spinning and has now stopped
+        for f in fans:
+            if f["rpm"] is None or not re.search(r"pump|cpu fan", f["name"], re.I):
+                continue
+            if f["rpm"] > 200:
+                _seen_spinning.add(f["name"])
+            elif f["name"] in _seen_spinning:
+                what = "CPU coolant pump" if "pump" in f["name"].lower() else "CPU fan"
+                found["cool_" + f["name"]] = ("CPU", "error", f"{what} has stopped ({f['rpm']:.0f} RPM)", 4)
+        if net_state["online"] is False:
+            found["net_offline"] = ("Network", "error", "No internet connection", 5)
+        active = track_issues(now, found)
+
+        t = round(now, 2)
+        # temperatures are re-read on the user's chosen interval; the rest stays 1 s
+        fresh = now - temp_t >= settings["interval"] - 0.05
+        if fresh:
+            temp_t = now
+            temps = {"gpu": gpu["temp"] if gpu else None, "cpu": cpu_temp, "zone": zone}
+        snap = {
+            "t": t, "host": static["host"], "lhm": lhm_ok,
+            "interval": settings["interval"], "temps_t": round(temp_t, 2),
+            "cpu": {"name": static["cpu_name"], "cores": static["cores"],
+                    "threads": static["threads"],
+                    "usage": round(usage, 1),
+                    "per_core": per_core,
+                    "mhz": round(mhz) if mhz else None,
+                    "base_mhz": round(base) if base else None,
+                    "temp": cpu_temp},
+            "gpu": gpu, "fans": fans, "temps": temps,
+            "extra_temps": [{"name": x["name"], "hw": x["hw"], "value": x["value"]}
+                            for x in lhm_state["temps"]] if lhm_ok else [],
+            "net": {"online": net_state["online"],
+                    "latency_ms": net_state["latency_ms"],
+                    "down": down_total, "up": up_total, "ifaces": ifaces,
+                    "speed": dict(speed_state)},
+            "power": power,
+            "issues": {"active": active, "recent": list(issue_log)[:45] + list(power_log)[:45],
+                       "events": events_state["items"]},
+        }
+        with lock:
+            latest.clear()
+            latest.update(snap)
+            if fresh:
+                history.append((t, temps["gpu"], temps["cpu"], temps["zone"]))
+
+        # Black box: keep the latest readings on disk so they survive a crash
+        if now - saved_t >= 2:
+            saved_t = now
+            try:
+                with open(LAST_FILE + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump({"t": t, "cpu": cpu_temp, "gpu": gpu["temp"] if gpu else None,
+                               "usage": round(usage), "gpu_util": gpu["util"] if gpu else None,
+                               "gpu_power": gpu["power"] if gpu else None,
+                               "mains_v": ups["input_v"] if ups else None}, f)
+                os.replace(LAST_FILE + ".tmp", LAST_FILE)
+            except OSError:
+                pass
+
+
+# ------------------------------------------------------------------ HTTP server
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, body, ctype, code=200):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/api/now":
+            with lock:
+                body = json.dumps(latest).encode()
+            self._send(body, "application/json")
+        elif path == "/api/history":
+            cutoff = time.time() - HISTORY_SECONDS
+            with lock:
+                rows = [r for r in history if r[0] >= cutoff]
+            body = json.dumps({
+                "t": [r[0] for r in rows], "gpu": [r[1] for r in rows],
+                "cpu": [r[2] for r in rows], "zone": [r[3] for r in rows],
+            }).encode()
+            self._send(body, "application/json")
+        elif path == "/api/settings":
+            self._send(json.dumps({**settings, "intervals": INTERVALS}).encode(), "application/json")
+        elif path in ("/", "/index.html"):
+            with open(os.path.join(HERE, "index.html"), "rb") as f:
+                self._send(f.read(), "text/html; charset=utf-8")
+        else:
+            self._send(b"not found", "text/plain", 404)
+
+    def do_POST(self):
+        # Only the dashboard itself may change settings (blocks other web pages)
+        origin = self.headers.get("Origin")
+        if self.path not in ("/api/settings", "/api/speedtest") or origin not in (
+                None, f"http://{HOST}:{PORT}", f"http://localhost:{PORT}"):
+            return self._send(b"forbidden", "text/plain", 403)
+        if self.path == "/api/speedtest":
+            speed_now.set()
+            return self._send(b"{}", "application/json")
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            apply_settings(body if isinstance(body, dict) else {})
+            with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+                json.dump(settings, f, indent=2)
+        except (ValueError, OSError):
+            return self._send(b"bad request", "text/plain", 400)
+        self._send(json.dumps(settings).encode(), "application/json")
+
+
+def check_last_shutdown():
+    """If the PC went down since the last saved readings, and Windows says it was
+    not a clean shutdown, record a hard shut-off with those final readings."""
+    try:
+        with open(LAST_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        t = float(d["t"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    if t >= psutil.boot_time() - 5:
+        return                      # same Windows session: only the monitor restarted
+
+    def worker():
+        try:
+            since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t - 60))
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                 "@(Get-WinEvent -FilterHashtable @{LogName='System';"
+                 "ProviderName='Microsoft-Windows-Kernel-Power';Id=41;"
+                 f"StartTime=[datetime]'{since}'}} -ErrorAction SilentlyContinue).Count"],
+                capture_output=True, text=True, timeout=40, creationflags=NO_WINDOW)
+            if int(out.stdout.strip() or 0) < 1:
+                return              # Windows shut down normally
+        except Exception:
+            return
+        parts = [f"mains {d['mains_v']} V" if d.get("mains_v") is not None else None,
+                 f"CPU {_fmt_f(d['cpu'])}" if d.get("cpu") is not None else None,
+                 f"GPU {_fmt_f(d['gpu'])}" if d.get("gpu") is not None else None,
+                 f"CPU load {d['usage']}%" if d.get("usage") is not None else None,
+                 f"GPU {d['gpu_power']:.0f} W" if d.get("gpu_power") is not None else None]
+        log_power("error", "PC hard shut off (power cut, reset or freeze). Last readings: "
+                  + ", ".join(p for p in parts if p), t)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+if __name__ == "__main__":
+    check_last_shutdown()
+    for fn in (gpu_loop, internet_loop, lhm_loop, events_loop, speed_loop, ups_loop, sampler):
+        threading.Thread(target=fn, daemon=True).start()
+    print(f"PC monitor running at http://{HOST}:{PORT}  (Ctrl+C to stop)")
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

@@ -1,0 +1,9 @@
+# runtime data written by the app
+settings.json
+last_sample.json
+*.jsonl
+icon.ico
+__pycache__/
+# local agent/session files
+.claude/
+.handoff/

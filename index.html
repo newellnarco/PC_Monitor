@@ -1,0 +1,804 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PC Monitor</title>
+<style>
+  :root {
+    --bg:#0d1117; --card:#161b22; --line:#262d36; --text:#e6edf3; --dim:#8b949e;
+    --ok:#3fb950; --warn:#d29922; --bad:#f85149; --accent:#1f6feb;
+    --gpu:#7ee787; --cpu:#58a6ff; --zone:#a78bfa;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:14px/1.4 "Segoe UI",system-ui,sans-serif;
+         font-variant-numeric:tabular-nums; }
+  header { display:flex; align-items:baseline; gap:12px; padding:10px 14px 0; }
+  h1 { font-size:15px; margin:0; font-weight:600; white-space:nowrap; }
+  #status { color:var(--dim); font-size:12px; white-space:nowrap; }
+  #status.dead { color:var(--bad); font-weight:600; }
+
+  /* app mode: the header doubles as the frameless window's title/menu bar */
+  /* the app window always fits its cards and its screen, so it never scrolls */
+  html:has(body.app), body.app { overflow:hidden; }
+  body.app header { position:sticky; top:0; z-index:5; padding:0 0 0 12px; height:32px;
+                    align-items:center; background:#010409; border-bottom:1px solid var(--line); }
+  #drag { flex:1; align-self:stretch; display:flex; align-items:center; gap:12px;
+          min-width:0; overflow:hidden; cursor:default; user-select:none; }
+  .menu { display:none; align-self:stretch; }
+  body.app .menu { display:flex; }
+  .menu button { background:none; border:0; color:var(--text); font:inherit; font-size:13px;
+                 padding:0 13px; cursor:pointer; }
+  .menu button:hover { background:#21262d; }
+  .menu button.on { background:var(--accent); }
+  .menu #bExit:hover { background:var(--bad); }
+  #winsize { color:var(--dim); font-size:12px; align-self:center; margin-right:8px; display:none; }
+  body.edit #winsize { display:block; }
+  body.edit { outline:2px dashed var(--accent); outline-offset:-2px; }
+
+  /* window resize grips (app mode): every edge and corner */
+  .grip { position:fixed; z-index:6; display:none; }
+  body.app .grip { display:block; }
+  #gripR { right:0; top:8px; bottom:16px; width:6px; cursor:ew-resize; }
+  #gripL { left:0; top:12px; bottom:14px; width:6px; cursor:ew-resize; }
+  #gripT { left:12px; right:8px; top:0; height:4px; cursor:ns-resize; }
+  #gripB { left:14px; right:16px; bottom:0; height:6px; cursor:ns-resize; }
+  #gripTL { left:0; top:0; width:12px; height:12px; cursor:nwse-resize; }
+  #gripTR { right:0; top:0; width:8px; height:8px; cursor:nesw-resize; }
+  #gripBL { left:0; bottom:0; width:14px; height:14px; cursor:nesw-resize; }
+  #gripC { right:0; bottom:0; width:16px; height:16px; cursor:nwse-resize;
+           background:linear-gradient(135deg,transparent 55%,#30363d 55%); }
+  body.edit #gripC { background:linear-gradient(135deg,transparent 50%,var(--accent) 50%); }
+
+  #toast { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); background:var(--accent);
+           color:#fff; padding:6px 14px; border-radius:6px; font-size:13px; opacity:0;
+           transition:opacity .25s; pointer-events:none; z-index:7; white-space:nowrap; }
+  #toast.show { opacity:1; }
+
+  /* edit strip: interval + hidden cards */
+  #editbar { display:none; flex-wrap:wrap; align-items:center; gap:6px 10px; margin:0 0 8px;
+             padding:7px 10px; border:1px dashed var(--accent); border-radius:8px; font-size:12px; }
+  body.edit #editbar { display:flex; }
+  #editbar select { background:var(--card); color:var(--text); border:1px solid var(--line);
+                    border-radius:5px; font:inherit; padding:2px 4px; }
+  #editbar .sep { width:1px; align-self:stretch; background:var(--line); margin:0 4px; }
+  .chip { background:var(--card); border:1px solid var(--line); color:var(--text); border-radius:12px;
+          font:inherit; padding:1px 10px; cursor:pointer; }
+  .chip:hover { border-color:var(--accent); }
+  .hidebtn { display:none; background:none; border:1px solid var(--line); color:var(--dim);
+             border-radius:5px; font:inherit; font-size:10px; letter-spacing:0; text-transform:none;
+             padding:0 7px; cursor:pointer; margin-left:8px; flex:none; }
+  .hidebtn:hover { color:var(--text); border-color:var(--bad); }
+  body.edit .hidebtn { display:block; }
+
+  /* Cards are positioned by JS (see layout()); window resizing never stretches them. */
+  main { padding:8px 14px 14px; }
+  #board { position:relative; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px;
+          padding:10px 12px; margin:0; overflow:hidden; position:absolute;
+          display:flex; flex-direction:column; }
+  .card > div { min-height:0; }
+  .card.fixedh > h2 + div:not(.legend) { flex:1; overflow:auto; }
+  body.edit .card { border-color:#3d444d; }
+  body.edit .card h2 { cursor:move; user-select:none; touch-action:none; }
+  .rs { display:none; position:absolute; right:0; bottom:0; width:16px; height:16px; cursor:nwse-resize;
+        touch-action:none; background:linear-gradient(135deg,transparent 50%,var(--accent) 50%); }
+  body.edit .rs { display:block; }
+  h2 select { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:5px;
+              font:inherit; font-size:11px; padding:1px 2px; }
+  .card h2 { margin:0 0 6px; font-size:11px; font-weight:600; letter-spacing:.09em;
+             text-transform:uppercase; color:var(--dim); display:flex; align-items:center; gap:8px; }
+  .card h2 .t { flex:none; }
+  .card h2 .x { flex:1; min-width:0; text-align:right; text-transform:none; letter-spacing:0;
+                font-weight:400; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .big { font-size:26px; font-weight:600; line-height:1.1; white-space:nowrap; }
+  /* equal fixed-fraction columns: a value changing width can't push its neighbours */
+  .stats { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:8px; }
+  .stat .lbl { color:var(--dim); font-size:11px; white-space:nowrap; }
+  .sub { color:var(--dim); font-size:12px; margin-top:6px; white-space:nowrap; overflow:hidden;
+         text-overflow:ellipsis; }
+  .pill { display:flex; align-items:center; gap:8px; font-size:17px; white-space:nowrap; font-weight:600; }
+  .speed { display:flex; align-items:center; gap:8px; overflow:visible; }
+  .speed span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  .speed .chip { flex:none; width:74px; font-size:12px; }
+  .chip:disabled { opacity:.5; cursor:default; }
+  .pill small { margin-left:auto; min-width:6ch; text-align:right; font-size:12px; color:var(--dim);
+                font-weight:400; }
+  .dot { width:11px; height:11px; border-radius:50%; background:var(--dim); flex:none; }
+  .ok .dot { background:var(--ok); box-shadow:0 0 8px var(--ok); }
+  .bad .dot { background:var(--bad); box-shadow:0 0 8px var(--bad); }
+  .bad { color:var(--bad); }
+  .bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin-top:8px; }
+  .bar i { display:block; height:100%; background:var(--cpu); border-radius:3px; transition:width .4s; }
+  .cores { display:grid; grid-template-columns:repeat(16,1fr); gap:3px; height:32px; margin-top:8px;
+           align-items:end; }
+  .cores b { background:var(--cpu); border-radius:2px 2px 0 0; min-height:2px; transition:height .4s;
+             opacity:.85; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td { padding:3px 0; border-top:1px solid var(--line); }
+  td:first-child { max-width:0; width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  tr:first-child td { border-top:0; }
+  td.r { text-align:right; white-space:nowrap; padding-left:10px; }
+  td .dot { display:inline-block; margin-right:7px; width:8px; height:8px; }
+  .note { color:var(--dim); font-size:12px; margin-top:6px; }
+  .issue { display:flex; gap:8px; align-items:baseline; padding:3px 0; border-top:1px solid var(--line); }
+  .issue:first-child { border-top:0; }
+  .issue .dot { width:8px; height:8px; align-self:center; }
+  .issue .txt { flex:1; min-width:0; }
+  .issue .when { color:var(--dim); font-size:12px; white-space:nowrap; }
+  .issue.error .dot { background:var(--bad); box-shadow:0 0 6px var(--bad); }
+  .issue.warn .dot { background:var(--warn); }
+  .issue.past { color:var(--dim); font-size:12px; }
+  .issue.past .txt { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }   /* full text on hover */
+  #evtip { position:fixed; z-index:8; display:none; max-width:340px; background:#010409f2;
+           border:1px solid #30363d; border-radius:6px; padding:7px 10px; font-size:12px;
+           line-height:1.45; pointer-events:none; box-shadow:0 4px 14px #0008; }
+  #evtip .when { color:var(--dim); margin-top:3px; }
+  .issue.past .dot { box-shadow:none; opacity:.6; }
+  #recent { max-height:230px; overflow-y:auto; margin-top:6px; padding-right:6px; scrollbar-width:thin;
+            scrollbar-color:#30363d transparent; }
+  .card.fixedh #recent { max-height:none; }
+  .cap { color:var(--dim); font-size:11px; margin-top:8px; }
+  .legend { display:flex; flex-wrap:wrap; gap:6px 22px; margin-bottom:6px; }
+  .legend div { display:flex; align-items:center; gap:7px; cursor:pointer; user-select:none; }
+  .legend .off { opacity:.35; }
+  .legend i { width:14px; height:3px; border-radius:2px; }
+  .legend b { font-size:20px; font-weight:600; min-width:6ch; text-align:right; }
+  .legend span { color:var(--dim); font-size:12px; }
+  #chartwrap { position:relative; flex:1 1 320px; min-height:160px; }
+  canvas { width:100%; height:100%; display:block; }
+  #tip { position:absolute; pointer-events:none; background:#010409ee; border:1px solid var(--line);
+         border-radius:6px; padding:6px 9px; font-size:12px; white-space:nowrap; display:none; }
+</style>
+</head>
+<body>
+<header>
+  <div id="drag" class="pywebview-drag-region"><h1>PC Monitor <span id="host"></span></h1><span id="status">connecting…</span></div>
+  <span id="winsize"></span>
+  <div class="menu"><button id="bEdit" title="Hide cards, change the reading interval">Edit</button><button id="bSave" style="display:none" title="Keep this window size, position and card layout for next time">Save</button><button id="bMin" title="Minimize to the system tray">&#8211;</button><button id="bMax" title="Maximize">&#9633;</button><button id="bExit" title="Close">&#10005;</button></div>
+</header>
+<div class="grip" id="gripL"></div><div class="grip" id="gripR"></div><div class="grip" id="gripT"></div><div class="grip" id="gripB"></div>
+<div class="grip" id="gripTL"></div><div class="grip" id="gripTR"></div><div class="grip" id="gripBL"></div><div class="grip" id="gripC"></div>
+<div id="toast"></div><div id="evtip"></div>
+<main>
+ <div id="editbar">
+   <span>Drag a card by its title to move it, by its corner to resize. Cards make room for each other and keep an even gap.</span><button class="chip" id="bReset">Reset layout</button>
+   <span class="sep"></span><span id="hiddenlbl">Hidden cards:</span><span id="hiddenlist"></span>
+ </div>
+ <div id="board">
+  <section class="card" data-card="issues"><h2><span class="t">Events</span><span class="x" id="issuecount"></span></h2><div id="issues"></div></section>
+  <section class="card" data-card="power"><h2><span class="t">Power</span><span class="x"></span></h2><div id="power"></div></section>
+  <section class="card" data-card="net"><h2><span class="t">Network</span><span class="x"></span></h2><div id="net"></div></section>
+  <section class="card" data-card="cpu"><h2><span class="t">CPU</span><span class="x" id="cpuname"></span></h2><div id="cpu"></div></section>
+  <section class="card" data-card="gpu"><h2><span class="t">Video card</span><span class="x" id="gpuname"></span></h2><div id="gpu"></div></section>
+  <section class="card" data-card="fans"><h2><span class="t">Fans</span><span class="x"></span></h2><div id="fans"></div></section>
+  <section class="card" data-card="temps" id="tempcard">
+   <h2><span class="t">Temperature — last hour</span><span class="x"><span id="span"></span> · read every <select id="interval" title="How often temperatures are read"></select></span></h2>
+   <div class="legend" id="legend"></div>
+   <div id="chartwrap"><canvas id="chart"></canvas><div id="tip"></div></div>
+  </section>
+ </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const SERIES = [
+  {key:'gpu',  label:'GPU',               color:'#7ee787'},
+  {key:'cpu',  label:'CPU package',       color:'#58a6ff'},
+  {key:'zone', label:'Motherboard', color:'#a78bfa'},
+];
+const CARD_NAMES = {issues:'Events', power:'Power', net:'Network', cpu:'CPU', gpu:'Video card', fans:'Fans', temps:'Temperature graph'};
+const CARD_W = 300, GAP = 8, PAD = 14;      // fixed card width, column gap, page padding (px)
+const WINDOW = 3600;
+const hist = {t:[], gpu:[], cpu:[], zone:[]};
+const hiddenSeries = new Set();
+const prefs = {interval:1, hidden:[], layout:null};
+let hoverX = null, lastOk = 0;
+
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const n = (v, d=0) => v == null ? '–' : Number(v).toFixed(d);
+const F = c => c == null ? null : c * 9 / 5 + 32;   // sensors report °C; the page shows °F
+const LIMIT = 176;   // °F (80 °C): recommended sustained ceiling for CPU and GPU
+const tempColor = v => v == null ? 'var(--dim)' : v > LIMIT ? 'var(--bad)' : v >= 158 ? 'var(--warn)' : 'var(--text)';
+// always Mb/s, at most four characters, so the unit never flips and the digits stay put
+const mbps = mb => mb == null ? '–' : mb >= 100 ? mb.toFixed(0) : mb >= 10 ? mb.toFixed(1) : mb.toFixed(2);
+const rate = bps => mbps(bps * 8 / 1e6);
+function dur(s) {
+  const m = Math.round(s/60);
+  return m >= 60 ? Math.floor(m/60) + ' h ' + (m%60) + ' min' : m + ' min';
+}
+// the unit lives in the label, leaving the number alone in a fixed-width column
+const stat = (lbl, val, unit='', color='') =>
+  `<div class="stat"><div class="lbl">${lbl}${unit ? ' · ' + unit : ''}</div><div class="big" style="color:${color}">${val}</div></div>`;
+
+function render(d) {
+  $('host').textContent = d.host ? '· ' + d.host : '';
+
+  // Issues
+  const iss = d.issues || {active:[], recent:[], events:[]};
+  const today = new Date().toDateString();
+  const clock = t => { const dt = new Date(t*1000), tm = dt.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+    return dt.toDateString() === today ? tm : dt.toLocaleDateString([], {month:'short', day:'numeric'}) + ' ' + tm; };
+  const errs = iss.active.filter(i => i.sev === 'error').length;
+  $('issuecount').textContent = iss.active.length ? iss.active.length + ' active' : '';
+  let ih = iss.active.length
+    ? iss.active.map(i => `<div class="issue ${i.sev}"><i class="dot"></i><div class="txt"><b>${esc(i.cat)}</b> · ${esc(i.msg)}</div><span class="when">since ${clock(i.since)}</span></div>`).join('')
+    : `<div class="pill ok"><i class="dot"></i>No active events</div>`;
+  const past = iss.recent.map(i => ({t:i.end, cat:i.cat, sev:i.sev, msg:i.last ? i.msg : i.msg + ' (cleared)'}))
+    .concat(iss.events).filter(i => i.sev === 'error' || i.sev === 'warn').sort((a, b) => b.t - a.t).slice(0, 45);
+  ih += `<div class="cap">${past.length ? 'Last ' + past.length + ' critical and warning events' : 'No critical or warning events logged'}</div>`;
+  if (past.length) ih += `<div id="recent">${past.map(i =>
+    `<div class="issue past ${i.sev}" data-cat="${esc(i.cat)}" data-full="${esc(i.msg)}" data-when="${esc(new Date(i.t*1000).toLocaleString([], {dateStyle:'medium', timeStyle:'short'}))}"><i class="dot"></i><div class="txt"><b>${esc(i.cat)}</b> · ${esc(i.msg)}</div><span class="when">${clock(i.t)}</span></div>`).join('')}</div>`;
+  const keep = $('recent') ? $('recent').scrollTop : 0;
+  $('issues').innerHTML = ih;
+  if ($('recent')) $('recent').scrollTop = keep;
+  document.title = (errs ? '⚠ ' : '') + 'PC Monitor';
+
+  // Power
+  const p = d.power;
+  let h;
+  if (!p.has_battery) {
+    h = `<div class="pill ok"><i class="dot"></i>On AC power</div><div class="sub">No battery or UPS reported to Windows.</div>`;
+  } else if (p.plugged) {
+    h = `<div class="pill ok"><i class="dot"></i>Plugged in — on AC power</div>
+         <div class="sub">${esc(p.name || 'Battery')} at ${n(p.percent)}%</div>`;
+  } else {
+    h = `<div class="pill bad"><i class="dot"></i>ON BATTERY</div>
+         <div class="sub">${esc(p.name || 'Battery')} at ${n(p.percent)}%${p.secs_left != null ? ' · about ' + dur(p.secs_left) + ' left' : ''}</div>`;
+  }
+  if (p.has_battery) h += `<div class="bar"><i style="width:${p.percent}%;background:${p.plugged ? 'var(--ok)' : 'var(--bad)'}"></i></div>`;
+  const u = p.ups;
+  if (u) {
+    const vBad = u.input_v < u.low_v + 4 || u.input_v > u.high_v - 4;
+    h += `<div class="stats" style="margin-top:8px">
+        ${stat('Mains in', u.input_v, 'V', vBad ? 'var(--bad)' : '')}
+        ${stat('UPS out', u.output_v, 'V')}
+        ${stat('Load', u.watts, 'W', u.load_pct >= 90 ? 'var(--bad)' : '')}
+        ${stat('Runtime', Math.round(u.runtime_s / 60), 'min')}
+      </div>
+      <div class="sub">UPS load ${u.load_pct}% of ${u.max_watts} W · switches to battery outside ${u.low_v}–${u.high_v} V</div>`;
+  }
+  $('power').innerHTML = h;
+
+  // Network
+  const net = d.net, sp = net.speed || {};
+  const state = net.online == null ? ['', 'Checking…'] : net.online ? ['ok', 'Internet reachable'] : ['bad', 'No internet'];
+  $('net').innerHTML =
+    `<div class="pill ${state[0]}"><i class="dot"></i>${state[1]}${net.latency_ms != null ? `<small>${n(net.latency_ms)} ms</small>` : ''}</div>
+     <div class="stats" style="margin-top:6px">${stat('Down now', rate(net.down))}${stat('Up now', rate(net.up))}${stat('Max down', mbps(sp.down))}${stat('Max up', mbps(sp.up))}</div>
+     <div class="sub speed"><span>Mb/s · ${sp.running ? 'testing speed…' : sp.error ? 'speed test failed, will retry' : sp.at ? 'tested ' + clock(sp.at) + (sp.isp ? ' · ' + esc(sp.isp) : '') : 'speed test pending'}</span><button class="chip" id="bSpeed" ${sp.running ? 'disabled' : ''}>${sp.running ? 'Testing' : 'Test now'}</button></div>
+     <table style="margin-top:6px">${net.ifaces.map(i =>
+       `<tr><td><i class="dot" style="background:${i.up ? 'var(--ok)' : 'var(--dim)'}"></i>${esc(i.name)}</td>
+        <td class="r" style="color:var(--dim)">${i.up ? (i.speed_mbps >= 1000 ? (i.speed_mbps/1000).toFixed(i.speed_mbps % 1000 ? 1 : 0) + ' Gb link' : i.speed_mbps + ' Mb link') : 'down'}</td></tr>`).join('')}</table>`;
+
+  // CPU  (temperature follows the chosen reading interval)
+  const c = d.cpu, ct = F(d.temps.cpu), gt = F(d.temps.gpu);
+  $('cpuname').textContent = c.name;
+  $('cpu').innerHTML =
+    `<div class="stats">
+       ${stat('Usage', n(c.usage), '%')}
+       ${stat('Speed', c.mhz ? (c.mhz/1000).toFixed(2) : '–', 'GHz')}
+       ${stat('Temp', ct == null ? 'n/a' : n(ct), '°F', tempColor(ct))}
+     </div>
+     <div class="cores">${c.per_core.map(v => `<b title="${v.toFixed(0)}%" style="height:${Math.max(4, v)}%"></b>`).join('')}</div>
+     <div class="sub">${c.cores} cores / ${c.threads} threads · base ${c.base_mhz ? (c.base_mhz/1000).toFixed(2) + ' GHz' : '–'}</div>`;
+
+  // GPU
+  const g = d.gpu;
+  const xt = name => { const x = d.extra_temps.find(t => t.name === name); return x ? F(x.value) : null; };
+  const hot = xt('GPU Hot Spot'), mj = xt('GPU Memory Junction');
+  const gfans = d.fans.filter(x => /nvidia|geforce/i.test(x.hw) && x.rpm != null);
+  const rpm = gfans.length ? Math.max(...gfans.map(x => x.rpm)) : null;
+  if (g) {
+    $('gpuname').textContent = g.name;
+    $('gpu').innerHTML =
+      `<div class="stats">
+         ${stat('Usage', n(g.util), '%')}
+         ${stat('Temp', gt == null ? 'n/a' : n(gt), '°F', tempColor(gt))}
+         ${stat('Clock', n(g.clock), 'MHz')}
+         ${stat('Power', n(g.power), 'W')}
+       </div>
+       <div class="stats" style="margin-top:8px">
+         ${stat('Hot spot', hot == null ? '–' : n(hot), '°F', hot == null ? '' : tempColor(hot))}
+         ${stat('Memory', mj == null ? '–' : n(mj), '°F', mj == null ? '' : tempColor(mj))}
+         ${stat('Fan', rpm == null ? '–' : n(rpm), 'RPM')}
+         ${stat('VRAM', (g.mem_used/1024).toFixed(1), 'GB')}
+       </div>
+       <div class="bar"><i style="width:${g.mem_total ? g.mem_used/g.mem_total*100 : 0}%;background:var(--gpu)"></i></div>
+       <div class="sub">VRAM ${(g.mem_used/1024).toFixed(1)} of ${(g.mem_total/1024).toFixed(1)} GB · fan duty ${n(g.fan_pct)}%</div>`;
+  } else {
+    $('gpu').innerHTML = `<div class="sub">No reading from nvidia-smi.</div>`;
+  }
+
+  // Fans
+  // empty motherboard headers read 0 RPM; keep the pump, CPU fan, GPU fans and anything spinning
+  const fanRows = d.fans.filter(x => x.rpm > 0 || x.pct != null || /pump|cpu fan/i.test(x.name));
+  const unused = d.fans.length - fanRows.length;
+  let f = fanRows.length ? `<table>${fanRows.map(x =>
+      `<tr><td>${esc(x.name)}<span style="color:var(--dim)"> · ${esc(/nvidia|geforce/i.test(x.hw) ? 'video card' : 'motherboard')}</span></td>
+       <td class="r">${[x.rpm != null ? n(x.rpm) + ' RPM' : null, x.pct != null ? n(x.pct) + ' %' : null].filter(Boolean).join(' · ')}${(x.rpm ?? x.pct) === 0 ? ' (stopped)' : ''}</td></tr>`).join('')}</table>` : '';
+  if (unused) f += `<div class="note">${unused} motherboard fan header${unused > 1 ? 's' : ''} reporting 0 RPM (nothing connected, or no speed signal).</div>`;
+  if (d.lhm && !d.fans.some(x => !/nvidia|radeon|geforce/i.test(x.hw)))
+    f += `<div class="note">LibreHardwareMonitor is connected but reports no CPU or case fan sensors for this motherboard.</div>`;
+  if (!d.lhm) f += `<div class="note">CPU and case fan RPM (and CPU temperature) aren't exposed by Windows itself. Run LibreHardwareMonitor with its web server on port 8085 and they appear here automatically.</div>`;
+  $('fans').innerHTML = f;
+}
+
+// Full text of a past event on hover. The list is redrawn every second, so the
+// tooltip is its own element (a native title tooltip would keep vanishing).
+$('issues').addEventListener('mousemove', e => {
+  const row = e.target.closest('.issue.past'), tipEl = $('evtip');
+  if (!row) { tipEl.style.display = 'none'; return; }
+  tipEl.innerHTML = `<b>${esc(row.dataset.cat)}</b> · ${esc(row.dataset.full)}<div class="when">${esc(row.dataset.when)}</div>`;
+  tipEl.style.display = 'block';
+  tipEl.style.left = Math.max(4, Math.min(e.clientX + 14, window.innerWidth - tipEl.offsetWidth - 6)) + 'px';
+  const below = e.clientY + 18;
+  tipEl.style.top = (below + tipEl.offsetHeight > window.innerHeight - 4 ? Math.max(4, e.clientY - tipEl.offsetHeight - 10) : below) + 'px';
+});
+$('issues').addEventListener('mouseleave', () => { $('evtip').style.display = 'none'; });
+
+// ---------- chart
+const cv = $('chart'), ctx = cv.getContext('2d'), tip = $('tip');
+function legend() {
+  $('legend').innerHTML = SERIES.map(s => {
+    const arr = hist[s.key], v = arr.length ? arr[arr.length-1] : null;
+    return `<div data-k="${s.key}" class="${hiddenSeries.has(s.key) ? 'off' : ''}">
+      <i style="background:${s.color}"></i><b style="color:${tempColor(v)}">${v == null ? 'n/a' : v.toFixed(1) + '°'}</b><span>${s.label}</span></div>`;
+  }).join('');
+}
+$('legend').onclick = e => {
+  const el = e.target.closest('[data-k]'); if (!el) return;
+  hiddenSeries.has(el.dataset.k) ? hiddenSeries.delete(el.dataset.k) : hiddenSeries.add(el.dataset.k);
+  legend(); draw();
+};
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
+  if (cv.width !== Math.round(W*dpr) || cv.height !== Math.round(H*dpr)) { cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr); }
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,W,H);
+  const L = 40, R = 30, T = 8, B = 22, pw = W-L-R, ph = H-T-B;   // right margin: stochastic scale
+  const now = hist.t.length ? hist.t[hist.t.length-1] : Date.now()/1000, t0 = now - WINDOW;
+  const vis = SERIES.filter(s => !hiddenSeries.has(s.key));
+
+  let lo = Infinity, hi = -Infinity;
+  for (const s of vis) for (const v of hist[s.key]) if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (lo === Infinity) { lo = 70; hi = 140; }
+  lo = Math.floor((lo-3)/5)*5; hi = Math.ceil((hi+3)/5)*5;
+  hi = Math.max(hi, LIMIT + 14);            // always keep the over-limit band in view
+  if (hi - lo < 25) hi = lo + 25;
+  const X = t => L + (t - t0)/WINDOW*pw, Y = v => T + (1 - (v-lo)/(hi-lo))*ph;
+
+  // light red band: everything above the recommended limit
+  const yLim = Y(LIMIT);
+  ctx.fillStyle = 'rgba(248,81,73,.13)'; ctx.fillRect(L, T, pw, yLim - T);
+  ctx.strokeStyle = 'rgba(248,81,73,.55)'; ctx.lineWidth = 1; ctx.setLineDash([4,4]);
+  ctx.beginPath(); ctx.moveTo(L, Math.round(yLim)+.5); ctx.lineTo(W-R, Math.round(yLim)+.5); ctx.stroke(); ctx.setLineDash([]);
+  ctx.font = '11px "Segoe UI",sans-serif'; ctx.lineWidth = 1;
+  ctx.strokeStyle = '#262d36'; ctx.fillStyle = '#8b949e';
+  const step = (hi-lo) > 90 ? 20 : (hi-lo) > 40 ? 10 : 5;
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (let v = lo; v <= hi; v += step) {
+    const y = Math.round(Y(v)) + .5;
+    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(W-R, y); ctx.stroke();
+    ctx.fillText(v + '°', L-6, y);
+  }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  const xstep = pw < 420 ? 1200 : 600;
+  for (let t = Math.ceil(t0/xstep)*xstep; t <= now; t += xstep) {
+    const x = Math.round(X(t)) + .5, dt = new Date(t*1000);
+    ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T+ph); ctx.stroke();
+    ctx.fillText(dt.getHours().toString().padStart(2,'0') + ':' + dt.getMinutes().toString().padStart(2,'0'), x, H-B+6);
+  }
+
+  // ---- stochastic overlay (0-100, right-hand scale): where the latest temperature sits
+  // within its recent range. It shares the plot below the red band, drawn behind the temperatures.
+  const sBot = T + ph - 4, sTopY = Math.max(yLim, T) + 6, SY = v => sBot - v/100 * (sBot - sTopY);
+  ctx.strokeStyle = 'rgba(240,136,62,.28)'; ctx.lineWidth = 1; ctx.setLineDash([2, 5]);
+  ctx.fillStyle = '#f0883e'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  for (const v of [20, 80]) {
+    const y = Math.round(SY(v)) + .5;
+    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(W-R, y); ctx.stroke();
+    ctx.fillText(v + '%', W-R+5, y);
+  }
+  const so = stochastic();
+  const STOCH = [['k', 'Fast %K', 'rgba(139,148,158,.55)', 1, []], ['sk', 'Slow %K', 'rgba(240,136,62,.8)', 1.6, []], ['sd', 'Slow %D', 'rgba(210,168,255,.8)', 1.3, [4, 3]]];
+  for (const [f, , color, width, dash] of STOCH) {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath();
+    let pen = false;
+    for (let i = 0; i < so.t.length; i++) {
+      const t = Math.min(so.t[i], now);
+      if (so[f][i] == null || t < t0) { pen = false; continue; }
+      pen ? ctx.lineTo(X(t), SY(so[f][i])) : ctx.moveTo(X(t), SY(so[f][i]));
+      pen = true;
+    }
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  const maxGap = Math.max(5, prefs.interval * 3 + 2);   // longer = server was down / PC asleep
+  ctx.lineWidth = 1.6; ctx.lineJoin = 'round';
+  for (const s of vis) {
+    const a = hist[s.key]; ctx.strokeStyle = s.color; ctx.beginPath();
+    let pen = false, prev = 0;
+    for (let i = 0; i < a.length; i++) {
+      const t = hist.t[i];
+      if (a[i] == null || t < t0) { pen = false; continue; }
+      if (pen && t - prev > maxGap) pen = false;
+      pen ? ctx.lineTo(X(t), Y(a[i])) : ctx.moveTo(X(t), Y(a[i]));
+      pen = true; prev = t;
+    }
+    ctx.stroke();
+  }
+
+  // ---- labels last, on a backing plate, so no grid or data line runs through the text
+  const plate = (parts, x, y) => {          // parts: [[text, colour], ...]; y = top of text
+    const w = parts.reduce((n, p) => n + ctx.measureText(p[0]).width + 12, 0) - 12;
+    ctx.fillStyle = 'rgba(13,17,23,.82)'; ctx.fillRect(x - 5, y - 3, w + 10, 18);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    for (const [txt, color] of parts) { ctx.fillStyle = color; ctx.fillText(txt, x, y); x += ctx.measureText(txt).width + 12; }
+  };
+  ctx.font = '11px "Segoe UI",sans-serif';
+  plate([['Above recommended (over ' + LIMIT + '°F)', '#ff7b72']], L + 8, T + 4);
+  plate([['Stochastic ' + STOCH_N + '·3·3 of ' + so.label + ' (' + STOCH_BAR + ' s bars, right scale)', '#8b949e']]
+        .concat(STOCH.map(([f, name, color]) => { const v = so[f][so[f].length - 1]; return [name + ' ' + (v == null ? '–' : v.toFixed(0)), color.replace(/[\d.]+\)$/, '1)')]; })),
+        L + 8, T + ph - 20);
+
+  if (hoverX != null && hist.t.length) {
+    const target = t0 + (hoverX - L)/pw*WINDOW;
+    let a = 0, b = hist.t.length-1;
+    while (a < b) { const m = (a+b) >> 1; hist.t[m] < target ? a = m+1 : b = m; }
+    if (a > 0 && target - hist.t[a-1] < hist.t[a] - target) a--;
+    const t = hist.t[a];
+    if (Math.abs(t - target) < Math.max(30, prefs.interval) && t >= t0) {
+      const x = X(t);
+      ctx.strokeStyle = '#8b949e'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, H-B); ctx.stroke();
+      for (const s of vis) if (hist[s.key][a] != null) {
+        ctx.fillStyle = s.color; ctx.beginPath(); ctx.arc(x, Y(hist[s.key][a]), 3.5, 0, 7); ctx.fill();
+      }
+      tip.innerHTML = `<div style="color:#8b949e">${new Date(t*1000).toLocaleTimeString()}</div>` +
+        vis.map(s => `<div><span style="color:${s.color}">●</span> ${s.label}: <b>${hist[s.key][a] == null ? 'n/a' : hist[s.key][a].toFixed(1) + ' °F'}</b></div>`).join('');
+      tip.style.display = 'block';
+      tip.style.left = Math.max(0, Math.min(x + 12, W - tip.offsetWidth - 4)) + 'px';
+      tip.style.top = (T + 6) + 'px';
+      return;
+    }
+  }
+  tip.style.display = 'none';
+}
+// Fast and slow stochastic of temperature. Readings are grouped into short bars
+// (high / low / close); fast %K = position of the close within the last N bars'
+// range, slow %K = 3-bar average of fast %K (= fast %D), slow %D = 3-bar average of slow %K.
+const STOCH_BAR = 15, STOCH_N = 14;
+function stochastic() {
+  const key = hist.cpu.some(v => v != null) ? 'cpu' : 'gpu', a = hist[key], bars = [];
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] == null) continue;
+    const b = Math.floor(hist.t[i] / STOCH_BAR), last = bars[bars.length - 1];
+    if (!last || last.b !== b) bars.push({b, h: a[i], l: a[i], c: a[i]});
+    else { last.h = Math.max(last.h, a[i]); last.l = Math.min(last.l, a[i]); last.c = a[i]; }
+  }
+  const sma = (arr, i) => i < 2 || arr[i] == null || arr[i-1] == null || arr[i-2] == null ? null : (arr[i] + arr[i-1] + arr[i-2]) / 3;
+  const k = [], sk = [], sd = [];
+  for (let i = 0; i < bars.length; i++) {
+    if (i < STOCH_N - 1) k.push(null);
+    else {
+      let hh = -Infinity, ll = Infinity;
+      for (let j = i - STOCH_N + 1; j <= i; j++) { hh = Math.max(hh, bars[j].h); ll = Math.min(ll, bars[j].l); }
+      k.push(hh === ll ? 50 : 100 * (bars[i].c - ll) / (hh - ll));
+    }
+    sk.push(sma(k, i)); sd.push(sma(sk, i));
+  }
+  return {label: key === 'cpu' ? 'CPU' : 'GPU', t: bars.map(b => (b.b + 1) * STOCH_BAR), k, sk, sd};
+}
+cv.onmousemove = e => { hoverX = e.offsetX; draw(); };
+cv.onmouseleave = () => { hoverX = null; draw(); };
+
+function push(t, temps) {
+  if (!t || (hist.t.length && t <= hist.t[hist.t.length-1])) return;
+  hist.t.push(t); for (const s of SERIES) hist[s.key].push(F(temps[s.key]));
+  let cut = 0; while (hist.t[cut] < t - WINDOW) cut++;
+  if (cut) { hist.t.splice(0, cut); for (const s of SERIES) hist[s.key].splice(0, cut); }
+}
+
+// ---------- layout
+// Automatic: fixed-width cards packed into as many columns as fit, shortest column first.
+// Manual: once a card is dragged or resized (Edit mode), every card keeps the
+// position and size the user gave it (prefs.layout) until "Reset layout".
+const cards = [...document.querySelectorAll('[data-card]')];
+const isHidden = c => prefs.hidden.includes(c.dataset.card);
+const snap = v => Math.round(v / 10) * 10;
+// Height available for cards in the app window: the screen's usable height minus the bar above the board.
+const boardTop = () => Math.ceil($('board').getBoundingClientRect().top + window.scrollY);
+const roomH = () => APP ? screen.availHeight - boardTop() - PAD : Infinity;
+let autoMinCols = 1;          // fewest columns whose packed height still fits on the screen
+function autoRects() {
+  const small = cards.filter(c => !isHidden(c) && c.dataset.card !== 'temps');
+  const temp = isHidden($('tempcard')) ? null : $('tempcard');
+  for (const c of small) { c.style.width = CARD_W + 'px'; c.style.height = ''; }
+  if (temp) temp.style.height = '';
+  const hs = small.map(c => c.offsetHeight), th = temp ? temp.offsetHeight : 0, room = roomH();
+  const pack = n => {
+    const colH = Array(n).fill(0), r = {};
+    small.forEach((c, k) => {
+      const i = colH.indexOf(Math.min(...colH));
+      r[c.dataset.card] = {x: i * (CARD_W + GAP), y: colH[i], w: CARD_W, h: null};
+      colH[i] += hs[k] + GAP;
+    });
+    const top = Math.max(0, ...colH);
+    return {r, top, total: top + th};
+  };
+  const maxN = Math.max(1, small.length);
+  // The window never scrolls, so a layout taller than the screen is not allowed:
+  // use at least as many columns as it takes to fit (this also sets the minimum window width).
+  autoMinCols = 1;
+  while (autoMinCols < maxN && pack(autoMinCols).total > room) autoMinCols++;
+  const fitN = Math.floor((window.innerWidth - 2*PAD + GAP + 4) / (CARD_W + GAP));
+  const cols = Math.max(1, Math.min(maxN, Math.max(fitN, autoMinCols)));
+  const p = pack(cols);
+  // last resort on a short screen: the graph takes whatever height is left
+  if (temp) p.r.temps = {x: 0, y: p.top, w: cols * CARD_W + (cols - 1) * GAP, h: p.total > room ? Math.max(200, room - p.top) : null};
+  return p.r;
+}
+let draggingId = null;        // card being moved/resized right now: it keeps its spot, others make room
+function layout() {
+  for (const c of cards) c.style.display = isHidden(c) ? 'none' : '';
+  const manual = !!prefs.layout, rects = prefs.layout || autoRects();
+  const shown = cards.filter(c => !isHidden(c));
+  // 1) apply sizes, then measure real heights (most cards size to their content)
+  const items = [], late = [];
+  for (const c of shown) {
+    const r = rects[c.dataset.card];
+    if (!r) { late.push(c); continue; }
+    c.style.left = r.x + 'px'; c.style.width = r.w + 'px';
+    c.style.height = r.h ? r.h + 'px' : ''; c.classList.toggle('fixedh', !!r.h);
+    items.push({c, id: c.dataset.card, x: r.x, y: r.y, w: r.w});
+  }
+  for (const it of items) it.h = it.c.offsetHeight;
+  // 2) manual layout: cards never overlap and always sit exactly GAP apart. They are
+  //    settled top to bottom (the one being dragged first, left where the pointer has it):
+  //    a card that would land on another drops below it, then every card slides up and
+  //    left until it meets the board edge or a neighbour, leaving the same buffer everywhere.
+  if (manual) {
+    items.sort((a, b) => (b.id === draggingId) - (a.id === draggingId) || a.y - b.y || a.x - b.x);
+    const done = [];
+    const xHit = (a, b) => a.x < b.x + b.w + GAP && b.x < a.x + a.w + GAP;
+    const yHit = (a, b) => a.y < b.y + b.h + GAP && b.y < a.y + a.h + GAP;
+    for (const it of items) {
+      for (let moved = true; moved; ) {
+        moved = false;
+        for (const p of done) if (xHit(it, p) && yHit(it, p)) { it.y = p.y + p.h + GAP; moved = true; }
+      }
+      if (it.id !== draggingId) {
+        it.y = Math.max(0, ...done.filter(p => xHit(it, p) && p.y + p.h <= it.y).map(p => p.y + p.h + GAP));
+        it.x = Math.max(0, ...done.filter(p => yHit(it, p) && p.x + p.w <= it.x).map(p => p.x + p.w + GAP));
+      }
+      done.push(it);
+    }
+  }
+  let W = 0, H = 0;
+  for (const it of items) { it.c.style.left = it.x + 'px'; it.c.style.top = it.y + 'px'; W = Math.max(W, it.x + it.w); H = Math.max(H, it.y + it.h); }
+  for (const c of late) {                   // revealed after a manual layout: add below everything
+    const r = rects[c.dataset.card] = {x: 0, y: H ? H + GAP : 0, w: c.dataset.card === 'temps' ? Math.max(W, CARD_W) : CARD_W, h: null};
+    c.style.left = r.x + 'px'; c.style.top = r.y + 'px'; c.style.width = r.w + 'px'; c.style.height = ''; c.classList.remove('fixedh');
+    W = Math.max(W, r.x + r.w); H = Math.max(H, r.y + c.offsetHeight);
+  }
+  $('board').style.width = W + 'px'; $('board').style.height = H + 'px';
+  $('editbar').style.width = Math.max(W, CARD_W) + 'px';
+  draw();
+}
+window.addEventListener('resize', () => { layout(); fit(); });
+
+// Move (drag the card title) and resize (drag its corner): Edit mode only.
+function freeze() {          // switch from automatic to manual, keeping what is on screen
+  if (prefs.layout) return;
+  prefs.layout = {};
+  for (const c of cards) if (!isHidden(c))
+    prefs.layout[c.dataset.card] = {x: c.offsetLeft, y: c.offsetTop, w: c.offsetWidth,
+                                    h: c.dataset.card === 'temps' ? c.offsetHeight : null};
+}
+function dragger(handle, card, onMove) {
+  let st = null;
+  handle.addEventListener('pointerdown', e => {
+    if (!document.body.classList.contains('edit') || e.target.closest('button,select')) return;
+    freeze(); handle.setPointerCapture(e.pointerId); e.preventDefault();
+    draggingId = card.dataset.card;
+    const r = prefs.layout[card.dataset.card];
+    st = {px: e.clientX, py: e.clientY, x: r.x, y: r.y, w: r.w, h: card.offsetHeight};
+  });
+  handle.addEventListener('pointermove', e => {
+    if (!st) return;
+    const r = prefs.layout[card.dataset.card], before = {...r};
+    onMove(r, st, e.clientX - st.px, e.clientY - st.py);
+    layout();
+    // the window cannot scroll, so the cards together may never outgrow the screen
+    if (APP && ($('board').offsetWidth + 2*PAD > screen.availWidth || $('board').offsetHeight > roomH())) {
+      Object.assign(r, before); layout();
+    }
+  });
+  const end = () => {
+    if (!st) return;
+    st = null; draggingId = null;
+    // keep what is on screen: cards that were nudged out of the way stay where they ended up
+    layout();                                  // settle the released card too
+    for (const c of cards) if (!isHidden(c) && prefs.layout[c.dataset.card]) {
+      prefs.layout[c.dataset.card].x = c.offsetLeft; prefs.layout[c.dataset.card].y = c.offsetTop;
+    }
+    layout(); fit(); checkDirty();
+  };
+  handle.addEventListener('pointerup', end); handle.addEventListener('pointercancel', end);
+}
+for (const c of cards) {
+  dragger(c.querySelector('h2'), c, (r, st, dx, dy) => { r.x = Math.max(0, snap(st.x + dx)); r.y = Math.max(0, snap(st.y + dy)); });
+  const rs = document.createElement('div'); rs.className = 'rs'; rs.title = 'Drag to resize';
+  c.appendChild(rs);
+  dragger(rs, c, (r, st, dx, dy) => { r.w = Math.max(200, snap(st.w + dx)); r.h = Math.max(70, snap(st.h + dy)); });
+}
+
+// ---------- hide / reveal cards, reading interval (Edit mode)
+$('bReset').onclick = () => { prefs.layout = null; layout(); fit(); checkDirty(); toast('Automatic layout restored. Save to keep it'); };
+for (const c of cards) {
+  const b = document.createElement('button');
+  b.className = 'hidebtn'; b.textContent = 'Hide'; b.title = 'Hide this card';
+  b.onclick = () => { prefs.hidden.push(c.dataset.card); hiddenChanged(); };
+  c.querySelector('h2').appendChild(b);
+}
+function hiddenChanged() {
+  $('hiddenlbl').textContent = prefs.hidden.length ? 'Hidden cards (click to show):' : 'No hidden cards';
+  $('hiddenlist').innerHTML = prefs.hidden.map(id => `<button class="chip" data-id="${id}">+ ${CARD_NAMES[id]}</button>`).join(' ');
+  layout(); fit(); checkDirty();
+}
+$('hiddenlist').onclick = e => {
+  const b = e.target.closest('[data-id]'); if (!b) return;
+  prefs.hidden = prefs.hidden.filter(id => id !== b.dataset.id); hiddenChanged();
+};
+// the Network card is re-rendered every second, so listen on its container
+$('net').addEventListener('click', async e => {
+  if (!e.target.closest('#bSpeed')) return;
+  await fetch('/api/speedtest', {method:'POST'});
+  toast('Speed test started — takes about 15 seconds');
+});
+const postSettings = body => fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+$('interval').onchange = async () => {
+  prefs.interval = +$('interval').value;
+  await postSettings({interval: prefs.interval});
+  toast('Reading temperatures every ' + $('interval').selectedOptions[0].textContent);
+};
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 1800); }
+
+// ---------- unsaved changes: Save is shown only while the window or the cards differ from what is stored
+let savedKey = null, savedGeo = null;
+const prefsKey = () => JSON.stringify({hidden: prefs.hidden, layout: prefs.layout});
+async function checkDirty() {
+  if (!APP || !api() || savedKey == null) return;
+  const g = await api().geometry();
+  if (!savedGeo) savedGeo = g;                 // nothing stored yet: this launch's window is the baseline
+  geoDirty = ['x', 'y', 'width', 'height'].some(k => Math.abs(g[k] - savedGeo[k]) > 2);
+  $('bSave').style.display = geoDirty || prefsKey() !== savedKey ? '' : 'none';
+}
+
+// ---------- app window (frameless): menu bar, resize grips, fit-to-cards minimum
+const APP = new URLSearchParams(location.search).has('app');
+const api = () => window.pywebview && window.pywebview.api;
+// Smallest window (CSS px) that still shows every visible card in full.
+const minW = () => Math.min(prefs.layout ? $('board').offsetWidth + 2*PAD
+                                         : autoMinCols * CARD_W + (autoMinCols - 1) * GAP + 2*PAD, screen.availWidth);
+const contentH = () => Math.ceil($('board').getBoundingClientRect().top + window.scrollY + $('board').offsetHeight + PAD);
+const maxH = () => screen.availHeight;
+const contentW = () => $('board').offsetWidth + 2*PAD;
+let fitting = false, geoDirty = false, resizing = false, isMax = false;
+// Window size rules (app window only):
+//  * never larger than the screen it is on, never smaller than the cards need, never scrolls;
+//  * outside Edit it hugs the cards exactly: no spare room. Dragging an edge picks how many
+//    columns of cards to use, and on release the window snaps to that layout;
+//  * maximize spreads the cards across the whole screen width, then hugs them the same way;
+//  * in Edit it may be larger, to give room to arrange cards.
+async function fit() {
+  if (!APP || !api() || fitting || resizing) return;
+  const sw = screen.availWidth, sh = screen.availHeight;
+  const snug = !document.body.classList.contains('edit');
+  const cw = Math.min(Math.max(contentW(), minW()), sw), ch = Math.min(contentH(), sh);
+  const needW = snug ? cw : Math.min(Math.max(window.innerWidth, cw), sw);
+  const needH = snug ? ch : Math.min(Math.max(window.innerHeight, ch), sh);
+  if (Math.abs(needW - window.innerWidth) <= 2 && Math.abs(needH - window.innerHeight) <= 2) return;
+  fitting = true;
+  const k = window.devicePixelRatio || 1, wasClean = !geoDirty;
+  try {
+    await api().resize(Math.round(needW * k), Math.round(needH * k));
+    // an automatic adjustment is not a change the user needs to save
+    if (wasClean && savedGeo) { const g = await api().geometry(); savedGeo = {...savedGeo, width: g.width, height: g.height}; }
+  } finally { setTimeout(() => { fitting = false; }, 150); }
+}
+if (APP) {
+  document.body.classList.add('app');
+  const showSize = () => { $('winsize').textContent = window.innerWidth + ' × ' + window.innerHeight; };
+  window.addEventListener('resize', showSize);
+  const setEdit = on => {
+    document.body.classList.toggle('edit', on);
+    $('bEdit').classList.toggle('on', on); $('bEdit').textContent = on ? 'Done' : 'Edit';
+    showSize(); layout(); fit(); checkDirty();
+  };
+  $('bEdit').onclick = () => setEdit(!document.body.classList.contains('edit'));
+  $('bSave').onclick = async () => {
+    const body = {hidden: prefs.hidden, interval: prefs.interval, layout: prefs.layout};
+    if (api()) body.window = await api().geometry();
+    const r = await postSettings(body);
+    if (r.ok) { savedKey = prefsKey(); if (body.window) savedGeo = body.window; }
+    setEdit(false); toast(r.ok ? 'Saved. This layout will be used next time' : 'Could not save'); checkDirty();
+  };
+  $('bMin').onclick = () => api() && api().minimize();
+  // Maximize fills the screen's work area (taskbar stays visible); click again to restore.
+  const setMax = on => { isMax = on; $('bMax').innerHTML = on ? '&#10064;' : '&#9633;'; $('bMax').title = on ? 'Restore size' : 'Maximize'; };
+  const toggleMax = async () => { if (api()) { setMax(await api().toggle_maximize()); setTimeout(fit, 200); } };
+  $('bMax').onclick = toggleMax;
+  $('drag').ondblclick = toggleMax;
+  $('bExit').onclick = () => api() ? api().close() : window.close();
+  // Resize from any edge or corner. fx/fy: -1 = left/top edge moves, 1 = right/bottom edge moves.
+  const GRIPS = [['gripL',-1,0], ['gripR',1,0], ['gripT',0,-1], ['gripB',0,1],
+                 ['gripTL',-1,-1], ['gripTR',1,-1], ['gripBL',-1,1], ['gripC',1,1]];
+  for (const [id, fx, fy] of GRIPS) {
+    const el = $(id); let st = null, busy = false;
+    el.onpointerdown = async e => {
+      if (!api()) return;
+      el.setPointerCapture(e.pointerId); e.preventDefault();
+      setMax(false);                          // resizing by hand leaves the maximized state
+      resizing = true;
+      const sx = e.screenX, sy = e.screenY, w = window.innerWidth, h = window.innerHeight;
+      const g = await api().geometry();        // window position/size in screen pixels
+      st = {sx, sy, w, h, g};
+    };
+    let latest = null;
+    el.onpointermove = async e => {
+      if (!st) return;
+      latest = [e.screenX, e.screenY];
+      if (busy) return;                       // the loop below picks up the newest position
+      busy = true;
+      while (latest && st) {
+        const [px, py] = latest; latest = null;
+        const k = window.devicePixelRatio || 1, g = st.g;
+        // clamp to the fit-to-cards minimum (height can't cut off a card unless the screen is too short)
+        const w = Math.min(screen.availWidth, Math.max(minW(), st.w + fx * (px - st.sx)));     // never wider than the screen
+        const h = Math.min(maxH(), Math.max(Math.min(contentH(), maxH()), st.h + fy * (py - st.sy)));
+        const W = Math.round(w * k), H = Math.round(h * k);
+        // dragging the left or top edge keeps the opposite edge where it is
+        await api().set_bounds(fx < 0 ? g.x + g.width - W : g.x, fy < 0 ? g.y + g.height - H : g.y, W, H);
+      }
+      busy = false;
+    };
+    el.onpointerup = el.onpointercancel = () => { st = null; resizing = false; setTimeout(fit, 150); };
+  }
+  window.addEventListener('pywebviewready', fit);
+}
+
+async function tick() {
+  try {
+    const d = await (await fetch('/api/now', {cache:'no-store'})).json();
+    if (d.t) {
+      render(d); push(d.temps_t, d.temps); legend(); layout();
+      lastOk = Date.now();
+      const secs = hist.t.length ? hist.t[hist.t.length-1] - hist.t[0] : 0;
+      $('span').textContent = hist.t.length + ' samples · ' + (secs >= 60 ? Math.round(secs/60) + ' min' : Math.round(secs) + ' s');
+      $('status').className = ''; $('status').textContent = 'live · updated ' + new Date(d.t*1000).toLocaleTimeString();
+      await fit(); checkDirty();
+    }
+  } catch (e) {
+    if (Date.now() - lastOk > 3000) { $('status').className = 'dead'; $('status').textContent = 'monitor server not responding'; }
+  }
+}
+(async () => {
+  try {
+    const s = await (await fetch('/api/settings', {cache:'no-store'})).json();
+    prefs.interval = s.interval; prefs.hidden = s.hidden || []; prefs.layout = s.layout || null;
+    savedKey = prefsKey(); savedGeo = s.window || null;
+    $('interval').innerHTML = s.intervals.map(v => `<option value="${v}">${v >= 60 ? v/60 + ' min' : v + ' s'}</option>`).join('');
+    $('interval').value = s.interval;
+    const h = await (await fetch('/api/history', {cache:'no-store'})).json();
+    hist.t = h.t; for (const s of SERIES) hist[s.key] = h[s.key].map(F);
+  } catch (e) {}
+  hiddenChanged(); legend(); tick(); setInterval(tick, 1000);
+})();
+</script>
+</body>
+</html>
