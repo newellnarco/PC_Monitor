@@ -47,3 +47,23 @@ record that family-level test next to the family.
 - **Fix:** Permissions updated, and the PR was created on retry.
 - **Lesson:** If PR creation gets a 403, push the branch anyway and give the owner the compare
   link. Don't push to main as a workaround.
+
+## 2026-11-29: Review found two ways a broken page could still pass the tests
+- **Family:** `page-startup`
+- **What failed (near miss, found in review):** CodeRabbit pointed out two gaps in the first
+  smoke test. (1) `tick()` wraps each update in `try/catch`. If a later call such as
+  `checkDirty()` throws (for example a misspelt or removed function), the status has already
+  been set to "live", so neither the status check nor the `pageerror` listener sees it.
+  (2) If something else was already serving port 8765, the test would have checked that server
+  instead of this checkout's.
+- **Root cause:** The page-level checks only see errors that escape to the window. Errors caught
+  inside the page are invisible to them. The test also trusted whatever answered on the port.
+- **Fix / guarding tests:** The lint job now runs ESLint (`no-undef` and related rules) on the
+  page script through `ci/check_page_js.py --lint`. It catches undefined names at build time
+  whether or not the page would swallow them. I confirmed it fails on `checkDirtyy()` inside
+  `tick()`. The system-test fixture fails in CI (and skips locally) if port 8765 is already
+  in use before it starts its own `server.py`.
+- **Family-level guard (addition to the table above):** `page-startup` now also has ESLint
+  `no-undef` on the page script in the lint job.
+- **Lesson:** A test that watches for uncaught errors misses errors the code catches itself.
+  Pair runtime checks with static analysis for the same family.

@@ -156,3 +156,7 @@ the full pytest suite (unit, integration and system) on Windows with Python 3.14
 - 2026-11-29: Wrote this document covering the features that already existed (F1 to F13) and
   added F14. Tests were added for the parts marked as covered. The "Not yet covered" notes list
   the known gaps.
+- 2026-11-29: F10 and F14 now include ESLint on the page script (`no-undef` and related
+  rules) in the lint job, because `tick()` catches its own errors and the browser tests can't
+  see them (see ledger.md). The system tests also refuse to run against a server that is
+  already using port 8765 in CI.

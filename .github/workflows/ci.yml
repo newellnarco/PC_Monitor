@@ -29,8 +29,10 @@ jobs:
         run: python -m py_compile app.py server.py ci/check_page_js.py
       - name: Ruff (syntax errors and pyflakes, e.g. undefined names)
         run: ruff check --select E9,F --output-format=github app.py server.py ci tests
-      - name: Page script syntax (index.html)
-        run: python ci/check_page_js.py
+      - name: Install ESLint
+        run: npm install --no-save --no-package-lock eslint@9.39.1 globals@16.5.0
+      - name: Page script syntax and lint (index.html)
+        run: python ci/check_page_js.py --lint
 
   tests:
     name: Unit, integration and system tests (Windows)

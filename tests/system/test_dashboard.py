@@ -47,7 +47,10 @@ def _post(path, body):
 def server(tmp_path_factory):
     with socket.socket() as s:
         if s.connect_ex(("127.0.0.1", 8765)) == 0:
-            pytest.skip("port 8765 is in use (is PC Monitor running?)")
+            msg = "port 8765 is already in use; stop the other server (PC Monitor?) and rerun"
+            if os.environ.get("CI"):
+                pytest.fail(msg)       # never test someone else's server in CI
+            pytest.skip(msg)
     run_dir = tmp_path_factory.mktemp("app")
     for name in ("server.py", "index.html"):
         shutil.copy(os.path.join(ROOT, name), run_dir)

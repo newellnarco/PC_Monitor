@@ -7,3 +7,5 @@ __pycache__/
 # local agent/session files
 .claude/
 .handoff/
+ci/.build/
+node_modules
