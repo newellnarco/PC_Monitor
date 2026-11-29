@@ -166,4 +166,4 @@ The server only listens on `127.0.0.1`.
 
 ## License
 
-> **TODO:** choose a license.
+Released under the [MIT License](LICENSE).
