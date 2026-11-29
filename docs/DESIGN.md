@@ -202,3 +202,45 @@ Not yet covered: the workflow wiring itself (checked by running it on this PR).
 - 2026-11-29 (F15): CodeRabbit reviews a PR once, on its first non-draft run. `drafts: false`
   and `auto_incremental_review: false` in `.coderabbit.yaml` (CLAUDE.md rule 14), replacing
   the earlier `drafts: true`. Test: `tests/unit/test_check_docs.py::test_coderabbit_reviews_once_not_on_drafts`.
+- 2026-11-29: **F11/F12 change: clean relaunch, one server per port, debug.log, page watchdog.**
+  Why: after the Memory card shipped, a relaunched app window sat on "connecting..." (see
+  ledger.md, family `page-startup`). Design, written before the code:
+  - F12: on start `app.py` stops every Python process running `app.py` or `server.py` from its
+    own folder (matched by resolved script path in `instances.py`, so other Python apps are left
+    alone), waits for the port to be free, then starts a fresh server and window.
+  - F1: `server.py` binds with `SO_EXCLUSIVEADDRUSE` and without `SO_REUSEADDR`. A second copy on
+    the same port logs "already in use" and exits with code 1. Before, Windows let two servers
+    share the port and answer requests at random.
+  - F1/F10: `debug.log` in the app folder (git-ignored). Server and app log with Python
+    `logging`; the page sends its errors, unhandled rejections and console output to
+    same-origin-only `POST /api/log`. Background-loop errors are logged once per distinct error.
+    Page loads and requests slower than 0.5 s are logged. `app.py` rolls it to `debug.log.1`
+    past 2 MB. `PC_MONITOR_PORT` overrides port 8765 (tests use it to run beside a live copy).
+  - F10: a script in `<head>` reloads the page if the main script has not started within 6 s,
+    and logs "main script had not started" with the document's `readyState`.
+  - F11: the page treats the pywebview bridge as missing until its methods exist (the real
+    pywebview creates `window.pywebview.api` first and attaches methods later).
+  Tests: unit `tests/unit/test_instances.py`; integration
+  `tests/integration/test_single_server_and_log.py`; system `test_dashboard.py`:
+  `test_page_recovers_when_its_main_script_never_arrives` (browser, app window, late bridge),
+  `test_page_goes_live_when_a_reading_is_missing`, `test_startup_script_error_is_written_to_debug_log`,
+  and a third mode `app-window-late-bridge` for `test_page_goes_live_and_renders_every_card`.
+- 2026-11-29: **F11 change: card and window dragging/resizing when the cards do not fit.**
+  Why: with the Memory card the automatic layout could need more columns than fit on the
+  screen (it added columns until the cards fitted the screen height, with no limit on width).
+  The board was then wider than the screen, and the drag guard ("undo a move that makes the
+  cards outgrow the screen") rejected every card move and resize, because the layout was
+  already over the limit before the move. The window's minimum width also became the full
+  screen width, so the window could not be resized either. Design:
+  - The automatic layout never uses more columns than fit the screen's width. If the cards are
+    still taller than the screen, the graph shrinks first (as before), and as a last resort the
+    app window scrolls vertically (the "never scrolls" rule gives way to "never cut a card off").
+  - The drag guard undoes a move that makes the cards wider than the screen, or taller than the
+    screen while they still fit it. Once the cards are taller than the screen (and the window
+    scrolls), height is no longer a limit. A layout that is already too wide can still be
+    rearranged, as long as the move makes it no wider.
+  - F10: `tick()` reports a failed update with `console.error` (once per distinct error), which
+    also reaches debug.log, instead of failing silently.
+  Tests: system `test_cards_and_window_can_be_dragged_and_resized_when_cards_overflow`
+  (app window on a small screen with a tall Events list) and
+  `test_automatic_layout_is_never_wider_than_the_screen`.

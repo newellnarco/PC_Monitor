@@ -15,6 +15,7 @@ Sources
 import ctypes
 import http.client
 import json
+import logging
 import os
 import re
 import socket
@@ -27,12 +28,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
-HOST, PORT = "127.0.0.1", 8765
+HOST, PORT = "127.0.0.1", int(os.environ.get("PC_MONITOR_PORT", 8765))
 INTERVAL = 1.0
 HISTORY_SECONDS = 3600
 LHM_URL = "http://127.0.0.1:8085/data.json"
 HERE = os.path.dirname(os.path.abspath(__file__))
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# debug.log in the app folder: server events, loop failures and the page's own
+# errors/console output (sent to POST /api/log). app.py writes to it too.
+log = logging.getLogger("server")
+logging.basicConfig(filename=os.path.join(HERE, "debug.log"), encoding="utf-8", level=logging.INFO,
+                    format="%(asctime)s %(name)s %(levelname)s %(message)s")
+_last_err = {}
+
+
+def log_failure(where, exc):
+    """Log a background loop's exception once, not on every retry."""
+    msg = f"{type(exc).__name__}: {exc}"
+    if _last_err.get(where) != msg:
+        _last_err[where] = msg
+        log.warning("%s failed: %s", where, msg)
+
 
 lock = threading.Lock()
 latest = {}
@@ -175,9 +192,10 @@ def gpu_loop():
                     "clock": _num(f[7])}
                 gpu_state["at"] = time.time()
         except FileNotFoundError:
+            log.info("nvidia-smi not found: no GPU readings")
             return  # no NVIDIA tooling on this machine
-        except Exception:
-            pass
+        except Exception as e:
+            log_failure("gpu", e)
         time.sleep(3)
 
 
@@ -231,7 +249,8 @@ def ups_loop():
             time.sleep(2)
         except StopIteration:
             time.sleep(30)          # no such UPS attached
-        except Exception:
+        except Exception as e:
+            log_failure("ups", e)
             try:
                 dev and dev.close()
             except Exception:
@@ -332,6 +351,7 @@ def speed_loop():
             speed_state.update(down=round(down, 1), up=round(up, 1), at=round(time.time()))
         except Exception as e:
             speed_state["error"] = str(e)[:120] or type(e).__name__
+            log_failure("speed test", e)
         speed_state["running"] = False
         speed_now.clear()
         # two hours (20 min after a failure), or sooner when the page asks
@@ -359,8 +379,8 @@ def mem_loop():
             top = sorted(groups.items(), key=lambda kv: -kv[1][0])[:LIST_MAX]
             mem_state.update(procs=[{"name": k, "bytes": v[0], "count": v[1]} for k, v in top],
                              at=time.time())
-        except Exception:
-            pass
+        except Exception as e:
+            log_failure("memory", e)
         time.sleep(2)
 
 
@@ -410,7 +430,8 @@ def lhm_loop():
             lhm_state.update(ok=True, cpu_temp=cpu_temp, temps=temps, fans=fans,
                              at=time.time())
             time.sleep(1)
-        except Exception:
+        except Exception as e:
+            log_failure("LibreHardwareMonitor", e)
             if conn is not None:
                 conn.close()
                 conn = None
@@ -456,8 +477,8 @@ def events_loop():
                  "sev": "error" if r["level"] <= 2 else "warn",
                  "msg": f'{(r.get("msg") or r["src"])[:160]} (event {r["Id"]})'}
                 for r in rows if isinstance(r, dict)]
-        except Exception:
-            pass
+        except Exception as e:
+            log_failure("event log", e)
         time.sleep(60)
 
 
@@ -552,6 +573,16 @@ def battery_name():
 
 # ---------------------------------------------------------------- main sampler
 def sampler():
+    """Keep sampling even if one pass fails; log the failure."""
+    while True:
+        try:
+            _sampler()
+        except Exception:
+            log.exception("sampler crashed, restarting it")
+            time.sleep(2)
+
+
+def _sampler():
     pdh = Pdh()
     pdh.add("perf", r"\Processor Information(_Total)\% Processor Performance")
     pdh.add("freq", r"\Processor Information(_Total)\Processor Frequency")
@@ -762,6 +793,9 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def log_error(self, fmt, *args):
+        log.warning("http: " + fmt, *args)
+
     def _send(self, body, ctype, code=200):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -771,6 +805,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        t0 = time.perf_counter()
+        try:
+            self._get()
+        finally:
+            took = time.perf_counter() - t0
+            if took > 0.5 or self.path.split("?")[0] in ("/", "/index.html"):   # page loads, slow calls
+                log.info("GET %s took %.2f s", self.path, took)
+
+    def _get(self):
         path = self.path.split("?")[0]
         if path == "/api/now":
             with lock:
@@ -797,11 +840,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         # Only the dashboard itself may change settings (blocks other web pages)
         origin = self.headers.get("Origin")
-        if self.path not in ("/api/settings", "/api/speedtest") or origin not in (
+        if self.path not in ("/api/settings", "/api/speedtest", "/api/log") or origin not in (
                 None, f"http://{HOST}:{PORT}", f"http://localhost:{PORT}"):
             return self._send(b"forbidden", "text/plain", 403)
         if self.path == "/api/speedtest":
             speed_now.set()
+            return self._send(b"{}", "application/json")
+        if self.path == "/api/log":            # the page's errors and console output
+            try:
+                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 20000)))
+                level = {"error": logging.ERROR, "warn": logging.WARNING}.get(body.get("level"), logging.INFO)
+                logging.getLogger("page").log(level, "%s", str(body.get("msg", ""))[:4000])
+            except (ValueError, AttributeError):
+                pass
             return self._send(b"{}", "application/json")
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
@@ -811,6 +862,19 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError):
             return self._send(b"bad request", "text/plain", 400)
         self._send(json.dumps(settings).encode(), "application/json")
+
+
+class Server(ThreadingHTTPServer):
+    """Only one server may own the port. Python's default (SO_REUSEADDR) lets a
+    second copy bind the same port on Windows, and the two then answer requests
+    at random, so a page can be served by a stale or half-started copy."""
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def check_last_shutdown():
@@ -850,8 +914,14 @@ def check_last_shutdown():
 
 
 if __name__ == "__main__":
+    log.info("server starting (pid %d)", os.getpid())
+    try:
+        httpd = Server((HOST, PORT), Handler)
+    except OSError as e:
+        log.error("port %d already in use, another server is running (%s); exiting", PORT, e)
+        raise SystemExit(1)
     check_last_shutdown()
     for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, events_loop, speed_loop, ups_loop, sampler):
         threading.Thread(target=fn, daemon=True).start()
     print(f"PC monitor running at http://{HOST}:{PORT}  (Ctrl+C to stop)")
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    httpd.serve_forever()
