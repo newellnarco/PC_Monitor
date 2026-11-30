@@ -534,3 +534,9 @@ Not yet covered: how the cards look (checked by eye in the real window, screensh
 - 2026-11-30 (F18): the selector's label is "every" (not "read every") so the reading row
   fits one line at 300 px; its tooltip still says "How often temperatures are read". Ledger
   PCM-LAYOUT-009.
+- 2026-11-30 (F18, CodeRabbit review of PR #7): "within 10 °F of the limit" is measured from
+  the highest reading itself, not from the padded and rounded top of the scale (ledger
+  PCM-LAYOUT-010). The band's lower edge is kept inside the plot, so when every reading is
+  above the limit the whole plot is shaded (PCM-LAYOUT-011). Tests:
+  `test_each_temperature_card_has_its_own_scale` (164 °F and 166 °F cases),
+  `test_red_band_stays_inside_the_plot_above_the_limit`.

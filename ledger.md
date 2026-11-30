@@ -770,3 +770,56 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-LAYOUT-009 | Temperature card's reading row squeezed under its chart |
+
+## 2026-11-30: PCM-LAYOUT-010 — "near the limit" measured from the padded scale, not the reading
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #7
+  ([r4734042763](https://github.com/newellnarco/PC_Monitor/pull/7#discussion_r4734042763)).
+- **Symptom:** a sensor peaking at 164 °F (12 °F under the limit) got the true-height band and
+  a scale stretched to 180 °F, when the design says only readings within 10 °F do.
+- **Root cause:** `tempScale` tested `hi >= LIMIT - 10` after `hi` had been padded by 2 °F and
+  rounded up to 5 °F, so it fired up to 7 °F early.
+- **Fix:** the test uses the highest reading itself; the padded value is only used for layout.
+- **Prevention:** `test_each_temperature_card_has_its_own_scale` checks 164 °F (off-scale strip)
+  and 166 °F (true-height band). Failed before the fix.
+- **Lesson:** compare thresholds against the data, not against values rounded for display.
+
+## 2026-11-30: PCM-LAYOUT-011 — red band could paint below the plot
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #7
+  ([r4734042765](https://github.com/newellnarco/PC_Monitor/pull/7#discussion_r4734042765)).
+- **Symptom:** with every reading above the limit (190 to 200 °F) the 176 °F line falls below
+  the bottom of the scale, so the band and its dashed line were drawn over the time labels.
+- **Root cause:** the band's bottom edge was `Y(LIMIT)` with no clamp to the plot.
+- **Fix:** it is clamped between the top and bottom of the plot, so the whole plot is shaded.
+- **Prevention:** `test_red_band_stays_inside_the_plot_above_the_limit` (feeds 190 to 200 °F and
+  checks the band's edge is inside the plot). Failed before the fix (428 px against a 298 px
+  plot bottom).
+- **Lesson:** anything drawn from a value mapped through a fitted scale gets clamped to the plot.
+
+## 2026-11-30: PCM-PAGE-009 — the new chart fixture didn't fail on console errors
+- **Family:** `page-startup`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #7
+  ([r4734042768](https://github.com/newellnarco/PC_Monitor/pull/7#discussion_r4734042768)).
+- **Symptom:** `fake_temps_page` listened for uncaught page errors only. An error `tick()`
+  catches and reports with `console.error` would not fail the chart tests.
+- **Root cause:** the fixture built its own browser context (for a large screen) and copied
+  only part of `open_page`'s error handling.
+- **Fix:** it also records `console.error` messages, the same way `open_page` does, and fails
+  on them at teardown.
+- **Prevention:** checked by hand: a test that logs `console.error` through this fixture now
+  errors at teardown. The family guard is unchanged: every page fixture must fail on both
+  page errors and `console.error`.
+- **Lesson:** a fixture that opens its own page copies all of `open_page`'s error checks.
+
+| CodeRabbit finding (PR #7) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Use the unpadded maximum for the 10 °F condition](https://github.com/newellnarco/PC_Monitor/pull/7#discussion_r4734042763) | Yes, fixed | PCM-LAYOUT-010 | `layout-interaction` |
+| [Clamp the threshold band to the plot bounds](https://github.com/newellnarco/PC_Monitor/pull/7#discussion_r4734042765) | Yes, fixed | PCM-LAYOUT-011 | `layout-interaction` |
+| [Capture console.error in the new chart fixture](https://github.com/newellnarco/PC_Monitor/pull/7#discussion_r4734042768) | Yes, fixed | PCM-PAGE-009 | `page-startup` |
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-010 | "Near the limit" measured from the padded scale, not the reading |
+| PCM-LAYOUT-011 | Red band could paint below the plot |
+| PCM-PAGE-009 | The new chart fixture didn't fail on console errors |

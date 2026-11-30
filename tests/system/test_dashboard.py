@@ -803,6 +803,9 @@ def fake_temps_page(server, browser, restore_settings):
     page = ctx.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
+    # CodeRabbit PR #7 (PCM-PAGE-009): errors tick() catches are only seen via console.error
+    page.on("console", lambda m: m.type == "error" and not m.text.startswith(
+        "Failed to load resource") and errors.append("console.error: " + m.text))
     page.route(BASE + "/api/history", _fake_history)
     page.route(BASE + "/api/now", _fake_now)
     page.goto(BASE + "/?app=1")
@@ -826,6 +829,26 @@ def test_each_temperature_card_has_its_own_scale(fake_temps_page):
     # the scale helper on its own: near the limit, the limit is on the scale
     near = fake_temps_page.evaluate("tempScale([160, 171])")
     assert near["limitOnScale"] and near["hi"] > 176, near
+    # CodeRabbit PR #7 (PCM-LAYOUT-010): "within 10 °F" is measured from the reading itself,
+    # not from the padded and rounded top of the scale (164 °F pads up to 170 °F)
+    far = fake_temps_page.evaluate("[tempScale([150, 164]), tempScale([150, 166])]")
+    assert not far[0]["limitOnScale"] and far[0]["hi"] < 176, far[0]
+    assert far[1]["limitOnScale"], far[1]
+
+
+def test_red_band_stays_inside_the_plot_above_the_limit(fake_temps_page):
+    """CodeRabbit PR #7 (PCM-LAYOUT-011): readings of 190-200 °F put the 176 °F line below the
+    plot; the band must then fill the plot, not paint over the time labels."""
+    d = fake_temps_page.evaluate("""() => {
+        const c = charts[0], keep = hist[c.key].slice();
+        hist[c.key] = hist[c.key].map((v, i) => 190 + (i % 11));
+        drawChart(c);
+        const d = c.drawn;
+        hist[c.key] = keep;
+        return d;
+    }""")
+    assert d["limitOnScale"] and d["lo"] > 176, d
+    assert d["bandTop"] <= d["yLim"] <= d["plotBottom"], d
 
 
 def test_red_band_on_every_temperature_card(fake_temps_page):

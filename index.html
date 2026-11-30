@@ -460,10 +460,11 @@ function legend() {
 function tempScale(vals) {
   let lo = Infinity, hi = -Infinity;
   for (const v of vals) if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  const top = hi;                  // the highest reading itself, before padding and rounding
   if (lo === Infinity) { lo = 70; hi = 100; }
   lo = Math.floor((lo - 2) / 5) * 5; hi = Math.ceil((hi + 2) / 5) * 5;
   if (hi - lo < 10) hi = lo + 10;
-  const limitOnScale = hi >= LIMIT - 10;
+  const limitOnScale = top >= LIMIT - 10;      // within 10 °F of the limit (CodeRabbit PR #7)
   if (limitOnScale) hi = Math.max(hi, Math.ceil((LIMIT + 6) / 5) * 5);
   const span = hi - lo, step = span > 90 ? 20 : span > 40 ? 10 : span > 20 ? 5 : 2;
   return {lo, hi, step, limitOnScale};
@@ -488,7 +489,8 @@ function drawChart(c) {
   const X = t => L + (t - t0)/WINDOW*pw, Y = v => top + (1 - (v-lo)/(hi-lo))*(T + ph - top);
 
   // light red band: everything above the recommended limit, the same on every card
-  const yLim = limitOnScale ? Y(LIMIT) : top;
+  // kept inside the plot: readings all above the limit shade the whole plot (CodeRabbit PR #7)
+  const yLim = limitOnScale ? Math.min(T + ph, Math.max(T, Y(LIMIT))) : top;
   ctx.fillStyle = 'rgba(248,81,73,.13)'; ctx.fillRect(L, T, pw, yLim - T);
   ctx.strokeStyle = 'rgba(248,81,73,.55)'; ctx.lineWidth = 1; ctx.setLineDash([4,4]);
   ctx.beginPath(); ctx.moveTo(L, Math.round(yLim)+.5); ctx.lineTo(W-R, Math.round(yLim)+.5); ctx.stroke(); ctx.setLineDash([]);
@@ -545,7 +547,7 @@ function drawChart(c) {
   // the plate sits right of where the band is sampled (tests read the band's colour at its left edge)
   plate([[bandLabel, '#ff7b72']], L + 24, limitOnScale ? T + 4 : T + 3);
   // what was drawn, for the tests (DESIGN.md F18)
-  c.drawn = {lo, hi, limitOnScale, n, L, pw, window: WINDOW, bandTop: T, band: yLim > T, bandLabel, overlays: 0};   // overlays: lines other than the sensor's (none since 2026-11-30)
+  c.drawn = {lo, hi, limitOnScale, n, L, pw, window: WINDOW, bandTop: T, yLim, plotBottom: T + ph, band: yLim > T, bandLabel, overlays: 0};   // overlays: lines other than the sensor's (none since 2026-11-30)
 
   if (c.hoverX != null && hist.t.length) {
     const target = t0 + (c.hoverX - L)/pw*WINDOW;
