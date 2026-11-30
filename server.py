@@ -30,7 +30,8 @@ import psutil
 
 HOST, PORT = "127.0.0.1", int(os.environ.get("PC_MONITOR_PORT", 8765))
 INTERVAL = 1.0
-HISTORY_SECONDS = 3600
+# 8 h: enough for a temperature card as wide as a 4K screen at 6 s per pixel (DESIGN.md F18)
+HISTORY_SECONDS = 8 * 3600
 LHM_URL = "http://127.0.0.1:8085/data.json"
 HERE = os.path.dirname(os.path.abspath(__file__))
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -70,26 +71,90 @@ TEMP_LIMIT_C = 80              # same 176 °F ceiling the page marks in red
 # User preferences, edited from the page (Edit / Save) and kept across restarts
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
 LAST_FILE = os.path.join(HERE, "last_sample.json")
-CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo", "temps")
+# One temperature card per sensor (DESIGN.md F18); before 2026-11-30 they were one card, "temps".
+TEMP_CARDS = ("temp_gpu", "temp_cpu", "temp_board")
+CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo") + TEMP_CARDS
+CARD_W, CARD_GAP = 300, 8           # card width and gap, as in index.html
 INTERVALS = (1, 2, 5, 10, 30, 60)   # seconds between temperature readings
 LIST_MAX = 20                       # most rows the Memory / Events lists can show
-# Expected RPM per fan kind (F18): [red_below, yellow_below, yellow_above, red_above]
+# Expected RPM per fan kind (F19): [red_below, yellow_below, yellow_above, red_above]
 FAN_RANGES = {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
 FAN_RPM_MAX = 20000
+# Target and limit per temperature series, °F (F20): green <= target, yellow <= limit, red above
+TEMP_TARGETS = {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}
+TEMP_F_MIN, TEMP_F_MAX = 32, 250
 settings = {"interval": 1, "hidden": [], "window": None, "layout": None,
             "top_procs": 5, "events_shown": 5,
-            "fan_ranges": {k: list(v) for k, v in FAN_RANGES.items()}}
+            "fan_ranges": {k: list(v) for k, v in FAN_RANGES.items()},
+            "temp_targets": {k: list(v) for k, v in TEMP_TARGETS.items()}}
 
 
-def _fan_range_ok(r):
-    """Four ints (no bools) from 0 to FAN_RPM_MAX that never go down."""
-    return (isinstance(r, list) and len(r) == 4
-            and all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= FAN_RPM_MAX for v in r)
+FAN_SWAP_HOLD_S = 5
+
+
+def fans_look_swapped(fans, ranges=None):
+    """F19: the pump reads slow (below its yellow) while the CPU fan reads fast (above its
+    yellow): their cables are probably on each other's header. A stopped pump (0 RPM) has its
+    own event, so it doesn't count as swapped. Same rule as the Fans card."""
+    ranges = ranges or settings["fan_ranges"]
+    rpm = {}
+    for f in fans:
+        low = (f.get("name") or "").lower()
+        kind = "pump" if "pump" in low else "cpu_fan" if "cpu fan" in low else None
+        if kind and f.get("rpm") is not None:
+            rpm.setdefault(kind, f["rpm"])
+    pump, cpu = rpm.get("pump"), rpm.get("cpu_fan")
+    return (pump is not None and cpu is not None and 0 < pump < ranges["pump"][1]
+            and cpu > ranges["cpu_fan"][2])
+
+
+def add_fan_issues(found, fans):
+    """F19: a swap goes to Events too, so it is on record even when nobody is watching."""
+    if fans_look_swapped(fans):
+        found["fans_swapped"] = ("CPU", "warn", "The pump and CPU fan readings look swapped: "
+                                 "check which cable is on the CPU_FAN and PUMP_FAN headers",
+                                 FAN_SWAP_HOLD_S)
+
+
+def _ints_ok(r, n, lo, hi):
+    """n ints (no bools) from lo to hi that never go down."""
+    return (isinstance(r, list) and len(r) == n
+            and all(isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi for v in r)
             and all(a <= b for a, b in zip(r, r[1:])))
+
+
+def _split_old_temp_card(new):
+    """Settings saved before the temperature graph became three cards name one card, "temps".
+    Hidden, it hides all three; its saved place is shared by the three, side by side if it
+    was at least three cards wide, otherwise stacked (the page then settles any overlap).
+    Settings that already name one of the new cards are left as they are."""
+    hidden = new.get("hidden")
+    if isinstance(hidden, list) and "temps" in hidden:
+        hidden = [c for c in hidden if c != "temps"]
+        if not any(c in hidden for c in TEMP_CARDS):
+            hidden += TEMP_CARDS
+        new = {**new, "hidden": hidden}
+    lay = new.get("layout")
+    if isinstance(lay, dict) and "temps" in lay:
+        old, lay = lay["temps"], {k: v for k, v in lay.items() if k != "temps"}
+        if (not any(c in lay for c in TEMP_CARDS) and isinstance(old, dict)
+                and all(isinstance(old.get(k), (int, float)) for k in "xyw")):
+            x, y, w, h = int(old["x"]), int(old["y"]), int(old["w"]), old.get("h")
+            if w >= 3 * CARD_W + 2 * CARD_GAP:
+                cw = (w - 2 * CARD_GAP) // 3
+                for i, cid in enumerate(TEMP_CARDS):
+                    lay[cid] = {"x": x + i * (cw + CARD_GAP), "y": y, "w": cw, "h": h}
+            else:
+                step = (h if isinstance(h, (int, float)) else 360) + CARD_GAP
+                for i, cid in enumerate(TEMP_CARDS):
+                    lay[cid] = {"x": x, "y": int(y + i * step), "w": w, "h": h}
+        new = {**new, "layout": lay}
+    return new
 
 
 def apply_settings(new):
     """Merge validated values from `new` into settings."""
+    new = _split_old_temp_card(new)
     if new.get("interval") in INTERVALS:
         settings["interval"] = new["interval"]
     for key in ("top_procs", "events_shown"):     # rows listed on the Memory / Events cards
@@ -111,8 +176,13 @@ def apply_settings(new):
     fr = new.get("fan_ranges")
     if isinstance(fr, dict):      # each kind on its own; a bad list keeps the previous one
         for kind in FAN_RANGES:
-            if _fan_range_ok(fr.get(kind)):
+            if _ints_ok(fr.get(kind), 4, 0, FAN_RPM_MAX):
                 settings["fan_ranges"][kind] = list(fr[kind])
+    tt = new.get("temp_targets")
+    if isinstance(tt, dict):      # [target, limit] per series; a bad pair keeps the previous one
+        for key in TEMP_TARGETS:
+            if _ints_ok(tt.get(key), 2, TEMP_F_MIN, TEMP_F_MAX):
+                settings["temp_targets"][key] = list(tt[key])
     win = new.get("window")
     if isinstance(win, dict) and all(isinstance(win.get(k), int) for k in ("x", "y", "width", "height")):
         settings["window"] = {k: win[k] for k in ("x", "y", "width", "height")}
@@ -867,6 +937,7 @@ def _sampler():
             elif f["name"] in _seen_spinning:
                 what = "CPU coolant pump" if "pump" in f["name"].lower() else "CPU fan"
                 found["cool_" + f["name"]] = ("CPU", "error", f"{what} has stopped ({f['rpm']:.0f} RPM)", 4)
+        add_fan_issues(found, fans)
         if net_state["online"] is False:
             found["net_offline"] = ("Network", "error", "No internet connection", 5)
         active = track_issues(now, found)
@@ -961,7 +1032,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(body, "application/json")
         elif path == "/api/settings":
             self._send(json.dumps({**settings, "intervals": INTERVALS,
-                                   "list_max": LIST_MAX}).encode(), "application/json")
+                                   "list_max": LIST_MAX,
+                                   "history_seconds": HISTORY_SECONDS}).encode(), "application/json")
         elif path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 self._send(f.read(), "text/html; charset=utf-8")

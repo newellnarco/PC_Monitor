@@ -745,9 +745,87 @@ the branch is cut.
 |---|---|---|
 | `read-status` | A read that failed or only partly worked is reported as a clean answer (empty, "ok"). | `tests/unit/test_board.py` partial-result tests; `test_title_check_fails_closed_without_coderabbit_config` (PCM-CICHECK-004). |
 
+## 2026-11-30: PCM-LAYOUT-009 — temperature card's reading row squeezed under its chart
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, while building the three temperature cards (DESIGN.md F17), in
+  the real app window (screenshot), before the PR was opened. The browser tests passed.
+- **Symptom:** at the smallest card size (300 x 240 px) the row with the current reading and
+  the "read every" selector was cut off: the selector sat under the chart and could not be
+  used, and its text showed through behind the band label.
+- **Root cause:** `.card > div { min-height:0 }` lets every block in a card shrink. In a
+  fixed-height graph card the chart has a 320 px flex basis and a 160 px minimum, so when the
+  card was short the browser took the missing height from the reading row instead. With
+  WebView2's font metrics at 117 % scaling the row also wrapped. Headless Chrome at 100 % laid
+  it out on one line with room to spare, so the browser tests could not see it.
+- **Fix:** the reading row never shrinks (`.card.graph .legend { flex:none }`), it is
+  compacted to fit one line at 300 px ("every" instead of "read every", smaller gaps), and the
+  chart's minimum height is 140 px so the card's 240 px minimum still holds everything.
+- **Prevention:** `test_temperature_card_controls_fit_at_the_smallest_size` (browser: every
+  control inside the card, the row on one line and not squeezed, the chart below it) and the
+  same check in the real window, `test_real_window_shows_three_temperature_cards`.
+  Mutation-checked: with the old CSS both fail ("reading row squeezed", "selector cut off").
+- **Lesson:** a flex child with `min-height:0` will be the one that gives up height. Check
+  fixed-height cards at their minimum size in the real window, not only in headless Chrome.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-009 | Temperature card's reading row squeezed under its chart |
+
+## 2026-11-30: PCM-LAYOUT-010 — "near the limit" measured from the padded scale, not the reading
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #7
+  ([r4734042763](https://github.com/newellnarco/PC_Monitor/pull/7#discussion_r4734042763)).
+- **Symptom:** a sensor peaking at 164 °F (12 °F under the limit) got the true-height band and
+  a scale stretched to 180 °F, when the design says only readings within 10 °F do.
+- **Root cause:** `tempScale` tested `hi >= LIMIT - 10` after `hi` had been padded by 2 °F and
+  rounded up to 5 °F, so it fired up to 7 °F early.
+- **Fix:** the test uses the highest reading itself; the padded value is only used for layout.
+- **Prevention:** `test_each_temperature_card_has_its_own_scale` checks 164 °F (off-scale strip)
+  and 166 °F (true-height band). Failed before the fix.
+- **Lesson:** compare thresholds against the data, not against values rounded for display.
+
+## 2026-11-30: PCM-LAYOUT-011 — red band could paint below the plot
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #7
+  ([r4734042765](https://github.com/newellnarco/PC_Monitor/pull/7#discussion_r4734042765)).
+- **Symptom:** with every reading above the limit (190 to 200 °F) the 176 °F line falls below
+  the bottom of the scale, so the band and its dashed line were drawn over the time labels.
+- **Root cause:** the band's bottom edge was `Y(LIMIT)` with no clamp to the plot.
+- **Fix:** it is clamped between the top and bottom of the plot, so the whole plot is shaded.
+- **Prevention:** `test_red_band_stays_inside_the_plot_above_the_limit` (feeds 190 to 200 °F and
+  checks the band's edge is inside the plot). Failed before the fix (428 px against a 298 px
+  plot bottom).
+- **Lesson:** anything drawn from a value mapped through a fitted scale gets clamped to the plot.
+
+## 2026-11-30: PCM-PAGE-009 — the new chart fixture didn't fail on console errors
+- **Family:** `page-startup`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #7
+  ([r4734042768](https://github.com/newellnarco/PC_Monitor/pull/7#discussion_r4734042768)).
+- **Symptom:** `fake_temps_page` listened for uncaught page errors only. An error `tick()`
+  catches and reports with `console.error` would not fail the chart tests.
+- **Root cause:** the fixture built its own browser context (for a large screen) and copied
+  only part of `open_page`'s error handling.
+- **Fix:** it also records `console.error` messages, the same way `open_page` does, and fails
+  on them at teardown.
+- **Prevention:** checked by hand: a test that logs `console.error` through this fixture now
+  errors at teardown. The family guard is unchanged: every page fixture must fail on both
+  page errors and `console.error`.
+- **Lesson:** a fixture that opens its own page copies all of `open_page`'s error checks.
+
+| CodeRabbit finding (PR #7) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Use the unpadded maximum for the 10 °F condition](https://github.com/newellnarco/PC_Monitor/pull/7#discussion_r4734042763) | Yes, fixed | PCM-LAYOUT-010 | `layout-interaction` |
+| [Clamp the threshold band to the plot bounds](https://github.com/newellnarco/PC_Monitor/pull/7#discussion_r4734042765) | Yes, fixed | PCM-LAYOUT-011 | `layout-interaction` |
+| [Capture console.error in the new chart fixture](https://github.com/newellnarco/PC_Monitor/pull/7#discussion_r4734042768) | Yes, fixed | PCM-PAGE-009 | `page-startup` |
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-010 | "Near the limit" measured from the padded scale, not the reading |
+| PCM-LAYOUT-011 | Red band could paint below the plot |
+| PCM-PAGE-009 | The new chart fixture didn't fail on console errors |
 ## 2026-11-30: PCM-GIT-002 — a scripted edit turned two CRLF files into LF (caught before commit)
 - **Family:** `commit-hygiene`
-- **Discovered:** 2026-11-30, while building F18 (fan speed colors), from `git diff --stat`.
+- **Discovered:** 2026-11-30, while building F19 (fan speed colors), from `git diff --stat`.
 - **Symptom:** a three-line change to `index.html` and `server.py` showed as about 2,000
   changed lines in each file.
 - **Root cause:** the edit was made with Python's `open().read()` / `write()` in text mode,
@@ -758,3 +836,25 @@ the branch is cut.
   with `open(p, newline='')` or the Edit tool. Not a code test: the files never reached a
   commit, and both endings are valid.
 - **Lesson:** a diff much larger than the change is a line-ending or encoding rewrite.
+
+## 2026-11-30: PCM-SENSE-001 — pump and CPU fan on each other's header went unnoticed
+- **Family:** `sensor-sanity` (new)
+- **Discovered:** 2026-11-30, by the owner. Owner: "can you add a red, yellow, green for the
+  expected ranges for CPU and PUMP fan numbers. That would have told me right away."
+- **Symptom:** the Fans card showed "Pump Fan" about 1,620 RPM and "CPU Fan" about 3,180 RPM as
+  plain numbers: a fan's speed on the pump header and the pump's on the CPU fan header. The
+  pump also read 0 RPM at times. Nothing on the page said a reading was out of range.
+- **Root cause:** the page and server only checked "spinning or stopped". A reading that is a
+  plausible number but wrong for what the sensor measures had no check.
+- **Fix:** F19 (fan ranges, swap note on the Fans card, `fans_swapped` Events warning) and
+  F20 (target and limit per temperature sensor) in PR #9.
+- **Prevention:** `test_fan_colors` (swapped, fixed, stalled, slow, stopped cases),
+  `test_fans_look_swapped`, `test_swapped_issue_raised_only_when_swapped`,
+  `test_temperature_colors_follow_targets`, and the `fan_ranges` / `temp_targets` validation
+  tests. Mutation-checked: with main's `index.html` the new system tests fail; with main's
+  `server.py` the new unit and integration tests fail.
+- **Lesson:** a sensor reading needs an expected range, not only a dead/alive check.
+
+| Family (added 2026-11-30) | What it covers | Family-level guard |
+|---|---|---|
+| `sensor-sanity` | A sensor reading is shown as a plain number although it is outside what that sensor normally reads, so a wiring or hardware fault looks normal. | `test_fan_level_helper` and `test_temp_level_helper` (every boundary), `test_fans_look_swapped`, and the settings validation tests for `fan_ranges` and `temp_targets`. |

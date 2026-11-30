@@ -44,18 +44,34 @@ def test_now_returns_latest_snapshot(api, srv):
     assert json.loads(body) == {"t": 1, "cpu": {"usage": 5}}
 
 
-def test_history_drops_rows_older_than_an_hour(api, srv):
+def test_history_drops_rows_older_than_the_history_kept(api, srv):
+    # (2026-11-30, DESIGN.md F18) history is kept for HISTORY_SECONDS (8 h), not one hour
     now = time.time()
-    srv.history.extend([(now - 4000, 1, 2, 3), (now - 10, 40, 50, 30)])
+    keep = srv.HISTORY_SECONDS
+    assert keep == 8 * 3600 and srv.history.maxlen >= keep
+    srv.history.extend([(now - keep - 400, 1, 2, 3), (now - 4000, 4, 5, 6), (now - 10, 40, 50, 30)])
     h = json.loads(api("GET", "/api/history")[2])
-    assert h == {"t": [now - 10], "gpu": [40], "cpu": [50], "zone": [30]}
+    assert h == {"t": [now - 4000, now - 10], "gpu": [4, 40], "cpu": [5, 50], "zone": [6, 30]}
 
 
-def test_settings_get_includes_choices(api):
+def test_settings_get_includes_choices(api, srv):
     s = json.loads(api("GET", "/api/settings")[2])
     assert s["intervals"] == [1, 2, 5, 10, 30, 60] and s["list_max"] == 20
+    assert s["history_seconds"] == srv.HISTORY_SECONDS
     assert s["interval"] == 1 and s["top_procs"] == 5
     assert s["fan_ranges"] == {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
+    assert s["temp_targets"] == {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}
+
+
+def test_settings_post_temp_targets(api, srv):
+    hdr = {"Content-Type": "application/json", "Origin": "http://127.0.0.1:8765"}
+    body = json.dumps({"temp_targets": {"zone": [104, 122], "gpu": [180, 170]}})
+    status, _, data = api("POST", "/api/settings", body, hdr)
+    assert status == 200
+    want = {"gpu": [167, 176], "cpu": [158, 176], "zone": [104, 122]}
+    assert json.loads(data)["temp_targets"] == want
+    with open(srv.SETTINGS_FILE, encoding="utf-8") as f:
+        assert json.load(f)["temp_targets"] == want
 
 
 def test_settings_post_fan_ranges(api, srv):

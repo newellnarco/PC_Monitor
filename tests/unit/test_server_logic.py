@@ -2,6 +2,8 @@
 issue tracking and the permanent power log."""
 import json
 
+import pytest
+
 
 # ------------------------------------------------------------ apply_settings
 def test_interval_accepts_only_known_values(srv):
@@ -21,10 +23,47 @@ def test_list_lengths_must_be_ints_in_range(srv):
 
 
 def test_hidden_cards_filtered_to_known_ids_in_card_order(srv):
-    srv.apply_settings({"hidden": ["temps", "bogus", "cpu"]})
-    assert srv.settings["hidden"] == ["cpu", "temps"]
+    # (2026-11-30) the graph card is now three cards, see DESIGN.md F18
+    srv.apply_settings({"hidden": ["temp_board", "bogus", "cpu"]})
+    assert srv.settings["hidden"] == ["cpu", "temp_board"]
     srv.apply_settings({"hidden": "cpu"})          # not a list: ignored
-    assert srv.settings["hidden"] == ["cpu", "temps"]
+    assert srv.settings["hidden"] == ["cpu", "temp_board"]
+
+
+# ---- DESIGN.md F18: settings saved before the temperature graph became three cards
+TEMP_CARDS = ["temp_gpu", "temp_cpu", "temp_board"]
+
+
+def test_old_hidden_temps_card_hides_all_three(srv):
+    srv.apply_settings({"hidden": ["temps", "gpu"]})
+    assert srv.settings["hidden"] == ["gpu"] + TEMP_CARDS
+
+
+def test_old_wide_temps_layout_splits_side_by_side(srv):
+    srv.apply_settings({"layout": {"cpu": {"x": 0, "y": 0, "w": 300, "h": None},
+                                   "temps": {"x": 0, "y": 348, "w": 1840, "h": 402}}})
+    lay = srv.settings["layout"]
+    assert "temps" not in lay and lay["cpu"] == {"x": 0, "y": 0, "w": 300, "h": None}
+    boxes = [lay[c] for c in TEMP_CARDS]
+    assert all(b["y"] == 348 and b["h"] == 402 and b["w"] >= 300 for b in boxes), boxes
+    assert boxes[0]["x"] == 0 and boxes[-1]["x"] + boxes[-1]["w"] <= 1840
+    for a, b in zip(boxes, boxes[1:]):               # left to right, one gap apart, no overlap
+        assert b["x"] == a["x"] + a["w"] + 8
+
+
+def test_old_narrow_temps_layout_stacks(srv):
+    srv.apply_settings({"layout": {"temps": {"x": 308, "y": 500, "w": 616, "h": None}}})
+    boxes = [srv.settings["layout"][c] for c in TEMP_CARDS]
+    assert all(b["x"] == 308 and b["w"] == 616 and b["h"] is None for b in boxes), boxes
+    assert boxes[0]["y"] == 500 and boxes[0]["y"] < boxes[1]["y"] < boxes[2]["y"]
+
+
+def test_new_temperature_cards_win_over_old_temps(srv):
+    new = {"temp_cpu": {"x": 0, "y": 0, "w": 400, "h": 300}}
+    srv.apply_settings({"layout": {**new, "temps": {"x": 0, "y": 0, "w": 1840, "h": 402}},
+                        "hidden": ["temps", "temp_gpu"]})
+    assert srv.settings["layout"] == new
+    assert srv.settings["hidden"] == ["temp_gpu"]      # the new list wins over the old id
 
 
 def test_layout_is_sanitised_and_can_be_reset(srv):
@@ -56,7 +95,7 @@ def test_unrelated_keys_leave_settings_alone(srv):
     assert srv.settings == before
 
 
-# ------------------------------------------------------------ fan_ranges (F18)
+# ------------------------------------------------------------ fan_ranges (F19)
 def test_fan_ranges_default(srv):
     assert srv.FAN_RANGES == {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
     assert srv.settings["fan_ranges"] == srv.FAN_RANGES
@@ -83,6 +122,73 @@ def test_fan_ranges_one_kind_at_a_time(srv):
     srv.apply_settings({"fan_ranges": {"pump": [1000, 2000, 3000, 4000]}})
     assert srv.settings["fan_ranges"] == {"pump": [1000, 2000, 3000, 4000], "cpu_fan": [1, 400, 2200, 2800]}
     assert srv.FAN_RANGES["pump"] == [2000, 2600, 4200, 6000], "the defaults must not change"
+
+
+def _fans(pump, cpu):
+    out = [{"name": "System Fan #1", "rpm": 900}]
+    if pump is not None:
+        out.append({"name": "Pump Fan", "rpm": pump})
+    if cpu is not None:
+        out.append({"name": "CPU Fan", "rpm": cpu})
+    return out
+
+
+@pytest.mark.parametrize("pump, cpu, swapped", [
+    (1623, 3183, True),        # the readings before the cables were swapped back
+    (3269, 1581, False),       # after
+    (None, 3183, False),       # no pump sensor
+    (1623, None, False),
+    (0, 3183, False),          # a stopped pump has its own event, not "swapped"
+    (2599, 2201, True),        # just past both yellow edges
+    (2600, 2201, False),
+    (2599, 2200, False),
+])
+def test_fans_look_swapped(srv, pump, cpu, swapped):
+    assert srv.fans_look_swapped(_fans(pump, cpu)) is swapped
+
+
+def test_fans_swapped_follows_saved_ranges(srv):
+    srv.apply_settings({"fan_ranges": {"cpu_fan": [1, 400, 3500, 4000]}})
+    assert not srv.fans_look_swapped(_fans(1623, 3183))
+
+
+def test_swapped_issue_raised_only_when_swapped(srv):
+    found = {}
+    srv.add_fan_issues(found, _fans(1623, 3183))
+    cat, sev, msg, hold = found["fans_swapped"]
+    assert (cat, sev, hold) == ("CPU", "warn", 5)
+    assert "swapped" in msg and "CPU_FAN" in msg and "PUMP_FAN" in msg
+    found = {}
+    srv.add_fan_issues(found, _fans(3269, 1581))
+    assert found == {}
+
+
+# ------------------------------------------------------------ temp_targets (F20)
+def test_temp_targets_default(srv):
+    assert srv.TEMP_TARGETS == {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}
+    assert srv.settings["temp_targets"] == srv.TEMP_TARGETS
+
+
+def test_temp_targets_accept_valid(srv):
+    srv.apply_settings({"temp_targets": {"gpu": [150, 170], "cpu": [32, 250], "zone": [120, 120]}})
+    assert srv.settings["temp_targets"] == {"gpu": [150, 170], "cpu": [32, 250], "zone": [120, 120]}
+
+
+def test_temp_targets_reject_bad(srv):
+    before = json.loads(json.dumps(srv.settings["temp_targets"]))
+    for bad in ([150], [150, 160, 170], [True, 160], [150.0, 160], ["150", 160], [31, 160],
+                [150, 251], [170, 160], "150,160", None, {"t": 1}):
+        srv.apply_settings({"temp_targets": {"gpu": bad, "cpu": bad, "zone": bad}})
+    for bad in ("x", [150, 160], None, 5):
+        srv.apply_settings({"temp_targets": bad})
+    srv.apply_settings({"temp_targets": {"hotspot": [150, 160]}})     # unknown sensor: ignored
+    assert srv.settings["temp_targets"] == before
+
+
+def test_temp_targets_one_sensor_at_a_time(srv):
+    srv.apply_settings({"temp_targets": {"zone": [100, 120]}})
+    assert srv.settings["temp_targets"] == {"gpu": [167, 176], "cpu": [158, 176], "zone": [100, 120]}
+    assert srv.TEMP_TARGETS["zone"] == [113, 131], "the defaults must not change"
 
 
 # ------------------------------------------------------------ small helpers

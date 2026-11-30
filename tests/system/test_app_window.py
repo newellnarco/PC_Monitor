@@ -153,16 +153,39 @@ def test_real_window_cards_fit_the_screen(page):
     assert width <= avail, f"cards are {width}px wide on a {avail}px screen"
 
 
+TEMP_CARDS = ("temp_gpu", "temp_cpu", "temp_board")      # DESIGN.md F18 (was one "temps" card)
+
+
+def test_real_window_shows_three_temperature_cards(page):
+    """The saved layout above is the person's real one from before the split (it has "temps")."""
+    for cid in TEMP_CARDS:
+        card = page.locator(f'[data-card="{cid}"]')
+        box = card.bounding_box()
+        assert card.is_visible() and box["width"] >= 299.5 and box["height"] >= 200, (cid, box)
+    page.wait_for_function("charts.every(c => c.drawn && c.drawn.band)", timeout=15000)
+    # seen here first (2026-11-30): the reading row was squeezed under the chart, cutting off "read every"
+    bad = page.evaluate("""() => [...document.querySelectorAll('.card.graph')].flatMap(c => {
+        const lg = c.querySelector('.legend'), s = c.querySelector('.interval').getBoundingClientRect(),
+              cw = c.querySelector('.chartwrap').getBoundingClientRect(), box = c.getBoundingClientRect(), out = [];
+        if (lg.scrollHeight > lg.clientHeight + 1) out.push(c.dataset.card + ': reading row squeezed');
+        if (s.bottom > cw.top + 0.5 || s.right > box.right + 0.5) out.push(c.dataset.card + ': selector cut off');
+        return out; })""")
+    assert bad == [], bad
+    assert page.evaluate("charts.map(c => c.key)") == ["gpu", "cpu", "zone"]
+    assert page.evaluate("typeof stochastic === 'undefined' && charts.every(c => c.drawn.overlays === 0)")
+
+
 def test_real_window_resizes_and_cards_move(page):
     page.click("#bEdit")
     try:
-        temps = page.locator('[data-card="temps"]')
-        before = temps.bounding_box()
-        # shrink it, or grow it if it is already at its minimum height (on a short screen)
-        dy = 60 if before["height"] <= 241 else -60
-        page.locator('[data-card="temps"] .rs').scroll_into_view_if_needed()
-        _drag(page, page.locator('[data-card="temps"] .rs').bounding_box(), 0, dy)
-        assert temps.bounding_box()["height"] != before["height"], "graph card resize did nothing"
+        for cid in TEMP_CARDS:            # (2026-11-30) each of the three graph cards
+            temps = page.locator(f'[data-card="{cid}"]')
+            page.locator(f'[data-card="{cid}"] .rs').scroll_into_view_if_needed()
+            before = temps.bounding_box()
+            # shrink it, or grow it if it is already at its minimum height (on a short screen)
+            dy = 60 if before["height"] <= 241 else -60
+            _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), 0, dy)
+            assert temps.bounding_box()["height"] != before["height"], f"{cid} resize did nothing"
         for cid in ("power", "net", "fans"):                 # shrinking is limited by the content
             _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), -200, -200)
         overflow = page.evaluate("""() => [...document.querySelectorAll('[data-card]')].filter(c => c.offsetParent)
