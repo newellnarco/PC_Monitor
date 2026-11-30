@@ -168,7 +168,7 @@ def test_the_request_lock_opens_a_file_it_may_only_read(tmp_path):
 
 
 def test_task_states_reads_the_full_listing():
-    """PCM-READ-002 follow-up: one listing tells "absent" from "could not ask"."""
+    """PCM-READ-005 follow-up: one listing tells "absent" from "could not ask"."""
     listing = ('"\\PC Monitor GPU","N/A","Ready"\n'
                '"\\GPU Tweak II","12/1/2026 9:00:00 AM","Disabled"\n'
                '"\\Microsoft\\Windows\\X","N/A","Running"\n'
@@ -182,7 +182,7 @@ def test_task_states_reads_the_full_listing():
 
 @pytest.mark.parametrize("out", ["", "\n", "Folder: \\\n", "INFO: no tasks\n", 'not,"csv'])
 def test_an_empty_or_unreadable_listing_is_not_proof_of_absence(out):
-    """PCM-READ-004 (CodeRabbit): exit 0 with no task rows is a failed listing."""
+    """PCM-READ-007 (CodeRabbit): exit 0 with no task rows is a failed listing."""
     assert g.task_states(out) is None
 
 

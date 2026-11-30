@@ -78,7 +78,7 @@ class GpuService:
 
     def task_state(self, name, fresh=False):
         """'Ready', 'Running', 'Disabled'..., None only when a listing that worked doesn't
-        have the task, or QUERY_FAILED when the listing failed (PCM-READ-002)."""
+        have the task, or QUERY_FAILED when the listing failed (PCM-READ-005)."""
         tasks = self._task_list(fresh)
         return QUERY_FAILED if tasks is None else tasks.get("\\" + name)
 

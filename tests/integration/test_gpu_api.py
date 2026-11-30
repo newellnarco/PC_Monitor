@@ -168,7 +168,7 @@ class QueryTimesOut(FakeSystem):
 
 
 def test_a_failed_gputweak_task_query_blocks_changes_and_is_reported(gpu_api):
-    """PCM-READ-002: "could not check" is not "no GPU Tweak II task"."""
+    """PCM-READ-005: "could not check" is not "no GPU Tweak II task"."""
     call, fake, svc = gpu_api
     svc.run = QueryTimesOut()
     st = call("GET", "/api/gpu")[1]
@@ -282,7 +282,7 @@ def test_the_helper_with_no_request_changes_nothing(tmp_path):
 
 
 def test_a_listing_that_fails_blocks_changes(gpu_api):
-    """PCM-READ-002 follow-up (CodeRabbit): a listing that returns an error is "could not
+    """PCM-READ-005 follow-up (CodeRabbit): a listing that returns an error is "could not
     check", not "GPU Tweak II has no task" and not "the helper task is missing"."""
     call, fake, svc = gpu_api
     fake.query_rc = 1
@@ -333,7 +333,7 @@ def test_a_running_helper_never_reads_a_choice_whose_start_failed(gpu_api, monke
 
 @pytest.mark.parametrize("output", ["", "INFO: something unexpected\n"])
 def test_an_empty_listing_blocks_changes_in_the_server_and_the_helper(gpu_api, output):
-    """PCM-READ-004 (CodeRabbit): exit code 0 with no tasks in it proves nothing."""
+    """PCM-READ-007 (CodeRabbit): exit code 0 with no tasks in it proves nothing."""
     call, fake, svc = gpu_api
     fake.query_out = output
     status, out = call("POST", "/api/gpu", {"preset": "gaming"})

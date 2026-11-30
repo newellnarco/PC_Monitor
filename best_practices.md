@@ -3641,7 +3641,7 @@ change what it checks (`edited`, `ready_for_review`).
 - Every control rebuilt by a refresh keeps keyboard focus on its replacement (not only the one
   that was fixed first).
 
-### `gpu-controls` and `read-status` (addition, 2026-11-30, PCM-READ-003, PCM-GPU-008 to -010)
+### `gpu-controls` and `read-status` (addition, 2026-11-30, PCM-READ-006, PCM-GPU-008 to -010)
 - Absence is proven only by a query that worked; when one exit code means both "not there" and
   "could not ask", use a different query.
 - A lock that protects a file read by another process is a file lock both processes take.
@@ -3651,7 +3651,7 @@ change what it checks (`edited`, `ready_for_review`).
 - A scheduler setting is tested against the scheduler, with a control run that shows the test
   can tell the wrong setting apart (PCM-GPU-006 follow-up).
 - An exit code of 0 is not a read that worked: check the output has the shape a real answer
-  always has (PCM-READ-004).
+  always has (PCM-READ-007).
 - When a shared file gets a lock, every reader takes it, not only the one in the finding
   (PCM-GPU-012).
 - Don't "repair" a file you can't verify (a new owner doesn't undo old changes); make the

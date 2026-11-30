@@ -1124,7 +1124,7 @@ the branch is cut.
   `UnboundLocalError` on null.
 - **Lesson:** a successful parse and a failed read take different paths.
 
-## 2026-11-30: PCM-READ-002 — a timed-out GPU Tweak II check counted as "no GPU Tweak II"
+## 2026-11-30: PCM-READ-005 — a timed-out GPU Tweak II check counted as "no GPU Tweak II"
 - **Family:** `read-status`
 - **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135292](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135292)).
 - **Symptom:** if `schtasks` hung or failed to start, the logon-task check read as "absent" and
@@ -1156,7 +1156,7 @@ the branch is cut.
 - **Prevention:** `test_preset_focus_survives_the_refresh`. Mutation-checked.
 - **Lesson:** every re-rendered control keeps focus, not only the one that was fixed before.
 
-## 2026-11-30: PCM-ISO-012 — the "no NVIDIA card" test used the machine's real card
+## 2026-11-30: PCM-ISO-013 — the "no NVIDIA card" test used the machine's real card
 - **Family:** `test-isolation`
 - **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135437](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135437)).
 - **Symptom:** on a PC with an NVIDIA card (the owner's) the test would see real controls and fail.
@@ -1180,7 +1180,7 @@ the branch is cut.
 | [Validate the preset value before dictionary lookup](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135249) | Yes, fixed | PCM-INPUT-002 | `input-validation` |
 | [Check GPU Tweak II conflicts in the helper](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135260) | Yes, fixed | PCM-GPU-001 | `gpu-controls` |
 | [Handle a saved JSON null](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135277) | Yes, fixed | PCM-INPUT-003 | `input-validation` |
-| [Keep task-query failures separate from an absent task](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135292) | Yes, fixed | PCM-READ-002 | `read-status` |
+| [Keep task-query failures separate from an absent task](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135292) | Yes, fixed | PCM-READ-005 | `read-status` |
 | [Do not report a disabled helper task as ready](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135298) | Yes, fixed | PCM-GPU-003 | `gpu-controls` |
 | [Unique staging file and serialized publication](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135310) | Yes, fixed | PCM-GPU-004 | `gpu-controls` |
 | [Do not keep a failed dispatch as the logon choice](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135323) | Yes, fixed | PCM-GPU-002 | `gpu-controls` |
@@ -1189,7 +1189,7 @@ the branch is cut.
 | [Preserve keyboard focus on preset buttons](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135401) | Yes, fixed | PCM-LAYOUT-014 | `layout-interaction` |
 | [Report GPU refresh failures](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135413) | Yes, fixed | PCM-PAGE-010 | `page-startup` |
 | [Keep a slider edit made during a GPU request](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135424) | Yes, fixed | PCM-GPU-007 | `gpu-controls` |
-| [Mock the no-NVIDIA state](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135437) | Yes, fixed | PCM-ISO-012 | `test-isolation` |
+| [Mock the no-NVIDIA state](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135437) | Yes, fixed | PCM-ISO-013 | `test-isolation` |
 | [Wait for the GPU request instead of sleeping](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135452) | Yes, fixed | PCM-ISO-013 | `test-isolation` |
 
 ## 2026-11-30: PCM-ISO-014 — the new layout test assumed how much the GPU card grows
@@ -1203,10 +1203,10 @@ the branch is cut.
 - **Prevention:** the test itself on both platforms.
 - **Lesson:** a size picked from one platform's rendering is not a test condition.
 
-## 2026-11-30: PCM-READ-003 — a task listing that returned an error counted as "no such task"
+## 2026-11-30: PCM-READ-006 — a task listing that returned an error counted as "no such task"
 - **Family:** `read-status`
 - **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740395412](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395412)).
-- **Symptom:** after PCM-READ-002 a timed-out query blocked changes, but `schtasks /Query /TN`
+- **Symptom:** after PCM-READ-005 a timed-out query blocked changes, but `schtasks /Query /TN`
   returning an error for any other reason still read as "GPU Tweak II has no task", so a change
   was allowed.
 - **Root cause:** `/TN <name>` exits 1 both when the task is missing and when the query fails;
@@ -1224,8 +1224,8 @@ the branch is cut.
 ## 2026-11-30: PCM-GPU-008 — the helper treated a failed task query as "GPU Tweak II has no task"
 - **Family:** `gpu-controls`
 - **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740404056](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740404056)).
-- **Symptom:** the same ambiguity as PCM-READ-003, in the elevated helper that also runs at logon.
-- **Root cause:** same as PCM-READ-003.
+- **Symptom:** the same ambiguity as PCM-READ-006, in the elevated helper that also runs at logon.
+- **Root cause:** same as PCM-READ-006.
 - **Fix:** `gputweak_check` uses the full listing and refuses ("could not check whether GPU
   Tweak II starts at logon; nothing was changed") when it fails.
 - **Prevention:** `test_the_helper_refuses_when_it_cannot_list_tasks`. Mutation-checked.
@@ -1277,7 +1277,7 @@ the branch is cut.
 ## 2026-11-30: CodeRabbit findings index for PR #11 (follow-ups)
 | CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
 |---|---|---|---|
-| [Task query: block when absence isn't confirmed (server)](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395412) | Yes, fixed | PCM-READ-003 | `read-status` |
+| [Task query: block when absence isn't confirmed (server)](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395412) | Yes, fixed | PCM-READ-006 | `read-status` |
 | [Task query: block when absence isn't confirmed (helper)](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740404056) | Yes, fixed | PCM-GPU-008 | `gpu-controls` |
 | [Each helper doesn't read its own request](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395975) | Partly: the claim in PCM-GPU-004 was wrong and is corrected; per-request delivery is not wanted (latest wins) | PCM-GPU-004 correction | `gpu-controls` |
 | [Active helper reads during a failed dispatch](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740416556) | Yes, fixed | PCM-GPU-009 | `gpu-controls` |
@@ -1323,12 +1323,12 @@ the branch is cut.
 | [Queue policy only checked as text](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740431660) | Yes, fixed (Windows test with a throwaway task) | PCM-GPU-006 follow-up | `gpu-controls` |
 | [Children of the Python folder can have their own ACLs](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740440326) | Yes, fixed (confirmed on the Office PC) | PCM-GPU-011 | `gpu-controls` |
 
-## 2026-11-30: PCM-READ-004 — an empty task listing counted as "GPU Tweak II has no task"
+## 2026-11-30: PCM-READ-007 — an empty task listing counted as "GPU Tweak II has no task"
 - **Family:** `read-status`
 - **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740519536](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740519536)).
 - **Symptom:** a listing that exited 0 but held no task rows (empty or unexpected output) gave
   an empty map, so GPU Tweak II looked absent and the helper could write to the card.
-- **Root cause:** PCM-READ-003 trusted exit code 0 without looking at what came back.
+- **Root cause:** PCM-READ-006 trusted exit code 0 without looking at what came back.
 - **Fix:** `g.task_states` returns None when the output holds no task (Windows always has
   some); the server and the helper treat that as a failed listing.
 - **Prevention:** unit `test_an_empty_or_unreadable_listing_is_not_proof_of_absence`,
@@ -1354,7 +1354,7 @@ the branch is cut.
 ## 2026-11-30: CodeRabbit findings index for PR #11 (third follow-ups)
 | CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
 |---|---|---|---|
-| [Empty listing with exit code 0](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740519536) | Yes, fixed | PCM-READ-004 | `read-status` |
+| [Empty listing with exit code 0](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740519536) | Yes, fixed | PCM-READ-007 | `read-status` |
 | [Fan loop reads the request without the lock](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740534465) | Yes, fixed | PCM-GPU-012 | `gpu-controls` |
 | [Latest wins accepted; queueing to be checked on Windows](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740533553) | Yes, covered by the Windows queue test in 66f2ad1 | PCM-GPU-006 follow-up | `gpu-controls` |
 
@@ -1487,3 +1487,18 @@ the branch is cut.
 - **Prevention:** the same test, now passing on Windows CI; it still lists any other entry.
 - **Lesson:** filter lists by what an entry is, not where it was put; code under test can
   reorder it.
+
+## 2026-11-30: Ledger ids renumbered on PR #11 before it merged
+- PR #10 merged first and took PCM-READ-002, -003, -004 and PCM-ISO-012 for its own entries.
+  This PR's entries with those ids, never on main, are now PCM-READ-005 (timed-out GPU Tweak II
+  check), PCM-READ-006 (task listing that returned an error), PCM-READ-007 (empty task listing)
+  and PCM-ISO-013 (the "no NVIDIA card" test used the real card). Review replies on PR #11
+  written before this use the old ids.
+- **Lesson:** two open branches pick ids from the same counter; check main's ledger for the
+  next free id when merging, not only when writing the entry.
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (seventh follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Leftover cache folder should be hostile in the test](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740840723) | Yes, fixed in the test (person-owned, Users can modify) | PCM-GPU-015 | `gpu-controls` |
+| [Queue test result pending](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740765175) | Resolved: both queue tests passed on Windows CI at a1b8469 | PCM-GPU-006 follow-up | `gpu-controls` |

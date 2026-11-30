@@ -823,7 +823,7 @@ run by hand on the Office PC) and Task Scheduler queueing.
 
 *Changes 2026-11-30 (F20, CodeRabbit follow-ups on PR #11):* task states come from one listing
 of every task (`schtasks /Query /FO CSV /NH`); a task is absent only when a listing that worked
-lacks it, and a failed listing blocks changes in both the server and the helper (PCM-READ-003,
+lacks it, and a failed listing blocks changes in both the server and the helper (PCM-READ-006,
 PCM-GPU-008). The server and the helper share a file lock (`gpu_request.lock`, opened read-only
 so either side can open it whoever created it): the server holds it while it publishes, starts
 the task and rolls back a failed start; the helper reads the request only under it (PCM-GPU-009,
@@ -845,7 +845,7 @@ administrators, and refuses links. Both tasks run `pythonw -I -B`. Tests: Window
 throwaway scheduled task, with an IgnoreNew control). Not yet covered: person-owned cache files
 created by other elevated Python runs after setup.
 
-*Changes 2026-11-30 (F20, PCM-READ-004, PCM-GPU-012):* a task listing with no tasks in it counts
+*Changes 2026-11-30 (F20, PCM-READ-007, PCM-GPU-012):* a task listing with no tasks in it counts
 as failed. The fan loop reads the saved request under the request lock too; while a change is
 being started it keeps its last setting. Tests: unit empty-listing cases; integration
 `test_an_empty_listing_blocks_changes_in_the_server_and_the_helper` and

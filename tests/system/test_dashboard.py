@@ -1086,7 +1086,7 @@ GPU_READY = {
         "default": {"power_w": "default", "clock_cap": None, "fan": {"mode": "auto"}}},
     "request": {"preset": "silent"}, "result": {"ok": True}, "performance_warning": False}
 # what the server says on a PC without NVIDIA tools (served, so the tests don't depend on the
-# machine they run on: on an NVIDIA PC the real answer has controls, PCM-ISO-012)
+# machine they run on: on an NVIDIA PC the real answer has controls, PCM-ISO-013)
 GPU_NONE = {"available": False, "error": "no NVIDIA GPU tools on this PC", "limits": None,
             "now": None, "helper_ready": False, "helper_disabled": False,
             "conflict": {"gputweak_running": False, "gputweak_autostart": False, "check_failed": False},
@@ -1265,7 +1265,7 @@ def test_an_edit_made_while_a_change_is_sent_is_kept(open_page):
 
 
 def test_gpu_card_explains_a_failed_check_and_a_disabled_task(open_page):
-    """PCM-READ-002 and PCM-GPU-003 on the card: controls locked, with the reason."""
+    """PCM-READ-005 and PCM-GPU-003 on the card: controls locked, with the reason."""
     state = dict(GPU_READY, conflict=dict(GPU_READY["conflict"], check_failed=True))
     page = open_page(setup=_gpu_routes(state, []))
     page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
