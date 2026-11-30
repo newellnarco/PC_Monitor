@@ -982,3 +982,8 @@ Kernel-Power 41 query itself (F7, injected in tests).
   Tests: unit `test_motherboard_reading_never_mixes_sensors`,
   `test_history_waits_for_librehardwaremonitor`; integration
   `test_history_rows_start_with_every_sensor` (LibreHardwareMonitor answers 3 s late).
+- 2026-11-30 (F18, CodeRabbit review of PR #12): the sampler takes one copy of
+  LibreHardwareMonitor's state per pass, so a row can't mix readings from before and after it
+  answers (PCM-READ-009). Test: `test_history_row_uses_one_view_of_librehardwaremonitor`;
+  `test_history_rows_start_with_every_sensor` now runs isolated, with a fake ACPI zone and
+  deadlines instead of sleeps (PCM-ISO-015).

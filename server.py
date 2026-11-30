@@ -1278,11 +1278,14 @@ def _sampler():
         gpu = gpu_state["data"] if now - gpu_state["at"] < 5 else None
 
         # LibreHardwareMonitor extras
-        lhm_ok = lhm_state["ok"] and now - lhm_state["at"] < 6
-        cpu_temp = lhm_state["cpu_temp"] if lhm_ok else None
+        # one view of LibreHardwareMonitor per pass: its thread may answer mid-pass, and a
+        # row must not mix the two (CodeRabbit PR #12, PCM-READ-009)
+        lhm = dict(lhm_state)
+        lhm_ok = lhm["ok"] and now - lhm["at"] < 6
+        cpu_temp = lhm["cpu_temp"] if lhm_ok else None
 
         # Prefer the board's own "System" sensor over the (often frozen) ACPI zone
-        board = next((x["value"] for x in lhm_state["temps"]
+        board = next((x["value"] for x in lhm["temps"]
                       if x["name"] == "System" and not x["cpu"]), None) if lhm_ok else None
         acpi_zone = zone                   # issue detection still checks whatever there is
         zone = pick_board_temp(zone, board, board_seen)
@@ -1292,7 +1295,7 @@ def _sampler():
         fans = []
         if lhm_ok:
             fans += [{"name": f["name"], "hw": f["hw"], "rpm": f["rpm"], "pct": None}
-                     for f in lhm_state["fans"]]
+                     for f in lhm["fans"]]
         gpu_rows = [f for f in fans if "nvidia" in f["hw"].lower()]
         for f in gpu_rows:  # LHM has the RPM; add nvidia-smi's duty cycle
             f["pct"] = gpu["fan_pct"] if gpu else None
@@ -1362,7 +1365,7 @@ def _sampler():
             found["gpu_vram"] = ("Video card", "warn", "Video memory almost full "
                                  f"({gpu['mem_used'] / 1024:.1f} of {gpu['mem_total'] / 1024:.1f} GB)", 10)
         if lhm_ok:
-            for x in lhm_state["temps"]:
+            for x in lhm["temps"]:
                 if x["name"] in ("GPU Hot Spot", "GPU Memory Junction") and x["value"] > 100:
                     found["gpu_" + x["name"]] = ("Video card", "warn",
                                                  f"{x['name']} high: {_fmt_f(x['value'])}", 3)
@@ -1407,7 +1410,7 @@ def _sampler():
                     "temp": cpu_temp},
             "gpu": gpu, "mem": mem, "fans": fans, "temps": temps,
             "extra_temps": [{"name": x["name"], "hw": x["hw"], "value": x["value"]}
-                            for x in lhm_state["temps"]] if lhm_ok else [],
+                            for x in lhm["temps"]] if lhm_ok else [],
             "net": {"online": net_state["online"],
                     "latency_ms": net_state["latency_ms"],
                     "down": down_total, "up": up_total, "ifaces": ifaces,
@@ -1420,7 +1423,7 @@ def _sampler():
         with lock:
             latest.clear()
             latest.update(snap)
-            if fresh and history_ready(now, started, lhm_state["at"]):
+            if fresh and history_ready(now, started, lhm["at"]):
                 history.append((t, temps["gpu"], temps["cpu"], temps["zone"]))
 
         # Readings log: every pass, fsynced, so the seconds before a power cut are kept (F23)
