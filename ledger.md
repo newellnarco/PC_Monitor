@@ -984,3 +984,74 @@ the branch is cut.
 | [Draw the target line after the grid lines](https://github.com/newellnarco/PC_Monitor/pull/9#discussion_r4740145268) | Yes, fixed | PCM-LAYOUT-012 | `layout-interaction` |
 | [Build the test Origin headers from the configured host and port](https://github.com/newellnarco/PC_Monitor/pull/9#discussion_r4740145279) | Yes, fixed (all four tests) | PCM-ISO-011 | `test-isolation` |
 | Start the sampler child from `FACTORY_SETTINGS` (outside diff, review body) | Yes, reproduced and fixed | PCM-ISO-010 | `test-isolation` |
+## 2026-11-30: PCM-DATA-001 — readings and open issues lived only in memory, so a power cut erased them
+- **Family:** `data-durability` (new: data the person needs after a crash or power cut is kept
+  only in memory, or written in a way a power cut can lose)
+- **Discovered:** 2026-11-30, investigating the PC's sudden power losses (9 on 2026-11-29).
+- **Symptom:** after every reset the temperature charts were empty and there was no record of
+  the temperatures, fan and pump speeds, GPU power or UPS readings in the minutes before it.
+  A problem still in progress (a stopped pump, a high temperature) was written to the Events
+  list only when it ended, so one still going when the power died was never saved.
+- **Root cause:** history was a `deque` in memory; the only file, `last_sample.json`, held one
+  reading, every 2 s, without `fsync`; `track_issues` wrote an issue to disk only on clearing.
+- **Fix (F23):** a per-day readings log, one line a second, flushed and fsynced each time;
+  history reloaded from it at start; `start` / `stop` / `gap` / `power_loss` markers; open
+  issues written to `active_issues.json` (temp file, fsync, swap) the moment the set changes,
+  and closed at the next start with why they ended.
+- **Prevention:** `tests/unit/test_readings_log.py` (fsync on every write, torn last line,
+  markers, issues on disk as they start and closed with a reason), integration
+  `test_readings_survive_a_hard_kill_and_reload_into_history` (real server killed and
+  restarted), system `test_saved_readings_are_on_the_chart_when_the_page_goes_live`.
+  Mutation-checked: without the fsync call, without `save_active` in `track_issues`, and
+  without the torn-line newline guard, the matching unit tests fail.
+- **Lesson:** a monitor exists for the moment the machine fails; anything it records for that
+  moment must already be on disk when it happens.
+
+## 2026-11-30: PCM-READ-002 — "no UPS found" and "hidapi missing" were silent
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, shutdown investigation: PC Monitor had no UPS readings for part
+  of 2026-11-29 and nothing in debug.log said why.
+- **Symptom:** `ups_loop` slept 30 s on `StopIteration` (no CyberPower HID device listed)
+  with no log line and no field in the snapshot, and returned silently when `hid` could not
+  be imported. The page could not tell "no UPS" from "could not read the UPS".
+- **Root cause:** the PCM-READ-001 class again: a failed read collapsed into an empty answer.
+- **Fix:** `ups_state["err"]` holds the reason (`hidapi not installed…`, `no CyberPower UPS
+  found on USB`, `read failed: …`), logged once per change, with `ups reading again` on
+  recovery; `power.ups_err` in the snapshot and `ups_err` in every readings line; a stale
+  reading with no error says how old it is. A failed `hid.enumerate` counts as a read failure,
+  not absence.
+- **Prevention:** the `test_ups_*` unit tests in `tests/unit/test_readings_log.py`; integration
+  checks that every readings line has a UPS reading or a reason, never neither.
+- **Lesson:** every loop that reads hardware says, somewhere the person can see, why it has
+  no reading.
+
+## 2026-11-30: PCM-DATA-002 — retention on a clock near 1970 made every write fail
+- **Family:** `data-durability`
+- **Discovered:** 2026-11-30, writing F23's tests first: with a test clock at t = 1120 s, the
+  log's retention cutoff (`t - 7 days`) was negative, Windows' `time.localtime` raised
+  `OSError [Errno 22]`, and the whole write failed.
+- **Root cause:** a date helper that can't take every time was called inside the write path.
+- **Fix:** `_local_day` returns a safe fallback for times Windows refuses; retention then
+  deletes nothing.
+- **Prevention:** `test_open_issues_are_closed_with_why_they_ended` (early-1970 clock) and
+  `test_load_spans_days_filters_by_time_and_skips_bad_lines` (loads from t = 0).
+- **Lesson:** housekeeping (pruning) must never be able to fail the write it rides on.
+
+## 2026-11-30: PCM-ISO-006 closed — sampler test now waits for its condition
+- **Family:** `test-isolation` (follows the open PCM-ISO-006 entry above)
+- **Discovered:** 2026-11-30, it failed again (no `net_offline`) during a full local
+  integration run while building F19, then passed four times alone.
+- **Fix:** the sampler child polls until `net_offline` is active and history has 5 rows, with
+  a 30 s deadline, instead of sleeping a fixed 7.5 s.
+- **Prevention:** `test_sampler_snapshot_and_issues` itself. Not mutation-checkable (a race
+  under load), recorded so a repeat is recognised.
+
+| Family (added 2026-11-30) | What it covers | Family-level guard |
+|---|---|---|
+| `data-durability` | Data needed after a crash or power cut is kept only in memory, or written without a flush and fsync, or its housekeeping can fail the write. | `tests/unit/test_readings_log.py` (fsync per write, torn line, issues on disk as they start); integration `test_readings_survive_a_hard_kill_and_reload_into_history`. |
+
+| Id | Entry |
+|---|---|
+| PCM-DATA-001 | Readings and open issues lived only in memory |
+| PCM-READ-002 | "No UPS found" and "hidapi missing" were silent |
+| PCM-DATA-002 | Retention on a clock near 1970 made every write fail |
