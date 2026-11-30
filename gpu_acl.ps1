@@ -32,6 +32,7 @@ function Test-AdminOnlyItem([string]$Path) {
 # pycache_prefix): every __pycache__ folder (an elevated Python run writes cache files there
 # that belong to the person, PCM-GPU-011) and Lib\site-packages.
 function Test-AdminOnlyTree([string]$Dir) {
+    if ((Get-Item -LiteralPath $Dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return "$Dir is a link" }
     return Test-AdminOnlyTreeUnder $Dir (Join-Path $Dir 'Lib\site-packages')
 }
 
@@ -64,15 +65,36 @@ function Test-PlainPython([string]$Dir) {
 # reaches the elevated task (PCM-GPU-013). Left out: caches, site-packages, tests, IDLE, Tk,
 # tools and docs, which the helper never uses.
 function Copy-PrivatePython([string]$Src, [string]$Dst) {
-    if (Test-Path -LiteralPath $Dst) { Remove-Item -LiteralPath $Dst -Recurse -Force }
+    New-EmptyFolder $Dst
     & robocopy.exe $Src $Dst /E /NFL /NDL /NJH /NJS /NP /XJ `
         /XD __pycache__ site-packages test idlelib tkinter turtledemo Scripts Tools Doc include libs tcl `
         /XF *.pyc *._pth pyvenv.cfg | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "could not copy Python to $Dst (robocopy $LASTEXITCODE)" }
-    & icacls.exe $Dst /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "could not give $Dst to Administrators" }
-    & icacls.exe $Dst /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "could not protect $Dst" }
-    & icacls.exe (Join-Path $Dst '*') /reset /T /C /Q | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "could not protect the files under $Dst" }
+    Protect-AdminOnly $Dst
+}
+
+# An empty folder at $Path: whatever was there is removed first (a cache folder could hold
+# planted bytecode, PCM-GPU-015). A link there is refused rather than followed.
+function New-EmptyFolder([string]$Path) {
+    if (Test-Path -LiteralPath $Path) {
+        if ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "$Path is a link"
+        }
+        Remove-Item -LiteralPath $Path -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $Path | Out-Null
+}
+
+# $Dir and everything in it owned by Administrators, writable only by Administrators and
+# SYSTEM, readable by Users. Files an elevated run creates belong to the person who ran it,
+# who could then change them (PCM-GPU-011), so everything setup writes goes through this.
+function Protect-AdminOnly([string]$Dir) {
+    & icacls.exe $Dir /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "could not give $Dir to Administrators" }
+    & icacls.exe $Dir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "could not protect $Dir" }
+    if (Get-ChildItem -LiteralPath $Dir -Force) {
+        & icacls.exe (Join-Path $Dir '*') /reset /T /C /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "could not protect the files under $Dir" }
+    }
 }

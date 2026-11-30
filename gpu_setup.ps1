@@ -19,7 +19,8 @@ New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
 Start-Transcript -Path $log -Force | Out-Null
 try {
     $dest = Join-Path $env:ProgramFiles 'PC Monitor'
-    New-Item -ItemType Directory -Force $dest | Out-Null
+    if (-not (Test-Path -LiteralPath $dest)) { New-Item -ItemType Directory $dest | Out-Null }
+    if ((Get-Item -LiteralPath $dest -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$dest is a link" }
     foreach ($f in 'gpu_helper.py', 'gpu_control.py', 'gpu_fans.py') {
         Copy-Item -Force (Join-Path $Source $f) (Join-Path $dest $f)
     }
@@ -31,8 +32,6 @@ try {
     # The helper runs from a private, admin-only copy, checked again once made (PCM-GPU-013).
     $runtime = Join-Path $dest 'python'
     Copy-PrivatePython $src $runtime
-    $why = Test-AdminOnlyTree $runtime
-    if ($why) { throw "the private copy of Python is not admin-only: $why" }
     $Pythonw = Join-Path $runtime 'pythonw.exe'
     # How the helper's Python starts (PCM-GPU-005, PCM-GPU-011): -I ignores PYTHON* variables,
     # user site-packages and the script's folder; -S skips site-packages and .pth files
@@ -40,8 +39,13 @@ try {
     # ignore every __pycache__ folder next to the code (cache files there can belong to the
     # person) and look for cache files only in this admin-only folder; -B writes none.
     $cache = Join-Path $dest 'pycache'
-    New-Item -ItemType Directory -Force $cache | Out-Null
+    New-EmptyFolder $cache                  # nothing left over in it (PCM-GPU-015)
     $py = '-I -S -B -X "pycache_prefix={0}"' -f $cache
+    # Everything the elevated task runs or reads (helper files, Python copy, cache folder) is
+    # given to Administrators and checked as a whole before any task is registered (PCM-GPU-015).
+    Protect-AdminOnly $dest
+    $why = Test-AdminOnlyTree $dest
+    if ($why) { throw "$dest is not admin-only: $why" }
     $action = New-ScheduledTaskAction -Execute $Pythonw `
         -Argument ('{0} "{1}" apply' -f $py, (Join-Path $dest 'gpu_helper.py')) -WorkingDirectory $dest
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $User

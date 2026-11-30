@@ -128,6 +128,35 @@ def test_the_private_copy_is_admin_only_and_runs_the_helper(tmp_path):
     assert out.returncode == 0 and out.stdout.strip() == "[]", out
 
 
+def test_setup_protects_what_it_wrote_and_empties_the_cache_folder(tmp_path):
+    """PCM-GPU-015 (CodeRabbit): files an elevated run writes belong to the person, and a
+    cache folder could hold planted bytecode. Protect-AdminOnly makes the whole folder
+    admin-only; New-EmptyFolder clears the cache folder and refuses a link there."""
+    if not _is_admin():
+        pytest.skip("needs an administrator (Windows CI runs as one)")
+    acl = str(ROOT / "gpu_acl.ps1")
+    dest = tmp_path / "PC Monitor"
+    (dest / "pycache").mkdir(parents=True)
+    (dest / "gpu_helper.py").write_text("")
+    (dest / "pycache" / "gpu_control.cpython-314.pyc").write_bytes(b"planted")
+    subprocess.run(["icacls", str(dest / "gpu_helper.py"), "/grant", "*S-1-5-32-545:(M)"],
+                   check=True, capture_output=True)
+    assert "can change" in _tree_check(dest) or "owned by" in _tree_check(dest)
+    _ps(f". '{acl}'; New-EmptyFolder '{dest / 'pycache'}'; Protect-AdminOnly '{dest}'")
+    assert list((dest / "pycache").iterdir()) == []
+    assert _tree_check(dest) == "OK"
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    subprocess.run(["cmd", "/c", "rmdir", str(dest / "pycache")], check=True, capture_output=True)
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(dest / "pycache"), str(target)],
+                   check=True, capture_output=True)
+    out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                          f"$ErrorActionPreference='Stop'; . '{acl}'; New-EmptyFolder '{dest / 'pycache'}'"],
+                         capture_output=True, text=True)
+    assert out.returncode != 0 and "is a link" in out.stderr + out.stdout, out
+    assert target.exists()
+
+
 # ------------------------------------------------------------ Task Scheduler queueing
 FAKE_HELPER = """import json, sys, time
 d = sys.argv[1]

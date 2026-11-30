@@ -863,3 +863,8 @@ checks the installation, copies the interpreter and standard library to
 `Program Files\PC Monitor\python` (admin-only, owned by Administrators), checks the copy and
 runs both tasks from it. Tests: unit order check; Windows CI venv refusal and a real copy of
 the CI Python that loads the helper with nothing outside the copy on `sys.path`.
+
+*Changes 2026-11-30 (F20, PCM-GPU-015):* setup recreates the cache folder empty, gives the whole
+`Program Files\PC Monitor` folder (helper files, Python copy, cache folder) to Administrators
+with admin-only write, and checks all of it before registering the tasks. Windows CI test:
+`test_setup_protects_what_it_wrote_and_empties_the_cache_folder`.

@@ -1432,3 +1432,30 @@ the branch is cut.
 - **Prevention:** the same Windows tree tests, now that a silent PowerShell error fails them.
 - **Lesson:** compare security identities as SIDs, never as display names; a check run from a
   script must stop on its first error.
+
+## 2026-11-30: PCM-GPU-015 — files setup wrote under Program Files could belong to the person
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740770209](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740770209))
+  about the cache folder; the same cause applies to the helper files.
+- **Symptom:** none seen. Setup reused `Program Files\PC Monitor\pycache` without checking it,
+  so bytecode left there could be read by the elevated helper. And on Windows client editions a
+  file an elevated run creates belongs to the person who ran it (PCM-GPU-011 showed this on
+  the Office PC), so the copied `gpu_helper.py`, `gpu_control.py` and `gpu_fans.py` could have
+  been owned, and so rewritable, by the person.
+- **Root cause:** only the Python copy was given to Administrators; the rest of what setup
+  wrote kept whatever owner Windows gave it.
+- **Fix:** `New-EmptyFolder` recreates the cache folder empty and refuses a link there;
+  `Protect-AdminOnly` gives the whole `Program Files\PC Monitor` folder to Administrators with
+  admin-only write; `Test-AdminOnlyTree` then checks all of it (and refuses a link at its root)
+  before any task is registered.
+- **Prevention:** Windows CI `test_setup_protects_what_it_wrote_and_empties_the_cache_folder`
+  (a writable helper file and planted bytecode are fixed and cleared; a link as the cache
+  folder is refused and its target left alone); unit order check in
+  `test_the_helper_runs_from_a_checked_private_copy_of_python`.
+- **Lesson:** after writing as an elevated process, set the owner yourself and check the result.
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (sixth follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Cache prefix folder not checked](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740770209) | Yes, fixed (and the helper files too) | PCM-GPU-015 | `gpu-controls` |
+| [Queue test result pending](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740765175) | Waiting on CI, no change needed | PCM-GPU-006 follow-up | `gpu-controls` |
