@@ -362,18 +362,14 @@ def test_the_speed_test_stays_off_when_the_tests_turn_it_off(srv, monkeypatch):
     assert srv.speed_state == before
 
 
-def test_every_test_server_runs_without_the_live_speed_test():
-    """PCM-ISO-018, the whole family: every test that starts server.py turns the live speed
-    test off, so no test depends on the internet line's speed or timing."""
-    import glob
-    import re
-    tests_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    missing = []
-    for path in glob.glob(os.path.join(tests_dir, "**", "*.py"), recursive=True):
-        with open(path, encoding="utf-8") as f:
-            src = f.read()
-        launches = len(re.findall(r'Popen\(\[sys\.executable, "server\.py"', src))
-        switches = len(re.findall(r'"PC_MONITOR_SPEEDTEST":\s*"0"', src))   # the value, not just the name
-        if launches and switches < launches:
-            missing.append(os.path.relpath(path, tests_dir))
-    assert missing == [], f"server.py started with the live speed test on: {missing}"
+def test_every_test_server_runs_without_the_live_speed_test(tmp_path):
+    """PCM-ISO-018, the whole family: a test that starts server.py without
+    PC_MONITOR_SPEEDTEST=0 in the environment the process gets is stopped before it starts.
+    The check is on the real launch (tests/conftest.py), not on the test's source text."""
+    import subprocess
+    import sys
+    for env in ({}, {"PC_MONITOR_SPEEDTEST": "1"}, {**os.environ, "PC_MONITOR_SPEEDTEST": "1"}):
+        with pytest.raises(AssertionError, match="speed test on"):
+            subprocess.Popen([sys.executable, "server.py"], cwd=tmp_path, env=env)
+    p = subprocess.Popen([sys.executable, "-c", "pass"], env={**os.environ, "PC_MONITOR_SPEEDTEST": "1"})
+    assert p.wait(30) == 0                 # other programs are not affected
