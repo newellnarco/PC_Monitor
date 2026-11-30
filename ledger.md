@@ -526,3 +526,58 @@ INPUT = `input-validation`.
   `PC_MONITOR_DEBUG_PORT` (unset in normal use), and the test uses that.
 - **Prevention:** the real-window tests themselves, now in CI.
 - **Lesson:** hook into the tool's own setting, not an environment variable it may override.
+
+## 2026-11-30: PCM-LAYOUT-004 — a dragged card snapped back, or wouldn't move at all (third miss in this family)
+- **Family:** `layout-interaction` (after PCM-LAYOUT-001, -002 and -003)
+- **Discovered:** 2026-11-30, the person after PR #4: "moving cards let me start to move it or
+  not let me at all and then it snaps back".
+- **Symptom:** a card could be picked up, but after release (or on the next 1-second update)
+  it slid back up and left. Some drags didn't move the card at all.
+- **Root cause:** two rules from the original manual-layout design, which earlier fixes kept:
+  (1) after every move and on every update, every card except the one being dragged slid up
+  and left until it met a neighbour or the edge, so once released, the dropped card slid back
+  into the gap it came from; (2) a move that made the cards wider than the screen, or taller
+  while they still fit, was undone outright instead of being limited. PR #2 and PR #4 fixed
+  what made the guard fire, not the guard and the sliding themselves.
+- **Fix:** cards stay where they are dropped (10 px grid). Only overlap moves another card,
+  straight down below the one it would overlap. Moves and resizes are clamped to the screen's
+  width instead of refused, and the dropped card keeps priority while the layout settles.
+- **Prevention:** real window `test_real_window_dropped_card_stays_put`; stand-in
+  `test_card_dropped_in_open_space_stays_put` and `test_card_dragged_past_the_edge_stops_at_it`.
+  Each waits through two 1-second updates. Mutation-checked: with main's `index.html` all three
+  fail.
+- **Lesson:** for interaction bugs, test the whole gesture to its end state (drop, then the
+  next update), not just that the drag started. Three fixes in this family each checked a
+  narrower thing than the person was doing.
+
+## 2026-11-30: PCM-LAYOUT-005 — fan names cut off by a source suffix
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, the person (screenshot): "doesnt need motherboard ... the left
+  name says what they are".
+- **Symptom:** Fans rows read "Pump Fan · motherbo…": the "· motherboard" / "· video card"
+  suffix pushed the name past the column and cut it off.
+- **Fix:** rows show the fan's name only.
+- **Prevention:** `test_fan_rows_show_the_name_only` (names exact, none cut off).
+  Mutation-checked: fails with main's `index.html`.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-004 | A dragged card snapped back, or wouldn't move at all |
+| PCM-LAYOUT-005 | Fan names cut off by a source suffix |
+
+## 2026-11-30: PCM-LAYOUT-006 — Video card showed VRAM twice and fan speed in three places
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, the person (screenshot): "move VRAM GB left and show
+  nn.n/24.0 ... it doesnt need the duplicate line below", and "allow enough room for ...
+  24.0/24.0".
+- **Symptom:** the Video card repeated VRAM in a footer line with fan duty, which duplicated
+  the VRAM tile and the fan speed shown in the Fan tile and on the Fans card.
+- **Fix:** VRAM is the first tile of the second row as used/total, in a wider column so the
+  widest value fits; the footer line is gone; the bar stays.
+- **Prevention:** `test_video_card_vram_tile`, with the widest values (24.0/24.0 GB, 212 °F,
+  3500 RPM): VRAM first, text "24.0/24.0", no value cut off, no footer. Mutation-checked:
+  fails with main's `index.html`.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-006 | Video card showed VRAM twice and fan speed in three places |

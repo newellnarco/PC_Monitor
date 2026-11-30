@@ -173,3 +173,19 @@ def test_real_window_resizes_and_cards_move(page):
         assert any(a != b for a, b in changes), f"window width never changed: {changes}"
     finally:
         page.click("#bEdit")
+
+
+def test_real_window_dropped_card_stays_put(page):
+    """PCM-LAYOUT-004: a card dropped in open space slid back ("snaps back")."""
+    page.click("#bEdit")
+    try:
+        page.evaluate("window.scrollTo(0, 0)")
+        card = page.locator('[data-card="power"]')
+        start = card.bounding_box()
+        _drag(page, page.locator('[data-card="power"] h2 .t').bounding_box(), 0, 250)
+        # two 1-second updates re-run the layout; the card must still be where it was dropped
+        page.wait_for_function("new Promise(r => setTimeout(() => r(true), 2500))", timeout=5000)
+        end = card.bounding_box()
+        assert abs(end["y"] - (start["y"] + 250)) <= 15, f"card snapped back: {start} -> {end}"
+    finally:
+        page.click("#bEdit")
