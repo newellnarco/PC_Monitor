@@ -1678,6 +1678,43 @@ the branch is cut.
 | PCM-READ-004 | UPS reading and its reason came from two reads |
 | PCM-ISO-012 | Test checks that could pass without the behaviour |
 
+## 2026-11-30: PCM-POWER-001 — short switches to battery and UPS warnings left no trace
+- **Family:** `power-visibility`
+- **Discovered:** 2026-11-30, shutdown investigation (project thread "Find cause of PC
+  shutdown and restart"); owner: "anyway to monitor the apc for surges or other anomolies?"
+- **Symptom:** the PC lost power 10 times in two days. PC Monitor read the UPS only every 2 s
+  and only mains volts, load, runtime and on-battery, so a switch to battery under 2 s, AVR
+  boosting, an overload flag, a weak battery or a failed self-test would not show anywhere.
+- **Root cause:** F9 read the reports NUT names and stopped there; nobody had read this unit's
+  own HID report descriptor to see what else it reports.
+- **Fix:** F21. Read the descriptor (battery voltage, status flags, Boost / Overload, Test,
+  VA); watch the status report every 0.25 s between full readings and log each switch to
+  battery in the permanent power log; `ups_issues` raises sag / surge, boost, overload, weak
+  battery and self-test issues.
+- **Prevention:** `tests/unit/test_ups_alerts.py` (this unit's real report bytes, every issue
+  edge, the transfer watcher), `tests/integration/test_ups_alerts_loop.py` (a 0.5 s drop between
+  full readings is caught), `test_power_card_shows_ups_battery_and_self_test`. Mutation-checked:
+  every new unit and integration test failed before the server code; the system test fails
+  with the previous `index.html`.
+- **Lesson:** read a device's own descriptor for everything it can report, and sample
+  events faster than the readings you display.
+
+| Family (added 2026-11-30) | What it covers | Family-level guard |
+|---|---|---|
+| `power-visibility` | A power event (sag, surge, switch to battery, overload, failing battery) that the hardware reports, or that happens between samples, leaves no trace in PC Monitor. | `tests/unit/test_ups_alerts.py::test_ids_are_power_issues_so_they_are_kept_on_disk` and the transfer-watcher tests. |
+
+## 2026-11-30: PCM-CI-001 — CI paused on GitHub; checks run locally (owner rule)
+- **Family:** `process`
+- **Discovered:** 2026-11-30, owner: "keep releasing but no longer use github action minutes
+  for CI. just do your own checks and then release. Muther will be setting you up with a local
+  runner for CI."
+- **Symptom:** every push and PR update spent GitHub Actions minutes.
+- **Fix:** `ci.yml` runs only on `workflow_dispatch`; the old triggers are parked in a comment.
+  Merges follow a local run of the full suite, lint and page script check.
+- **Prevention:** `test_ci_never_starts_by_itself` fails if an automatic trigger comes back
+  before the local runner does. Mutation-checked: with the previous `ci.yml` it fails.
+- **Lesson:** with no CI on GitHub, the PR must say which checks ran locally and their result.
+
 ## 2026-11-30: PCM-READ-008 — temperature cards started at different times, Motherboard line stepped
 - **Family:** `read-status`
 - **Discovered:** 2026-11-30, the person: "not all card buffers are staying the same", with a
@@ -1754,3 +1791,74 @@ the branch is cut.
 |---|---|
 | PCM-READ-009 | A history row could mix two views of LibreHardwareMonitor |
 | PCM-ISO-015 | The new sampler test used the checkout, kept saved limits, and slept |
+
+## 2026-11-30: PCM-POWER-002 — Power card didn't colour a weak charged battery
+- **Family:** `power-visibility`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #16 ([r4743857528](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857528)).
+- **Symptom:** a charged battery at 25.8 V raised `power_battery_v` in Events, but the card's
+  battery voltage stayed plain; its colour followed only the self-test.
+- **Fix:** the card applies the same rule (charged, on mains, below 1.08 × nominal) and colours
+  the voltage yellow.
+- **Prevention:** `test_power_card_colours_a_weak_charged_battery` (25.8 V warn, 25.9 V ok).
+  Mutation-checked against the previous `index.html`: both cases fail.
+- **Lesson:** the page and the Events rule must apply the same thresholds.
+
+## 2026-11-30: PCM-POWER-003 — a lost USB read was counted as time on battery
+- **Family:** `power-visibility`
+- **Discovered:** CodeRabbit review of PR #16 ([r4743857541](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857541)).
+- **Symptom:** a switch to battery left open when a status read failed was closed by the next
+  good reading 10 s later, logging the communication gap as battery time.
+- **Fix:** `UpsTransferWatch.reset()` drops an open switch whenever a status or full read fails.
+- **Prevention:** `test_transfer_watch_reset_drops_an_open_switch`,
+  `test_a_failed_status_read_drops_an_open_switch`. Mutation-checked: both fail without it.
+- **Lesson:** "can't read" is not "on battery" (`read-status` again).
+
+## 2026-11-30: PCM-POWER-004 — full readings didn't reach the transfer watcher
+- **Family:** `power-visibility`
+- **Discovered:** CodeRabbit review of PR #16 ([r4743857552](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857552)).
+- **Symptom:** a switch to battery seen only by the 2 s full reading was never logged.
+- **Fix:** `ups_read` feeds its status to the watcher (`_ups_note_status`).
+- **Prevention:** `test_a_switch_seen_by_the_full_reading_is_closed_by_the_status_poll`.
+  Mutation-checked.
+- **Lesson:** every path that observes the status must feed the same watcher.
+
+## 2026-11-30: PCM-POWER-005 — stale 0 V judged as mains after power came back
+- **Family:** `power-visibility`
+- **Discovered:** CodeRabbit review of PR #16 ([r4743857565](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857565)).
+- **Symptom:** a full reading taken on battery holds `input_v` 0; when the status poll saw mains
+  return, `ups_issues` could report "Mains voltage out of range: 0 V" until the next reading.
+- **Fix:** `ups_read` records `input_v_on_mains`; when mains returns after a reading taken on
+  battery, `input_v` is cleared until the next full reading.
+- **Prevention:** `test_mains_back_after_a_battery_full_reading_has_no_stale_voltage`.
+  Mutation-checked.
+- **Lesson:** a value read in one state must not be judged in another.
+
+## 2026-11-30: PCM-ISO-016 — transfer duration depended on host speed
+- **Family:** `test-isolation`
+- **Discovered:** CodeRabbit review of PR #16 ([r4743857578](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857578)).
+- **Symptom:** the loop test used real sleeps, so a busy host could stretch the measured switch
+  past the asserted limit.
+- **Fix:** the transfer clock is `server._now`; the test's fake sleep advances a fake clock and
+  asserts exact times (start 1000.25, 0.5 s).
+- **Prevention:** `tests/integration/test_ups_alerts_loop.py`.
+- **Lesson:** time-measuring code takes an injectable clock.
+
+## 2026-11-30: PCM-CICHECK-007 — trigger test stopped at an unindented comment
+- **Family:** `ci-check-accuracy`
+- **Discovered:** CodeRabbit review of PR #16 ([r4743857589](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857589)).
+- **Symptom:** `test_ci_never_starts_by_itself` read the `on:` block only up to the first
+  unindented comment, so a `push:` after one would have passed.
+- **Fix:** `ci_triggers` skips comments and blank lines and stops only at the next top-level key.
+- **Prevention:** `test_trigger_reader_sees_past_comments` (three layouts, including the one
+  from the review).
+- **Lesson:** a YAML comment never ends a block; parse to the next key.
+
+## 2026-11-30: CodeRabbit findings index for PR #16
+| CodeRabbit finding (PR #16) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Colour the battery voltage like the Events rule](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857528) | Yes, fixed | PCM-POWER-002 | `power-visibility` |
+| [Drop an open switch when a status read fails](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857541) | Yes, fixed | PCM-POWER-003 | `power-visibility` |
+| [Feed full readings to the transfer watcher](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857552) | Yes, fixed | PCM-POWER-004 | `power-visibility` |
+| [Don't judge battery-time voltage as mains](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857565) | Yes, fixed | PCM-POWER-005 | `power-visibility` |
+| [Deterministic clock in the loop test](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857578) | Yes, fixed | PCM-ISO-016 | `test-isolation` |
+| [Trigger test must read past comments](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857589) | Yes, fixed | PCM-CICHECK-007 | `ci-check-accuracy` |
