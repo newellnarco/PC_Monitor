@@ -570,3 +570,8 @@ Tests:
   `TerminateProcess`; the child must be gone within 5 s. A control run without the call shows
   the child survives, so the test can tell the two apart.
 Not yet covered: the orphan clean-up against a real `nvidia-smi` (CI runners have no NVIDIA GPU).
+- 2026-11-30 (F19, PR #8 review): the clean-up matches the reader's **exact** arguments, from
+  one shared definition `instances.gpu_reader_args()` that `gpu_loop` also starts `nvidia-smi`
+  with; another interval, format or extra argument is left alone. Tests that run the app from a
+  folder copy every root module (`APP_FILES`), and the child-process test runs from such a copy
+  with factory settings (ledger PCM-INST-004, PCM-ISO-008).

@@ -46,6 +46,9 @@ Tests must not depend on the developer's machine.
   folder and start from `FACTORY_SETTINGS` (`tests/conftest.py`).
 - A child process started by a test must get the same reset settings.
 - Wait on events (`expect_response`, polling with a deadline), not fixed sleeps.
+- A test that runs the app from a folder copies every root `.py`/`.ps1` and `index.html`
+  (`APP_FILES`), never a hand-made list, and a subprocess imports `server` from that copy
+  (2026-11-30, PCM-ISO-008).
 
 ### `ci-check-accuracy`
 A CI check must not flag correct content, and must not miss what it exists to catch.
@@ -115,6 +118,7 @@ Work on the person's PC must not disturb what they are using.
 - Every helper program the server starts must end with the server, however the server ends
   (2026-11-30, PCM-INST-003): the server sits in a kill-on-close job object, and a clean-up
   only stops our own leftovers (exact command line, parent gone), never another program's.
+  The exact command comes from one shared definition (`instances.gpu_reader_args`, PCM-INST-004).
 
 ### `input-validation`
 - Check a request's declared size (`Content-Length`) is within 0..cap before reading the

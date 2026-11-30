@@ -28,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
+from instances import gpu_reader_args, stop_orphan_gpu_readers
+
 HOST, PORT = "127.0.0.1", int(os.environ.get("PC_MONITOR_PORT", 8765))
 INTERVAL = 1.0
 # 8 h: enough for a temperature card as wide as a 4K screen at 6 s per pixel (DESIGN.md F18)
@@ -273,8 +275,7 @@ def gpu_loop():
     while True:
         try:
             p = subprocess.Popen(
-                ["nvidia-smi", f"--query-gpu={GPU_FIELDS}",
-                 "--format=csv,noheader,nounits", "-l", "1"],
+                ["nvidia-smi", *gpu_reader_args(GPU_FIELDS)],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, creationflags=NO_WINDOW)
             for line in p.stdout:
@@ -1140,7 +1141,6 @@ if __name__ == "__main__":
         raise SystemExit(1)
     tie_children_to_server()
     try:
-        from instances import stop_orphan_gpu_readers
         n = stop_orphan_gpu_readers(GPU_FIELDS)
         if n:
             log.info("stopped %d GPU reader(s) left running by an earlier server", n)

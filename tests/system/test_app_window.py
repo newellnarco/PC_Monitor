@@ -21,6 +21,9 @@ pytest.importorskip("webview")
 pytest.importorskip("pystray")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Everything the app runs from its folder: every root .py module (server.py imports
+# the others) and the page. Listing files by hand missed new modules (PCM-ISO-008).
+APP_FILES = sorted(n for n in os.listdir(ROOT) if n.endswith((".py", ".ps1")) or n == "index.html")
 sys.path.insert(0, ROOT)
 from instances import find_previous  # noqa: E402
 
@@ -76,7 +79,7 @@ def app_window(tmp_path_factory):
             pytest.fail(msg)
         pytest.skip(msg)
     folder = tmp_path_factory.mktemp("appwin")
-    for name in ("app.py", "server.py", "index.html", "instances.py"):
+    for name in APP_FILES:
         shutil.copy(os.path.join(ROOT, name), folder)
     with open(folder / "settings.json", "w", encoding="utf-8") as f:
         # off screen, so a local run doesn't put a window on the person's desktop

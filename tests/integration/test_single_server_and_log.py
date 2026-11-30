@@ -12,6 +12,9 @@ import urllib.request
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Everything the app runs from its folder: every root .py module (server.py imports
+# the others) and the page. Listing files by hand missed new modules (PCM-ISO-008).
+APP_FILES = sorted(n for n in os.listdir(ROOT) if n.endswith((".py", ".ps1")) or n == "index.html")
 PORT = 8799
 BASE = f"http://127.0.0.1:{PORT}"
 
@@ -24,7 +27,7 @@ def start(folder):
 
 def app_copy(tmp_path_factory):
     d = tmp_path_factory.mktemp("app")
-    for name in ("server.py", "index.html"):
+    for name in APP_FILES:
         shutil.copy(os.path.join(ROOT, name), d)
     return d
 

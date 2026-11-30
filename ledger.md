@@ -843,3 +843,44 @@ the branch is cut.
   survive without the job); unit `is_orphan_gpu_reader` tests in `tests/unit/test_instances.py`.
 - **Lesson:** a long-running child needs an owner that Windows enforces; clean-up code in the
   parent never runs when the parent is killed.
+
+## 2026-11-30: PCM-INST-004 — orphan clean-up matched readers it didn't start
+- **Family:** `instance-control`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #8
+  ([r4739856249](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856249)).
+- **Symptom:** an orphaned `nvidia-smi` with our fields but `-l 60` (or another format, or extra
+  arguments) would have been stopped, though PC Monitor never starts one like that.
+- **Root cause:** the check looked for two arguments anywhere in the command line instead of the
+  exact command the server runs, and the two lists were written separately.
+- **Fix:** `instances.gpu_reader_args()` is the one definition of the reader's arguments;
+  `gpu_loop` starts `nvidia-smi` with it and the clean-up requires an exact match.
+- **Prevention:** `test_other_programs_and_queries_are_never_touched` (slower interval, other
+  format, extra arguments) and `test_the_servers_own_reader_matches_what_the_cleanup_looks_for`.
+  Mutation-checked: with the old "contains" check, the first test fails.
+- **Lesson:** a clean-up that kills processes matches one shared definition of the exact command.
+
+## 2026-11-30: PCM-ISO-008 — test copies of the app listed files by hand
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #8
+  ([r4739856264](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856264)), and
+  while building the GPU controls: `server.py` gained an import of another module, and the
+  system and integration fixtures that copy "server.py and index.html" would have started a
+  server that cannot import it.
+- **Symptom:** (1) `test_child_processes.py` imported `server` from the checkout, so the
+  developer's own `settings.json` and logs reached the test (a `null` settings file stops it).
+  (2) A new module breaks every test that runs the app from a hand-listed copy.
+- **Root cause:** each test made its own list of the app's files, and the subprocess test
+  skipped the copy altogether.
+- **Fix:** every test that runs the app from a folder copies `APP_FILES` (every root `.py` and
+  `.ps1`, plus `index.html`); the child-process test runs from such a copy with factory
+  settings written into it.
+- **Prevention:** `test_the_subprocess_uses_the_copy_not_the_checkout` (the subprocess's
+  `SETTINGS_FILE` is in the temp copy; with `ROOT` instead it fails). The other copies are
+  checked by the suites that use them, now that `server.py` imports `instances.py` at the top.
+- **Lesson:** a test copy of the app is built from what is in the folder, not from a list.
+
+## 2026-11-30: CodeRabbit findings index for PR #8
+| CodeRabbit finding (PR #8) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Match the production polling arguments before killing a reader](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856249) | Yes, fixed | PCM-INST-004 | `instance-control` |
+| [Run the parent from an isolated server copy](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856264) | Yes, fixed (and the same gap in the other app copies) | PCM-ISO-008 | `test-isolation` |

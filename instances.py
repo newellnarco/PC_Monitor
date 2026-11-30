@@ -60,6 +60,11 @@ def find_previous(here, me):
     return found
 
 
+def gpu_reader_args(fields):
+    """The arguments server.py's gpu_loop starts nvidia-smi with (after the program)."""
+    return [f"--query-gpu={fields}", "--format=csv,noheader,nounits", "-l", "1"]
+
+
 def is_orphan_gpu_reader(name, cmdline, fields, parent_started, started):
     """True if a process is a PC Monitor GPU reader (nvidia-smi streaming our own
     `--query-gpu=<fields>` with `-l`) whose parent server is gone. `parent_started` is
@@ -67,8 +72,8 @@ def is_orphan_gpu_reader(name, cmdline, fields, parent_started, started):
     a parent started after the child means the id was reused, so the real parent is gone."""
     if not (name or "").lower().startswith("nvidia-smi"):
         return False
-    args = list(cmdline or [])
-    if f"--query-gpu={fields}" not in args or "-l" not in args:
+    args = list(cmdline or [])[1:]          # the program path may be spelled any way
+    if args != gpu_reader_args(fields):     # exactly the server's own reader, nothing else
         return False
     return parent_started is None or parent_started > started
 
