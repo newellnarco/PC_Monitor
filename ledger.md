@@ -744,3 +744,23 @@ the branch is cut.
 | Family (added 2026-11-30) | What it covers | Family-level guard |
 |---|---|---|
 | `read-status` | A read that failed or only partly worked is reported as a clean answer (empty, "ok"). | `tests/unit/test_board.py` partial-result tests; `test_title_check_fails_closed_without_coderabbit_config` (PCM-CICHECK-004). |
+
+## 2026-11-30: PCM-INST-003 — GPU readers kept running after the server stopped
+- **Family:** `instance-control`
+- **Discovered:** 2026-11-30, while checking the GPU tools on the Office PC for the GPU
+  controls request: ten `nvidia-smi --query-gpu=... -l 1` processes were running, eight with
+  no parent.
+- **Symptom:** every server restart left one more `nvidia-smi` streaming GPU readings once a
+  second, forever (until reboot).
+- **Root cause:** Windows does not end a program's children when the program is killed, and
+  the server is stopped with a kill (restart procedure, `app.py` relaunch). `gpu_loop`'s
+  `nvidia-smi -l 1` never exits on its own.
+- **Fix:** `server.py` puts itself in a job object with kill-on-close at start
+  (`tie_children_to_server()`), so every child ends with it; at start it also stops orphaned
+  readers running our exact query (`instances.stop_orphan_gpu_readers`), leaving readers of a
+  live server alone. Design F18.
+- **Prevention:** integration `tests/integration/test_child_processes.py` (guards the whole
+  class: any child of the server, not only `nvidia-smi`, with a control run proving children
+  survive without the job); unit `is_orphan_gpu_reader` tests in `tests/unit/test_instances.py`.
+- **Lesson:** a long-running child needs an owner that Windows enforces; clean-up code in the
+  parent never runs when the parent is killed.

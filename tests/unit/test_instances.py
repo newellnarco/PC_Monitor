@@ -1,7 +1,7 @@
 """Unit tests for instances.py: recognising earlier copies of the app to stop on launch."""
 import os
 
-from instances import runs_our_script
+from instances import is_orphan_gpu_reader, runs_our_script
 
 HERE = os.path.abspath(os.path.join(os.sep, "apps", "pc-monitor"))
 OTHER = os.path.abspath(os.path.join(os.sep, "other", "publisher"))
@@ -50,3 +50,29 @@ def test_options_with_values_before_the_script():
     assert runs_our_script("python.exe", ["python.exe", "-W", "ignore", "-X", "utf8", "server.py"], HERE, HERE)
     assert runs_our_script("python.exe", ["python.exe", "-Wd", "-u", "app.py"], HERE, HERE)
     assert not runs_our_script("python.exe", ["python.exe", "-W", "server.py", "other.py"], HERE, HERE)
+
+
+# ------------------------------------------------ orphaned nvidia-smi readers (F18)
+FIELDS = "name,temperature.gpu,utilization.gpu"
+OURS = ["nvidia-smi", f"--query-gpu={FIELDS}", "--format=csv,noheader,nounits", "-l", "1"]
+
+
+def test_our_reader_with_no_parent_is_an_orphan():
+    assert is_orphan_gpu_reader("nvidia-smi.exe", OURS, FIELDS, parent_started=None, started=100.0)
+
+
+def test_our_reader_whose_parent_id_was_reused_is_an_orphan():
+    assert is_orphan_gpu_reader("nvidia-smi.exe", OURS, FIELDS, parent_started=200.0, started=100.0)
+
+
+def test_our_reader_with_a_live_parent_is_kept():
+    assert not is_orphan_gpu_reader("nvidia-smi.exe", OURS, FIELDS, parent_started=50.0, started=100.0)
+
+
+def test_other_programs_and_queries_are_never_touched():
+    other_query = ["nvidia-smi", "--query-gpu=name", "-l", "1"]
+    one_shot = [a for a in OURS if a not in ("-l", "1")]
+    for name, cmd in (("nvidia-smi.exe", other_query), ("nvidia-smi.exe", one_shot),
+                      ("python.exe", OURS), ("nvidia-smi.exe", None), ("nvidia-smi.exe", []),
+                      (None, OURS)):
+        assert not is_orphan_gpu_reader(name, cmd, FIELDS, parent_started=None, started=100.0)

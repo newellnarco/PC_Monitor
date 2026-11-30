@@ -112,6 +112,9 @@ Work on the person's PC must not disturb what they are using.
   (`instances.script_of`), never any argument on the command line.
 - Rename or delete a file other copies may hold open (`debug.log`) only after they have
   exited, close this process's own handle first, and log a failure instead of ignoring it.
+- Every helper program the server starts must end with the server, however the server ends
+  (2026-11-30, PCM-INST-003): the server sits in a kill-on-close job object, and a clean-up
+  only stops our own leftovers (exact command line, parent gone), never another program's.
 
 ### `input-validation`
 - Check a request's declared size (`Content-Length`) is within 0..cap before reading the

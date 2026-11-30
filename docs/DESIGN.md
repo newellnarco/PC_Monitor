@@ -431,3 +431,32 @@ Not yet covered: the retry timing against a real failing WMI service.
   `tests/unit/test_board.py`, `test_board_card_partial_result_shows_what_was_read`, and the
   keyboard and reveal-then-reload steps in `test_board_card_masks_serial_until_shown` (ledger
   PCM-READ-001, PCM-LAYOUT-008, PCM-CICHECK-006, PCM-ISO-007).
+
+## F18. Helper processes end with the server (added 2026-11-30)
+The server starts helper programs: `nvidia-smi -l 1` (streams GPU readings for as long as it
+runs) and short PowerShell queries. Windows does not end a program's children when the program
+is stopped, so each time the server was restarted (killed, or its window closed by `app.py`'s
+relaunch) its `nvidia-smi` kept running with no parent. Ten were found running on 2026-11-30.
+
+Design:
+- **Job object.** At start, before any thread runs, `server.py` puts itself in a new Windows
+  job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (`tie_children_to_server()`). Every
+  child it starts afterwards is in the same job, and Windows ends all of them when the server
+  process ends for any reason (normal exit, crash, `taskkill /F`). The handle is kept for the
+  life of the process. Off Windows, or if any call fails, it logs one line and carries on: the
+  monitor must still run.
+- **Clean up earlier leaks.** At start the server also stops `nvidia-smi` processes that run
+  PC Monitor's own query (`--query-gpu=` with the server's `GPU_FIELDS` and `-l`) and whose
+  parent is gone (no process with that id, or one started after the child, so the id was
+  reused). Readers whose parent server is still running (a second copy on another port) are
+  left alone. The decision is the pure function `instances.is_orphan_gpu_reader()`.
+
+Tests:
+- Unit `tests/unit/test_instances.py`: `is_orphan_gpu_reader` for our query with no parent,
+  a reused parent id, a live parent, another program's `nvidia-smi` query, a one-shot query
+  without `-l`, a non-`nvidia-smi` program and a missing command line.
+- Integration `tests/integration/test_child_processes.py` (Windows): a Python process that
+  calls `tie_children_to_server()` and starts a long-running child is killed with
+  `TerminateProcess`; the child must be gone within 5 s. A control run without the call shows
+  the child survives, so the test can tell the two apart.
+Not yet covered: the orphan clean-up against a real `nvidia-smi` (CI runners have no NVIDIA GPU).

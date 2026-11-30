@@ -58,3 +58,36 @@ def find_previous(here, me):
         except (psutil.Error, OSError):
             continue
     return found
+
+
+def is_orphan_gpu_reader(name, cmdline, fields, parent_started, started):
+    """True if a process is a PC Monitor GPU reader (nvidia-smi streaming our own
+    `--query-gpu=<fields>` with `-l`) whose parent server is gone. `parent_started` is
+    the start time of the process now holding the parent's id (None if there is none);
+    a parent started after the child means the id was reused, so the real parent is gone."""
+    if not (name or "").lower().startswith("nvidia-smi"):
+        return False
+    args = list(cmdline or [])
+    if f"--query-gpu={fields}" not in args or "-l" not in args:
+        return False
+    return parent_started is None or parent_started > started
+
+
+def stop_orphan_gpu_readers(fields):
+    """Stop GPU readers left running by an earlier server that was killed. Returns
+    how many were stopped."""
+    import psutil
+    stopped = 0
+    for p in psutil.process_iter(["name", "cmdline", "ppid", "create_time"]):
+        try:
+            try:
+                parent_started = psutil.Process(p.info["ppid"]).create_time()
+            except (psutil.NoSuchProcess, ValueError):
+                parent_started = None
+            if is_orphan_gpu_reader(p.info["name"], p.info["cmdline"], fields,
+                                    parent_started, p.info["create_time"]):
+                p.kill()
+                stopped += 1
+        except (psutil.Error, OSError):
+            continue
+    return stopped
