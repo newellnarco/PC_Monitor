@@ -178,3 +178,9 @@ def test_task_states_reads_the_full_listing():
     st = g.task_states(listing)
     assert st["\\PC Monitor GPU"] == "Ready" and st["\\GPU Tweak II"] == "Disabled"
     assert "\\PC Monitor GPU watchdog" not in st
+
+
+@pytest.mark.parametrize("out", ["", "\n", "Folder: \\\n", "INFO: no tasks\n", 'not,"csv'])
+def test_an_empty_or_unreadable_listing_is_not_proof_of_absence(out):
+    """PCM-READ-004 (CodeRabbit): exit 0 with no task rows is a failed listing."""
+    assert g.task_states(out) is None

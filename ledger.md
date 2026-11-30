@@ -1322,3 +1322,38 @@ the branch is cut.
 |---|---|---|---|
 | [Queue policy only checked as text](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740431660) | Yes, fixed (Windows test with a throwaway task) | PCM-GPU-006 follow-up | `gpu-controls` |
 | [Children of the Python folder can have their own ACLs](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740440326) | Yes, fixed (confirmed on the Office PC) | PCM-GPU-011 | `gpu-controls` |
+
+## 2026-11-30: PCM-READ-004 — an empty task listing counted as "GPU Tweak II has no task"
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740519536](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740519536)).
+- **Symptom:** a listing that exited 0 but held no task rows (empty or unexpected output) gave
+  an empty map, so GPU Tweak II looked absent and the helper could write to the card.
+- **Root cause:** PCM-READ-003 trusted exit code 0 without looking at what came back.
+- **Fix:** `g.task_states` returns None when the output holds no task (Windows always has
+  some); the server and the helper treat that as a failed listing.
+- **Prevention:** unit `test_an_empty_or_unreadable_listing_is_not_proof_of_absence`,
+  integration `test_an_empty_listing_blocks_changes_in_the_server_and_the_helper` (no card
+  writes). The fake listing now always includes a Windows task, as a real one does.
+  Mutation-checked.
+- **Lesson:** a successful exit is not a successful read; check that the answer has the shape
+  a real answer always has.
+
+## 2026-11-30: PCM-GPU-012 — the fan loop could follow a choice whose start then failed
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740534465](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740534465)).
+- **Symptom:** while the server was starting the helper for Performance, the fan loop could
+  read the new request and run the Performance fan curve, even though the start then failed
+  and Silent was put back.
+- **Root cause:** PCM-GPU-009 put the helper's read under the request lock but not the fan
+  loop's (`GpuService.fan_setting`), the other reader of the same file.
+- **Fix:** `fan_setting` reads under the same lock with a 0.2 s wait; while a change is being
+  started it keeps the last setting; if the lock can't be opened at all it returns driver auto.
+- **Prevention:** `test_the_fans_never_follow_a_choice_whose_start_failed`. Mutation-checked.
+- **Lesson:** when a file gets a lock, find every reader of it (family rule: test the family).
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (third follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Empty listing with exit code 0](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740519536) | Yes, fixed | PCM-READ-004 | `read-status` |
+| [Fan loop reads the request without the lock](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740534465) | Yes, fixed | PCM-GPU-012 | `gpu-controls` |
+| [Latest wins accepted; queueing to be checked on Windows](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740533553) | Yes, covered by the Windows queue test in 66f2ad1 | PCM-GPU-006 follow-up | `gpu-controls` |

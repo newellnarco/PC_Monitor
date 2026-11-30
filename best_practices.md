@@ -3650,3 +3650,7 @@ change what it checks (`edited`, `ready_for_review`).
   folder that holds it; an owner can always make itself a writer (PCM-GPU-011).
 - A scheduler setting is tested against the scheduler, with a control run that shows the test
   can tell the wrong setting apart (PCM-GPU-006 follow-up).
+- An exit code of 0 is not a read that worked: check the output has the shape a real answer
+  always has (PCM-READ-004).
+- When a shared file gets a lock, every reader takes it, not only the one in the finding
+  (PCM-GPU-012).

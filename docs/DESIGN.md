@@ -844,3 +844,9 @@ administrators, and refuses links. Both tasks run `pythonw -I -B`. Tests: Window
 `tests/system/test_gpu_windows.py` (ACL tree cases on throwaway folders; Queue against a
 throwaway scheduled task, with an IgnoreNew control). Not yet covered: person-owned cache files
 created by other elevated Python runs after setup.
+
+*Changes 2026-11-30 (F20, PCM-READ-004, PCM-GPU-012):* a task listing with no tasks in it counts
+as failed. The fan loop reads the saved request under the request lock too; while a change is
+being started it keeps its last setting. Tests: unit empty-listing cases; integration
+`test_an_empty_listing_blocks_changes_in_the_server_and_the_helper` and
+`test_the_fans_never_follow_a_choice_whose_start_failed`.

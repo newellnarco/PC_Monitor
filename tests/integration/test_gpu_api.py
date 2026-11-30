@@ -23,6 +23,7 @@ class FakeSystem:
         self.calls, self.card, self.running = [], card, list(running)
         self.tasks = {"PC Monitor GPU": "Ready"} if tasks is None else tasks
         self.query_rc = 0             # non-zero: the task listing itself fails
+        self.query_out = None         # replaces the listing's output (exit 0)
 
     def __call__(self, args, timeout=20):
         self.calls.append(args)
@@ -42,8 +43,11 @@ class FakeSystem:
             assert args == ["schtasks", "/Query", "/FO", "CSV", "/NH"], args
             if self.query_rc:
                 rc = self.query_rc
+            elif self.query_out is not None:
+                out = self.query_out
             else:
-                out = "\n".join(f'"\\{n}","N/A","{st}"' for n, st in self.tasks.items())
+                rows = {"Microsoft\\Windows\\Defrag\\ScheduledDefrag": "Ready", **self.tasks}
+                out = "\n".join(f'"\\{n}","N/A","{st}"' for n, st in rows.items())   # Windows always has tasks
         return subprocess.CompletedProcess(args, rc, out, "")
 
 
@@ -325,3 +329,44 @@ def test_a_running_helper_never_reads_a_choice_whose_start_failed(gpu_api, monke
     assert call("POST", "/api/gpu", {"preset": "performance"})[0] == 500
     svc.run.reader.join(15)
     assert seen == [{"preset": "gaming"}]
+
+
+@pytest.mark.parametrize("output", ["", "INFO: something unexpected\n"])
+def test_an_empty_listing_blocks_changes_in_the_server_and_the_helper(gpu_api, output):
+    """PCM-READ-004 (CodeRabbit): exit code 0 with no tasks in it proves nothing."""
+    call, fake, svc = gpu_api
+    fake.query_out = output
+    status, out = call("POST", "/api/gpu", {"preset": "gaming"})
+    assert status == 409 and "could not check" in out["error"]
+    helper_fake = FakeSystem()
+    helper_fake.query_out = output
+    res = gpu_helper.apply({"preset": "performance"}, run=helper_fake)
+    assert not res["ok"] and "could not check" in res["error"]
+    assert not any(c[0] == "nvidia-smi" and c[1] in ("-pl", "-lgc", "-rgc") for c in helper_fake.calls)
+
+
+class RunFailsWhileFansRead(RunFails):
+    """While the server starts the task, the fan loop asks which fan setting to follow."""
+
+    def __init__(self, svc, **kw):
+        super().__init__(**kw)
+        self.svc, self.seen = svc, []
+
+    def __call__(self, args, timeout=20):
+        if args[:2] == ["schtasks", "/Run"]:
+            t = threading.Thread(target=lambda: self.seen.append(self.svc.fan_setting()))
+            t.start()
+            t.join(5)
+        return super().__call__(args, timeout)
+
+
+def test_the_fans_never_follow_a_choice_whose_start_failed(gpu_api):
+    """PCM-GPU-012 (CodeRabbit): the fan loop read the request without the lock."""
+    call, fake, svc = gpu_api
+    assert call("POST", "/api/gpu", {"preset": "silent"})[0] == 200
+    silent = svc.fan_setting()
+    assert silent and silent["mode"] == "curve"
+    svc.run = RunFailsWhileFansRead(svc)
+    assert call("POST", "/api/gpu", {"preset": "performance"})[0] == 500
+    assert svc.run.seen == [silent]
+    assert svc.fan_setting() == silent

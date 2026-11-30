@@ -160,12 +160,14 @@ TASK_QUERY = ["schtasks", "/Query", "/FO", "CSV", "/NH"]   # every task: rc 0 on
 def task_states(csv_text):
     """{"\\Task name": "Ready" | "Running" | "Disabled" ...} from TASK_QUERY's output.
     Listing every task (instead of /TN name) is what tells "no such task" (absent from a
-    listing that worked) from "could not ask" (the listing failed), PCM-READ-002."""
+    listing that worked) from "could not ask" (the listing failed), PCM-READ-002. None when
+    the output holds no task at all: Windows always has tasks, so an empty or unreadable
+    listing is a failed one, not proof that a task is absent (PCM-READ-004)."""
     out = {}
     for row in csv.reader(csv_text.splitlines()):
         if len(row) >= 3 and row[0].startswith("\\"):
             out.setdefault(row[0], row[-1])
-    return out
+    return out or None
 
 
 # ------------------------------------------------------------------ request file lock

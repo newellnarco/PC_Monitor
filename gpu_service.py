@@ -39,6 +39,7 @@ class GpuService:
         self._apply_lock = threading.Lock()
         self.lock_file = os.path.join(data_dir, "gpu_request.lock")
         self._tasks, self._tasks_t = None, 0.0
+        self._fan_last = None           # fan setting from the last request read
 
     @staticmethod
     def _process_names():
@@ -69,9 +70,10 @@ class GpuService:
             out = self.run(g.TASK_QUERY)
         except (OSError, subprocess.SubprocessError):
             return None
-        if out.returncode != 0:
+        tasks = g.task_states(out.stdout) if out.returncode == 0 else None
+        if tasks is None:
             return None
-        self._tasks, self._tasks_t = g.task_states(out.stdout), now
+        self._tasks, self._tasks_t = tasks, now
         return self._tasks
 
     def task_state(self, name, fresh=False):
@@ -118,7 +120,20 @@ class GpuService:
         """The fan setting the fan loop follows: from the saved request (a preset's fans or
         the manual ones), or None (driver auto) when there is none, it is invalid, or GPU
         Tweak II is running (two programs must not fight over the fans)."""
-        req = self._read_json(self.request_file)
+        # Read under the request lock, like the helper: while a change is being started (or
+        # rolled back) the fans keep the last setting instead of following a choice whose
+        # start may still fail (PCM-GPU-012).
+        try:
+            with g.file_lock(self.lock_file, timeout=0.2):
+                req = self._read_json(self.request_file)
+        except TimeoutError:
+            return self._fan_last
+        except OSError:                 # the lock can't be opened: back to driver auto
+            return None
+        self._fan_last = self._fan_from(req)
+        return self._fan_last
+
+    def _fan_from(self, req):
         if not isinstance(req, dict):
             return None
         preset = req.get("preset")

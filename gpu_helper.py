@@ -48,9 +48,10 @@ def gputweak_check(run=run):
         raise g.Invalid("could not list running programs to check for GPU Tweak II")
     names = [ln.split('","')[0].strip('"') for ln in out.stdout.splitlines() if ln.strip()]
     q = run(g.TASK_QUERY)               # all tasks: only a listing that worked proves absence
-    if q.returncode != 0:
+    tasks = g.task_states(q.stdout) if q.returncode == 0 else None
+    if tasks is None:                   # failed, empty or unreadable (PCM-GPU-008, PCM-READ-004)
         raise g.Invalid("could not check whether GPU Tweak II starts at logon; nothing was changed")
-    state = g.task_states(q.stdout).get("\\" + GPUTWEAK_TASK)
+    state = tasks.get("\\" + GPUTWEAK_TASK)
     c = g.gputweak_conflict(names, state not in (None, "Disabled"))
     if c["gputweak_running"]:
         raise g.Invalid("GPU Tweak II is running and also controls this GPU; nothing was changed")
