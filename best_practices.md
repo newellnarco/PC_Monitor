@@ -3680,3 +3680,10 @@ change what it checks (`edited`, `ready_for_review`).
 - Every power condition the UPS reports gets an issue with a `power_` id, so it lands in the
   permanent power log. Events shorter than the display interval (a switch to battery) are
   caught by a faster status watch and logged on their own, never only shown live.
+
+### `gpu-controls` (addition, 2026-12-01, PCM-GPU-023)
+- Anything the driver accepts only from an administrator (power, clocks, fan writes) runs in
+  the elevated helper. The server only reads and asks the helper; it never writes to the fans
+  (`test_the_server_never_writes_to_the_fans`).
+- A change to the helper files needs the installed copy updated: the card's "Update GPU
+  controls" appears when `helper_current` is false. Each scheduled task's Python starts with `$py`.

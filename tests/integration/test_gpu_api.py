@@ -348,25 +348,109 @@ def test_an_empty_listing_blocks_changes_in_the_server_and_the_helper(gpu_api, o
 class RunFailsWhileFansRead(RunFails):
     """While the server starts the task, the fan loop asks which fan setting to follow."""
 
-    def __init__(self, svc, **kw):
+    def __init__(self, svc, fan_setting, **kw):
         super().__init__(**kw)
-        self.svc, self.seen = svc, []
+        self.svc, self.fan_setting, self.seen = svc, fan_setting, []
 
     def __call__(self, args, timeout=20):
         if args[:2] == ["schtasks", "/Run"]:
-            t = threading.Thread(target=lambda: self.seen.append(self.svc.fan_setting()))
+            t = threading.Thread(target=lambda: self.seen.append(self.fan_setting()))
             t.start()
             t.join(5)
         return super().__call__(args, timeout)
 
 
 def test_the_fans_never_follow_a_choice_whose_start_failed(gpu_api):
-    """PCM-GPU-012 (CodeRabbit): the fan loop read the request without the lock."""
+    """PCM-GPU-012 (CodeRabbit): the fan loop read the request without the lock. Since
+    PCM-GPU-023 the loop runs in the elevated helper and reads it with fan_setting_reader."""
     call, fake, svc = gpu_api
+    fan_setting = gpu_helper.fan_setting_reader(svc.request_file, svc.lock_file, run=FakeSystem())
     assert call("POST", "/api/gpu", {"preset": "silent"})[0] == 200
-    silent = svc.fan_setting()
+    silent = fan_setting()
     assert silent and silent["mode"] == "curve"
-    svc.run = RunFailsWhileFansRead(svc)
+    svc.run = RunFailsWhileFansRead(svc, fan_setting)
     assert call("POST", "/api/gpu", {"preset": "performance"})[0] == 500
     assert svc.run.seen == [silent]
-    assert svc.fan_setting() == silent
+    assert fan_setting() == silent
+
+
+# ---- PCM-GPU-023: the elevated helper drives the fans; the server only shows them
+def _installed(tmp_path, same=True):
+    """An installed helper folder with copies of the app's helper files."""
+    import gpu_service
+    inst = tmp_path / "Program Files" / "PC Monitor"
+    inst.mkdir(parents=True)
+    app = os.path.dirname(os.path.abspath(gpu_service.__file__))
+    for n in gpu_service.HELPER_FILES:
+        data = open(os.path.join(app, n), "rb").read()
+        (inst / n).write_bytes(data if same or n != "gpu_fans.py" else data + b"# old\n")
+    return str(inst / "gpu_helper.py")
+
+
+def _svc(tmp_path, tasks, same=True, clock=None):
+    fake = FakeSystem(tasks=tasks)
+    svc = GpuService(data_dir=str(tmp_path / "data"), helper=_installed(tmp_path, same), run=fake,
+                     processes=lambda: ["python.exe"], read_coolers=lambda: [{"id": 1, "rpm": 0}],
+                     clock=clock or time.time)
+    svc.fans = True
+    return svc, fake
+
+
+FANS_READY = {"PC Monitor GPU": "Ready", "PC Monitor GPU fans": "Running"}
+
+
+def test_the_helper_is_current_only_when_its_files_match_the_app(tmp_path):
+    assert _svc(tmp_path / "a", FANS_READY)[0].helper_current()
+    assert not _svc(tmp_path / "b", FANS_READY, same=False)[0].helper_current()
+
+
+def test_the_card_shows_the_helpers_fresh_fan_state(tmp_path):
+    svc, _ = _svc(tmp_path, FANS_READY)
+    os.makedirs(os.path.dirname(svc.fan_state_file), exist_ok=True)
+    with open(svc.fan_state_file, "w") as f:
+        json.dump({"t": time.time(), "mode": "fixed", "pct": 100, "hot": False, "error": None,
+                   "coolers": [{"id": 1, "rpm": 1500}]}, f)
+    st = svc.state()
+    assert st["helper_current"] and st["fans"]["pct"] == 100 and st["fans"]["error"] is None
+
+
+@pytest.mark.parametrize("tasks,same,error", [
+    ({"PC Monitor GPU": "Ready"}, True, "Update GPU controls"),       # helper from before the fan task
+    (FANS_READY, False, "Update GPU controls"),                        # helper files out of date
+    ({"PC Monitor GPU": "Ready", "PC Monitor GPU fans": "Disabled"}, True, "turned off"),
+    (FANS_READY, True, "Starting"),                                    # task there, loop not publishing
+])
+def test_a_stale_fan_state_says_why_nothing_drives_the_fans(tmp_path, tasks, same, error):
+    svc, _ = _svc(tmp_path, tasks, same)
+    fans = svc.state()["fans"]
+    assert error in fans["error"] and fans["mode"] == "auto" and fans["coolers"] == [{"id": 1, "rpm": 0}]
+
+
+def test_the_fan_task_is_started_at_most_once_a_minute(tmp_path):
+    now = [1000.0]
+    svc, fake = _svc(tmp_path, FANS_READY, clock=lambda: now[0])
+    starts = lambda: sum(c[:4] == ["schtasks", "/Run", "/TN", "PC Monitor GPU fans"] for c in fake.calls)  # noqa: E731
+    for t in (1000, 1010, 1059):
+        now[0] = t
+        svc.state()
+    assert starts() == 1
+    now[0] = 1061
+    svc.state()
+    assert starts() == 2
+
+
+def test_a_saved_change_starts_the_fan_task_right_away(gpu_api):
+    call, fake, svc = gpu_api
+    svc.fans = True
+    assert call("POST", "/api/gpu", {"preset": "silent"})[0] == 200
+    assert ["schtasks", "/Run", "/TN", "PC Monitor GPU fans"] in fake.calls
+
+
+def test_the_server_never_writes_to_the_fans():
+    """PCM-GPU-018 family: only the elevated helper may write to the fans. The server and the
+    service it uses must not create a fan loop or call a fan write."""
+    import gpu_service
+    import server
+    for mod in (server, gpu_service):
+        src = open(mod.__file__, encoding="utf-8").read()
+        assert "set_level" not in src and "FanLoop" not in src and "restore_auto" not in src, mod.__name__

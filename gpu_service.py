@@ -11,6 +11,10 @@ import time
 import gpu_control as g
 
 TASK = "PC Monitor GPU"
+FAN_TASK = "PC Monitor GPU fans"   # the elevated fan loop (PCM-GPU-023)
+HELPER_FILES = ("gpu_helper.py", "gpu_control.py", "gpu_fans.py")
+FAN_STATE_FRESH = 5.0              # seconds: older fan_state.json means the loop isn't running
+FAN_TASK_RETRY = 60.0              # start the fan task at most this often
 GPUTWEAK_TASK = "GPU Tweak II"
 DATA_DIR = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "PC Monitor")
 HELPER_INSTALLED = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"),
@@ -28,18 +32,22 @@ def _run(args, timeout=20):
 class GpuService:
     """All outside calls go through `run` and `processes` so tests can fake them."""
 
-    def __init__(self, data_dir=DATA_DIR, helper=HELPER_INSTALLED, run=_run, processes=None):
+    def __init__(self, data_dir=DATA_DIR, helper=HELPER_INSTALLED, run=_run, processes=None,
+                 app_dir=None, read_coolers=None, clock=time.time):
         self.request_file = os.path.join(data_dir, "gpu_request.json")
+        self.fan_state_file = os.path.join(data_dir, "fan_state.json")
+        self.app_dir = app_dir or os.path.dirname(os.path.abspath(__file__))
+        self.read_coolers = read_coolers      # set on Windows with NVIDIA (reads need no rights)
+        self.clock = clock
+        self._fan_task_started = None
         self.result_file = os.path.join(data_dir, "gpu_result.json")
         self.helper, self.run = helper, run
         self.processes = processes or self._process_names
         self.heartbeat_file = os.path.join(data_dir, "fan_heartbeat.json")
-        self._tweak_checked, self._tweak_running = 0.0, False
-        self.fans = None                # FanLoop, when fan control runs (Windows + NVIDIA)
+        self.fans = False               # True when this PC has NVAPI fans to show (Windows + NVIDIA)
         self._apply_lock = threading.Lock()
         self.lock_file = os.path.join(data_dir, "gpu_request.lock")
         self._tasks, self._tasks_t = None, 0.0
-        self._fan_last = None           # fan setting from the last request read
 
     @staticmethod
     def _process_names():
@@ -101,53 +109,67 @@ class GpuService:
         """Installed and its task exists and is enabled (a Disabled task never runs)."""
         return os.path.exists(self.helper) and self.task_state(TASK, fresh) not in (None, "Disabled", QUERY_FAILED)
 
+    def helper_current(self):
+        """The installed helper files are byte for byte the app's (PCM-GPU-023). An older
+        helper lacks the fan loop, so the card offers to update it."""
+        installed = os.path.dirname(self.helper)
+        for name in HELPER_FILES:
+            mine, theirs = (self._read_bytes(os.path.join(d, name)) for d in (self.app_dir, installed))
+            if mine is None or mine != theirs:
+                return False
+        return True
+
+    def start_fan_task(self, force=False):
+        """Start the elevated fan loop's task (one instance: a running one ignores this).
+        At most once a minute unless `force`. Returns True if it was asked to start."""
+        now = self.clock()
+        if not force and self._fan_task_started is not None and now - self._fan_task_started < FAN_TASK_RETRY:
+            return False
+        self._fan_task_started = now
+        try:
+            return self.run(["schtasks", "/Run", "/TN", FAN_TASK]).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def fans_state(self, ready=None, current=None):
+        """What the card shows about the fans. The server never writes to them: the elevated
+        helper's loop does and publishes fan_state.json (PCM-GPU-023, PCM-GPU-018)."""
+        st = self._read_json(self.fan_state_file)
+        if isinstance(st, dict) and isinstance(st.get("t"), (int, float)) \
+                and 0 <= self.clock() - st["t"] < FAN_STATE_FRESH:
+            return {k: st.get(k) for k in ("mode", "pct", "hot", "error", "coolers")}
+        try:
+            coolers = self.read_coolers() if self.read_coolers else []
+        except OSError:
+            coolers = []
+        ready = self.helper_ready() if ready is None else ready
+        current = self.helper_current() if current is None else current
+        if not ready:
+            why = None                  # the card already asks to enable GPU controls
+        elif not current or self.task_state(FAN_TASK) in (None, QUERY_FAILED):
+            why = "needs the updated GPU helper: click Update GPU controls and approve the Windows prompt"
+        elif self.task_state(FAN_TASK) == "Disabled":
+            why = "The GPU fan task is turned off in Task Scheduler"
+        else:
+            self.start_fan_task()
+            why = "Starting the GPU fan control…"
+        return {"mode": "auto", "pct": None, "hot": False, "error": why, "coolers": coolers}
+
     def state(self, power_log=(), psu_since=None):
         lim, now = self.read_card()
         request = self._read_json(self.request_file)
         result = self._read_json(self.result_file)
+        ready, current = self.helper_ready(), self.helper_current()
         st = {"available": lim is not None, "error": None if lim else now,
               "limits": lim, "now": now if lim else None,
-              "helper_ready": self.helper_ready(),
+              "helper_ready": ready, "helper_current": current,
               "helper_disabled": self.task_state(TASK) == "Disabled",
               "conflict": self._conflict(),
               "presets": {k: g.PRESETS[k] for k in g.PRESET_ORDER},
               "request": request, "result": result,
               "performance_warning": g.performance_warning(power_log, time.time(), since=psu_since),
-              "fans": self.fans.state if self.fans else None}
+              "fans": self.fans_state(ready, current) if self.fans else None}
         return st
-
-    def fan_setting(self):
-        """The fan setting the fan loop follows: from the saved request (a preset's fans or
-        the manual ones), or None (driver auto) when there is none, it is invalid, or GPU
-        Tweak II is running (two programs must not fight over the fans)."""
-        # Read under the request lock, like the helper: while a change is being started (or
-        # rolled back) the fans keep the last setting instead of following a choice whose
-        # start may still fail (PCM-GPU-012).
-        try:
-            with g.file_lock(self.lock_file, timeout=0.2):
-                req = self._read_json(self.request_file)
-        except TimeoutError:
-            return self._fan_last
-        except OSError:                 # the lock can't be opened: back to driver auto
-            return None
-        self._fan_last = self._fan_from(req)
-        return self._fan_last
-
-    def _fan_from(self, req):
-        if not isinstance(req, dict):
-            return None
-        preset = req.get("preset")
-        fan = (g.PRESETS.get(preset, {}).get("fan") if isinstance(preset, str) else None) \
-            if "preset" in req else req.get("fan")
-        try:
-            fan = g.validate_fan(fan)
-        except g.Invalid:
-            return None
-        now = time.time()
-        if now - self._tweak_checked > 10:
-            self._tweak_running = g.gputweak_conflict(self.processes(), False)["gputweak_running"]
-            self._tweak_checked = now
-        return None if self._tweak_running else fan
 
     def apply(self, body):
         """Validate, save the request and start the helper. Returns (status, payload)."""
@@ -192,6 +214,8 @@ class GpuService:
             else:
                 self._publish(previous)
             return 500, {"error": "the GPU helper task could not be started"}
+        if self.fans:
+            self.start_fan_task(force=True)   # follow the new fan choice now (PCM-GPU-023)
         return 200, {"request": request}
 
     @staticmethod

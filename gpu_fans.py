@@ -107,9 +107,11 @@ class FanLoop:
     fans are manual, which the helper's watchdog checks."""
     FAILS_BEFORE_AUTO = 3
 
-    def __init__(self, api_factory, setting, temp, heartbeat_file, log=None, sleep=time.sleep):
+    def __init__(self, api_factory, setting, temp, heartbeat_file, log=None, sleep=time.sleep,
+                 state_file=None):
         self.api_factory, self.setting, self.temp = api_factory, setting, temp
         self.heartbeat_file, self.log, self.sleep = heartbeat_file, log, sleep
+        self.state_file = state_file    # the elevated helper publishes its state here (PCM-GPU-023)
         # manual=None until known: the first auto pass reads the coolers and writes "auto"
         # only if one was left manual (an earlier server killed while driving them). Writes
         # need administrator rights, reads don't, so fans already on auto are left alone
@@ -146,6 +148,18 @@ class FanLoop:
         self.fails = 0
         return pct
 
+    def _publish(self):
+        """Write the loop state (with the time) for the server to show. Best effort."""
+        if not self.state_file:
+            return
+        tmp = self.state_file + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({**self.state, "t": time.time()}, f)
+            os.replace(tmp, self.state_file)
+        except OSError:
+            pass
+
     def _beat(self):
         tmp = self.heartbeat_file + ".tmp"
         try:
@@ -154,6 +168,22 @@ class FanLoop:
             os.replace(tmp, self.heartbeat_file)
         except OSError:
             pass
+
+    def run_once(self):
+        """One pass of `run`: step, count failures, publish the state."""
+        try:
+            self.step()
+        except Exception as e:      # noqa: BLE001
+            self.fails += 1
+            self.state["error"] = str(e)
+            if self.fails == self.FAILS_BEFORE_AUTO:
+                self._say(f"fan control failed {self.fails} times ({e}); fans to driver auto")
+                self.restore_auto()
+            if self.fails >= self.FAILS_BEFORE_AUTO:
+                self.api = None              # try a fresh NVAPI session later
+                self._publish()
+                self.sleep(30)
+        self._publish()
 
     def restore_auto(self):
         try:
@@ -168,17 +198,7 @@ class FanLoop:
 
     def run(self):
         while not self.stop_event.is_set():
-            try:
-                self.step()
-            except Exception as e:      # noqa: BLE001
-                self.fails += 1
-                self.state["error"] = str(e)
-                if self.fails == self.FAILS_BEFORE_AUTO:
-                    self._say(f"fan control failed {self.fails} times ({e}); fans to driver auto")
-                    self.restore_auto()
-                if self.fails >= self.FAILS_BEFORE_AUTO:
-                    self.api = None              # try a fresh NVAPI session later
-                    self.sleep(30)
+            self.run_once()
             self.sleep(1)
         self.restore_auto()
 

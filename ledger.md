@@ -2174,3 +2174,16 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-PAGE-012 | The last part of a reply was lost on the Office PC |
+
+## 2026-12-01: PCM-GPU-023 — GPU fan changes never reached the fans
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, the person: "fan on gpu ... not changing". The card showed "Fan control: NVAPI fan control write needs administrator rights (status -137)" after an Apply of fixed 100 %. The power limit (450 W) and clock cap (2100 MHz) from the same Apply were applied.
+- **Symptom:** any fan choice other than driver auto (fixed speed, the Silent and Performance curves) did nothing.
+- **Root cause:** the fan loop ran inside the server, which is not elevated, and the NVIDIA driver accepts fan writes only from an administrator. PCM-GPU-018 made the server say so, but the loop was never moved into the elevated helper.
+- **Fix:** the loop runs elevated as `gpu_helper.py fans` from a third task, "PC Monitor GPU fans", registered and started by setup. It follows the saved request under the request lock, reads the temperature from nvidia-smi, and publishes `fan_state.json`. The server only reads: it shows that state, or says why nothing drives the fans, and starts the task. An out-of-date installed helper is detected (`helper_current`) and the card offers "Update GPU controls".
+- **Prevention:** `test_the_server_never_writes_to_the_fans` (fails on the old server, which ran `FanLoop`); helper reader, temperature and state tests in `test_fan_loop.py`; `helper_current`, stale-state and task-start tests in `test_gpu_api.py`; the Update button test; setup task tests. All mutation-checked.
+- **Lesson:** anything that needs administrator rights belongs in the elevated helper from the start; a clear error message is not a fix.
+
+| Id | Entry |
+|---|---|
+| PCM-GPU-023 | GPU fan changes never reached the fans |

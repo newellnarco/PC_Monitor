@@ -363,24 +363,25 @@ def gpu_loop():
 
 
 def start_fan_control():
-    """Fan control (DESIGN.md F20 step 2): only with NVAPI (Windows, NVIDIA driver)."""
+    """GPU fans (DESIGN.md F20, PCM-GPU-023): only with NVAPI (Windows, NVIDIA driver). The
+    elevated helper's loop drives them; the server only reads the coolers to show them."""
     if os.name != "nt":
         return
-    import atexit
+    from gpu_fans import Nvapi
+    api = {}
 
-    from gpu_fans import FanLoop, Nvapi
-
-    def gpu_temp():
-        d = gpu_state["data"]
-        return d["temp"] if d and time.time() - gpu_state["at"] < 5 else None
-    try:
-        os.makedirs(os.path.dirname(gpu.heartbeat_file), exist_ok=True)
-    except OSError:
-        pass
-    gpu.fans = FanLoop(Nvapi, gpu.fan_setting, gpu_temp, gpu.heartbeat_file,
-                       log=lambda m: log.info("fans: %s", m))
-    atexit.register(gpu.fans.restore_auto)
-    threading.Thread(target=gpu.fans.run, daemon=True).start()
+    def read_coolers():
+        if "nv" not in api:
+            api["nv"] = Nvapi()
+        try:
+            return api["nv"].status()
+        except OSError:
+            api.pop("nv", None)                # a fresh NVAPI session next time
+            raise
+    gpu.read_coolers = read_coolers
+    gpu.fans = True
+    if gpu.helper_ready() and gpu.helper_current():
+        gpu.start_fan_task(force=True)
 
 
 # ------------------------------------------------------------- internet thread

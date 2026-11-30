@@ -1,7 +1,8 @@
 # One-time setup for PC Monitor's GPU controls (DESIGN.md F20). Started elevated by
 # server.py when the person clicks "Enable GPU controls" (one Windows approval prompt).
 # Installs the helper where only administrators can change it, and registers the task
-# "PC Monitor GPU" that runs it with highest privileges at logon and on request.
+# "PC Monitor GPU" that runs it with highest privileges at logon and on request, the
+# watchdog, and "PC Monitor GPU fans", the elevated fan loop (PCM-GPU-023).
 param(
     [Parameter(Mandatory = $true)][string]$Source,     # the app folder
     [Parameter(Mandatory = $true)][string]$Pythonw,    # pythonw.exe to run the helper
@@ -65,6 +66,18 @@ try {
         -RepetitionInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName 'PC Monitor GPU watchdog' -Action $wAction -Trigger $wTrigger `
         -Principal $principal -Settings $wSet -Force | Out-Null
+    # Fan loop (PCM-GPU-023): the driver takes fan writes only from an administrator, so the
+    # loop runs here, elevated, from logon until logoff. One instance; restarted if it fails.
+    $fSet = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
+        -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    $fAction = New-ScheduledTaskAction -Execute $Pythonw `
+        -Argument ('{0} "{1}" fans' -f $py, (Join-Path $dest 'gpu_helper.py')) -WorkingDirectory $dest
+    Register-ScheduledTask -TaskName 'PC Monitor GPU fans' -Action $fAction -Trigger $trigger `
+        -Principal $principal -Settings $fSet -Force | Out-Null
+    # An older loop keeps the old code loaded: restart it on the files just installed.
+    Stop-ScheduledTask -TaskName 'PC Monitor GPU fans' -ErrorAction SilentlyContinue
+    Start-ScheduledTask -TaskName 'PC Monitor GPU fans'
     'ok'
 } finally {
     Stop-Transcript | Out-Null

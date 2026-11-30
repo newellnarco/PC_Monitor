@@ -1341,6 +1341,25 @@ def test_gpu_tweak_conflict_and_setup_states(open_page):
     assert posts[-1] == ("gpu/setup", {})
 
 
+
+def test_an_out_of_date_helper_offers_the_update(open_page):
+    """PCM-GPU-023: a helper installed before the fan loop moved into it can't drive the fans;
+    the card offers the same one-approval setup as "Update GPU controls"."""
+    posts = []
+    fans = {"mode": "auto", "pct": None, "hot": False, "coolers": [],
+            "error": "needs the updated GPU helper: click Update GPU controls and approve the Windows prompt"}
+    page = open_page(setup=_gpu_routes(dict(GPU_READY, helper_current=False, fans=fans), posts))
+    page.wait_for_selector("#gSetup:visible", timeout=15000)
+    assert page.text_content("#gSetup") == "Update GPU controls"
+    assert "updated GPU helper" in page.text_content("#gfans")
+    assert not page.locator("#gPower").is_disabled()          # power and clock still work
+    _post_gpu(page, lambda: page.click("#gSetup"))
+    assert posts[-1] == ("gpu/setup", {})
+    page.context.close()
+    page = open_page(setup=_gpu_routes(dict(GPU_READY, helper_current=True), posts))
+    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
+    assert not page.is_visible("#gSetup")
+
 def test_a_card_that_grows_between_updates_never_overlaps_the_next(server, browser, restore_settings):
     """PCM-LAYOUT-013: content that arrives on its own timer (the GPU controls load every 5 s,
     not with the 1 s update) must re-run the layout, or a manual layout shows the grown card

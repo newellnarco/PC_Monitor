@@ -240,3 +240,15 @@ def test_the_queue_test_can_tell_a_dropped_start(tmp_path):
     settings = _settings_from_setup().replace("-MultipleInstances Queue", "-MultipleInstances IgnoreNew")
     log = _run_two_starts(tmp_path, settings)
     assert log == ["run", "gaming", "done", "gaming"], log
+
+
+def test_setup_registers_the_elevated_fan_loop_with_no_time_limit():
+    """PCM-GPU-023: the fan task runs `gpu_helper.py fans` from logon until logoff (no time
+    limit, one instance) and setup restarts it on the files just installed."""
+    s = (ROOT / "gpu_setup.ps1").read_text(encoding="utf-8")
+    block = s[s.index("$fSet = "):s.index("$fAction = ")]
+    out = _ps(block + "\n$fSet.ExecutionTimeLimit; $fSet.MultipleInstances; $fSet.RestartCount")
+    assert out.split() == ["PT0S", "IgnoreNew", "3"], out
+    assert "'{0} \"{1}\" fans'" in s and "Register-ScheduledTask -TaskName 'PC Monitor GPU fans'" in s
+    assert s.index("Stop-ScheduledTask -TaskName 'PC Monitor GPU fans'") < \
+        s.index("Start-ScheduledTask -TaskName 'PC Monitor GPU fans'")

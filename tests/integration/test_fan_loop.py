@@ -151,3 +151,80 @@ def test_helper_watchdog_restores_auto_only_when_the_server_stopped(tmp_path):
     assert gpu_helper.watchdog(lambda: api, str(beat), now=1020.0)
     assert api.levels == [60, None]
     assert not gpu_helper.watchdog(lambda: api, str(beat), now=5000.0)   # already auto
+
+
+# ---- PCM-GPU-023: the loop runs in the elevated helper and publishes its state
+import subprocess  # noqa: E402
+
+import gpu_helper  # noqa: E402
+
+
+def test_each_pass_publishes_the_state_for_the_server(tmp_path):
+    api = FakeNvapi()
+    state = tmp_path / "fan_state.json"
+    loop = FanLoop(lambda: api, lambda: {"mode": "fixed", "pct": 70}, lambda: 50,
+                   str(tmp_path / "hb.json"), sleep=lambda s: None, state_file=str(state))
+    loop.run_once()
+    got = json.load(open(state))
+    assert (got["mode"], got["pct"], got["error"]) == ("fixed", 70, None) and got["t"] > 0
+    api.writes_fail = True                          # a failed pass is published too
+    loop.run_once()
+    assert "administrator" in json.load(open(state))["error"]
+
+
+class Sys:
+    def __init__(self, running=("python.exe",), temp="55", rc=0):
+        self.running, self.temp, self.rc, self.calls = list(running), temp, rc, []
+
+    def __call__(self, args, timeout=20):
+        self.calls.append(args[0])
+        if args[0] == "tasklist":
+            out = "\n".join(f'"{n}","1","Console","1","1 K"' for n in self.running)
+            return subprocess.CompletedProcess(args, self.rc, out, "")
+        return subprocess.CompletedProcess(args, self.rc, self.temp + "\n", "")
+
+
+@pytest.fixture
+def reader(tmp_path):
+    req = tmp_path / "gpu_request.json"
+
+    def mk(content, sys=None, clock=lambda: 0.0):
+        if content is not None:
+            req.write_text(content if isinstance(content, str) else json.dumps(content))
+        return gpu_helper.fan_setting_reader(str(req), str(tmp_path / "gpu_request.lock"),
+                                             run=sys or Sys(), clock=clock)
+    return mk
+
+
+def test_the_helper_follows_the_saved_fan_choice(reader):
+    assert reader({"preset": "performance"})()["mode"] == "curve"
+    assert reader({"power_w": 300, "clock_cap": None, "fan": {"mode": "fixed", "pct": 80}})() == \
+        {"mode": "fixed", "pct": 80}
+
+
+@pytest.mark.parametrize("content", [None, "not json", {"fan": {"mode": "fixed", "pct": 900}}])
+def test_the_helper_leaves_the_fans_to_the_driver_without_a_valid_choice(reader, content):
+    assert reader(content)() is None
+
+
+@pytest.mark.parametrize("sys", [Sys(running=("GPUTweakII.exe",)), Sys(rc=1)])
+def test_the_helper_leaves_the_fans_alone_while_gpu_tweak_runs_or_cant_be_checked(reader, sys):
+    assert reader({"preset": "performance"}, sys=sys)() is None
+
+
+def test_gpu_tweak_is_checked_every_10_seconds_not_every_pass(reader):
+    sys, now = Sys(), [0.0]
+    setting = reader({"preset": "performance"}, sys=sys, clock=lambda: now[0])
+    for t in (0, 1, 5, 9.9, 10, 11):
+        now[0] = t
+        setting()
+    assert sys.calls.count("tasklist") == 2
+
+
+def test_the_helper_reads_the_gpu_temperature_at_most_every_2_seconds():
+    sys, now = Sys(temp="61"), [0.0]
+    temp = gpu_helper.smi_temp(run=sys, clock=lambda: now[0])
+    assert [temp() for _ in range(3)] == [61.0] * 3 and sys.calls.count("nvidia-smi") == 1
+    now[0] = 2.0
+    sys.temp = "bad"
+    assert temp() is None                      # a failed read gives no temperature

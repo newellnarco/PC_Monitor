@@ -902,7 +902,10 @@ function renderGpuCtl() {
   $('gPowerV').textContent = $('gPower').value + ' W'; $('gClockV').textContent = gClockText($('gClock').value);
   for (const el of [$('gPower'), $('gClock'), $('gFanMode'), $('gFan')]) el.disabled = !ready;
   $('gApply').disabled = !(ready && gpuEdited);
-  $('gSetup').style.display = g && g.available && !g.helper_ready && !g.helper_disabled ? '' : 'none';
+  // an installed helper from before the fan loop is updated with the same one approval (PCM-GPU-023)
+  const gUpdate = g && g.available && g.helper_ready && g.helper_current === false;
+  $('gSetup').style.display = g && g.available && ((!g.helper_ready && !g.helper_disabled) || gUpdate) ? '' : 'none';
+  $('gSetup').textContent = gUpdate ? 'Update GPU controls' : 'Enable GPU controls';
   let m = '';
   if (g && g.conflict.gputweak_running) m += gpuMsg('warn', 'ASUS GPU Tweak II is running and also controls this card. Close it to use these controls.');
   if (g && g.conflict.gputweak_autostart) m += gpuMsg('warn', 'ASUS GPU Tweak II starts at logon and would undo these settings. Turn off its startup first.');
@@ -948,7 +951,7 @@ async function postGpu(path, body) {
   const rev = gpuEditRev;      // an edit made while this request is out is kept (PCM-GPU-007)
   const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {})});
   const out = await r.json().catch(() => ({}));
-  toast(r.ok ? (path.endsWith('setup') ? 'Approve the Windows prompt to enable GPU controls' : 'Applying GPU settings…') : (out.error || 'GPU change refused'));
+  toast(r.ok ? (path.endsWith('setup') ? 'Approve the Windows prompt to set up GPU controls' : 'Applying GPU settings…') : (out.error || 'GPU change refused'));
   if (rev === gpuEditRev) gpuEdited = false;
   setTimeout(loadGpu, 1500);
 }

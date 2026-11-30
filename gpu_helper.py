@@ -2,7 +2,8 @@
 the copy installed in Program Files (only administrators can change it).
 
     gpu_helper.py apply      apply the saved request (server asked, or at logon)
-    gpu_helper.py watchdog   every minute: fans manual but the server stopped -> driver auto
+    gpu_helper.py watchdog   every minute: fans manual but their loop stopped -> driver auto
+    gpu_helper.py fans       the fan loop, run elevated from logon (PCM-GPU-023)
 
 It trusts nothing in the request: it reads the card's limits itself, validates the
 request with gpu_control.validate and runs nvidia-smi with fixed argument lists only.
@@ -20,6 +21,8 @@ DATA_DIR = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "PC Mo
 REQUEST_FILE = os.path.join(DATA_DIR, "gpu_request.json")
 RESULT_FILE = os.path.join(DATA_DIR, "gpu_result.json")
 HEARTBEAT_FILE = os.path.join(DATA_DIR, "fan_heartbeat.json")
+FAN_STATE_FILE = os.path.join(DATA_DIR, "fan_state.json")
+LOCK_FILE = os.path.join(DATA_DIR, "gpu_request.lock")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 GPUTWEAK_TASK = "GPU Tweak II"
 LIMIT_FIELDS = "power.min_limit,power.max_limit,power.default_limit,clocks.max.graphics"
@@ -38,15 +41,19 @@ def read_limits(run=run):
     return g.check_limits(dict(zip(("power_min", "power_max", "power_default", "clock_max"), f)))
 
 
+def process_names(run=run):
+    out = run(["tasklist", "/FO", "CSV", "/NH"])
+    if out.returncode != 0:
+        raise g.Invalid("could not list running programs to check for GPU Tweak II")
+    return [ln.split('","')[0].strip('"') for ln in out.stdout.splitlines() if ln.strip()]
+
+
 def gputweak_check(run=run):
     """Refuse (g.Invalid) while GPU Tweak II runs or starts at logon. The helper checks this
     itself because it also runs at logon, when the server's check never happened
     (PCM-GPU-001). It uses tasklist, not psutil: the helper runs isolated (python -I)
     and sees only the standard library."""
-    out = run(["tasklist", "/FO", "CSV", "/NH"])
-    if out.returncode != 0:
-        raise g.Invalid("could not list running programs to check for GPU Tweak II")
-    names = [ln.split('","')[0].strip('"') for ln in out.stdout.splitlines() if ln.strip()]
+    names = process_names(run)
     q = run(g.TASK_QUERY)               # all tasks: only a listing that worked proves absence
     tasks = g.task_states(q.stdout) if q.returncode == 0 else None
     if tasks is None:                   # failed, empty or unreadable (PCM-GPU-008, PCM-READ-007)
@@ -97,7 +104,71 @@ def watchdog(api_factory=None, heartbeat_file=HEARTBEAT_FILE, now=None):
     return False
 
 
+def fan_setting_reader(request_file=REQUEST_FILE, lock_file=LOCK_FILE, run=run,
+                       clock=time.monotonic):
+    """The fan loop's `setting()`: the saved request's fans, read under the request lock like
+    `apply_file` (PCM-GPU-012). Driver auto (None) when there is no valid choice, the lock
+    can't be opened, or GPU Tweak II runs or can't be checked (two programs must not fight
+    over the fans). While the lock is busy the last setting is kept."""
+    last = {"fan": None, "tweak_at": None, "tweak": False}
+
+    def setting():
+        now = clock()
+        if last["tweak_at"] is None or now - last["tweak_at"] >= 10:
+            try:
+                last["tweak"] = g.gputweak_conflict(process_names(run), False)["gputweak_running"]
+            except (g.Invalid, OSError, subprocess.SubprocessError):
+                last["tweak"] = True            # unknown: leave the fans to the driver
+            last["tweak_at"] = now
+        try:
+            with g.file_lock(lock_file, timeout=0.2):
+                try:
+                    with open(request_file, encoding="utf-8") as f:
+                        req = json.load(f)
+                except (OSError, ValueError):
+                    req = None
+        except TimeoutError:
+            return None if last["tweak"] else last["fan"]
+        except OSError:
+            return None
+        last["fan"] = g.fan_from_request(req)
+        return None if last["tweak"] else last["fan"]
+    return setting
+
+
+def smi_temp(run=run, every=2.0, clock=time.monotonic):
+    """The fan loop's `temp()`: GPU temperature in C from nvidia-smi, read at most every
+    `every` seconds; None when the read fails."""
+    cache = {"at": None, "temp": None}
+
+    def temp():
+        now = clock()
+        if cache["at"] is None or now - cache["at"] >= every:
+            cache["at"] = now
+            try:
+                out = run(["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"])
+                cache["temp"] = float(out.stdout.splitlines()[0]) if out.returncode == 0 else None
+            except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+                cache["temp"] = None
+        return cache["temp"]
+    return temp
+
+
+def fan_loop(api_factory=None, run=run, sleep=time.sleep):
+    """The elevated fan loop (PCM-GPU-023). Returns only if stopped."""
+    import gpu_fans
+    loop = gpu_fans.FanLoop(api_factory or gpu_fans.Nvapi, fan_setting_reader(run=run),
+                            smi_temp(run=run), HEARTBEAT_FILE, sleep=sleep,
+                            state_file=FAN_STATE_FILE)
+    loop.run()
+    return loop
+
+
 def main(argv):
+    if argv[1:] == ["fans"]:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        fan_loop()
+        return 0
     if argv[1:] == ["watchdog"]:
         try:
             watchdog()

@@ -1240,3 +1240,42 @@ practice; a client that never closes only holds its own request thread for 2 s.
 Tests: integration `test_the_server_waits_for_the_client_to_close_after_a_reply` (the server
 must not close a connection whose client is still open) and
 `test_a_client_that_never_closes_frees_the_server_thread`.
+
+### F20 change (2026-12-01): the fans are driven by the elevated helper (PCM-GPU-023)
+On the Office PC the fan part of every change failed with "NVAPI fan control write needs
+administrator rights (status -137)": the fan loop ran inside the server, which is not
+elevated, and the driver accepts fan writes only from an administrator. Power and clock changes
+worked because they already go through the elevated helper.
+
+- **Helper fan loop.** `gpu_helper.py fans` runs the same `FanLoop` elevated. It is started by
+  a third scheduled task, "PC Monitor GPU fans" (at logon, highest privileges, one instance,
+  no time limit), registered by `gpu_setup.ps1`, which also starts it at the end of setup.
+  - It follows the saved request in `ProgramData\PC Monitor\gpu_request.json`, read under the
+    request lock like `apply` (PCM-GPU-012). The preset's fans or the manual fans are checked
+    with `gpu_control.fan_from_request`, shared with the server; anything invalid means
+    driver auto. While GPU Tweak II runs (checked with `tasklist` every 10 s; the helper sees
+    only the standard library) the fans stay on driver auto.
+  - The GPU temperature comes from `nvidia-smi` at most every 2 s. With no temperature the
+    loop's existing rule applies: manual fans run at 100 %.
+  - It writes the heartbeat (unchanged: the watchdog puts fans back on auto when the
+    heartbeat is 15 s old) and the loop state to `fan_state.json` in the same folder after
+    every pass, including the error of a failed pass.
+- **Server.** The server no longer writes to the fans at all. It shows the helper's
+  `fan_state.json` when it is under 5 s old. Otherwise it reads the coolers itself (reads need
+  no rights) and says why nothing drives them: the helper is not installed, is out of date
+  (see below), or is not running. In that last case it starts the fans task (`schtasks /Run`),
+  at most once a minute.
+- **Out-of-date helper.** `helper_current` is true when the helper files under Program Files
+  are byte for byte the app's copies. When the helper is installed but not current, the card
+  shows "Update GPU controls" (the same setup and one Windows approval prompt as "Enable").
+- After a change is saved, the server also starts the fans task, so a new fan choice is
+  followed within about a second even right after setup.
+
+Tests: unit `test_gpu_control.py` (`fan_from_request`), integration `test_fan_loop.py` (state
+file written each pass, failures included; the helper fan setting follows the request, refuses
+bad ones and stays auto while GPU Tweak II runs; temperature from nvidia-smi is cached and a
+failed read gives none), integration `test_gpu_api.py` (`helper_current`; the server shows a
+fresh helper state, explains a stale one and starts the task at most once a minute; the server
+never writes to the fans), system `test_dashboard.py` (Update button when the helper is not
+current), Windows `test_gpu_windows.py` (setup registers the fans task). Checked on the Office
+PC after the one approval: fixed 100 % spins the fans up, auto returns them to the driver.

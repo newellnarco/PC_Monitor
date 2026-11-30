@@ -75,6 +75,23 @@ def validate_fan(fan):
     raise Invalid("fan mode must be auto, fixed or curve")
 
 
+def fan_from_request(req):
+    """The fan setting a saved request asks for (a preset's fans or the manual ones), or None
+    (driver auto) when there is no request or it is not valid. Used by the server and by the
+    elevated helper's fan loop (PCM-GPU-023)."""
+    if not isinstance(req, dict):
+        return None
+    if "preset" in req:
+        preset = req.get("preset")
+        fan = PRESETS.get(preset, {}).get("fan") if isinstance(preset, str) else None
+    else:
+        fan = req.get("fan")
+    try:
+        return validate_fan(fan)
+    except Invalid:
+        return None
+
+
 def validate(req, limits):
     """A POST /api/gpu body -> the setting to apply, plus the preset name (or None)."""
     lim = check_limits(limits)

@@ -145,7 +145,8 @@ def test_the_elevated_helper_runs_isolated_from_admin_only_python():
     (-I), and setup refuses a Python folder that non-administrators can change. The ACL
     check itself was run on the Office PC (C:\\Python314 passes, per-user Pythons fail)."""
     s = _setup_script()
-    assert s.count("-Argument ('{0} \"{1}\" ") == 2 and s.count("-f $py, ") == 2   # apply and watchdog
+    tasks = s.count("Register-ScheduledTask -TaskName")      # apply, watchdog, fans (PCM-GPU-023)
+    assert tasks == 3 and s.count("-Argument ('{0} \"{1}\" ") == tasks and s.count("-f $py, ") == tasks
     assert "$py = '-I -S -B -X \"pycache_prefix={0}\"' -f $cache" in s
     check, register = s.index("Test-AdminOnlyTree $dest"), s.index("Register-ScheduledTask")
     assert check < register, "the folder check must run before any task is registered"
@@ -261,3 +262,18 @@ def test_the_helper_runs_from_a_checked_private_copy_of_python():
                                   "Test-AdminOnlyTree $dest",
                                   "New-ScheduledTaskAction -Execute $Pythonw")]
     assert order == sorted(order), order
+
+
+# PCM-GPU-023: the server and the elevated fan loop read the fan choice the same way
+@pytest.mark.parametrize("req,mode", [
+    ({"preset": "silent"}, "curve"), ({"preset": "gaming"}, "auto"),
+    ({"power_w": 300, "clock_cap": None, "fan": {"mode": "fixed", "pct": 70}}, "fixed"),
+])
+def test_fan_from_request_reads_presets_and_manual_fans(req, mode):
+    assert g.fan_from_request(req)["mode"] == mode
+
+
+@pytest.mark.parametrize("req", [None, [], "x", {"preset": "nope"}, {"preset": 3},
+                                 {"fan": {"mode": "fixed", "pct": 500}}, {"fan": "loud"}])
+def test_fan_from_request_gives_driver_auto_for_anything_invalid(req):
+    assert g.fan_from_request(req) is None
