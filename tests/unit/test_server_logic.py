@@ -362,7 +362,7 @@ def test_the_speed_test_stays_off_when_the_tests_turn_it_off(srv, monkeypatch):
     assert srv.speed_state == before
 
 
-def test_every_test_server_runs_without_the_live_speed_test(tmp_path):
+def test_every_test_server_runs_without_the_live_speed_test(tmp_path, monkeypatch):
     """PCM-ISO-018, the whole family: a test that starts server.py without
     PC_MONITOR_SPEEDTEST=0 in the environment the process gets is stopped before it starts.
     The check is on the real launch (tests/conftest.py), not on the test's source text."""
@@ -371,5 +371,9 @@ def test_every_test_server_runs_without_the_live_speed_test(tmp_path):
     for env in ({}, {"PC_MONITOR_SPEEDTEST": "1"}, {**os.environ, "PC_MONITOR_SPEEDTEST": "1"}):
         with pytest.raises(AssertionError, match="speed test on"):
             subprocess.Popen([sys.executable, "server.py"], cwd=tmp_path, env=env)
+    monkeypatch.setenv("PC_MONITOR_SPEEDTEST", "0")      # the parent's own "0" must not hide it
+    with pytest.raises(AssertionError, match="speed test on"):   # env given by position
+        subprocess.Popen([sys.executable, "server.py"], -1, None, None, None, None, None, True, False,
+                         str(tmp_path), {**os.environ, "PC_MONITOR_SPEEDTEST": "1"})
     p = subprocess.Popen([sys.executable, "-c", "pass"], env={**os.environ, "PC_MONITOR_SPEEDTEST": "1"})
     assert p.wait(30) == 0                 # other programs are not affected

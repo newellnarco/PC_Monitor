@@ -11,7 +11,11 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import server  # noqa: E402
+import inspect  # noqa: E402
 import subprocess  # noqa: E402
+
+
+_POPEN_SIG = inspect.signature(subprocess.Popen.__init__)
 
 
 class _CheckedPopen(subprocess.Popen):
@@ -20,7 +24,8 @@ class _CheckedPopen(subprocess.Popen):
     def __init__(self, args, *a, **kw):
         argv = args if isinstance(args, (list, tuple)) else [args]
         if any(os.path.basename(str(x)) == "server.py" for x in argv):
-            env = kw.get("env")
+            # env may come by keyword or by position (CodeRabbit PR #18)
+            env = _POPEN_SIG.bind(None, args, *a, **kw).arguments.get("env")
             env = os.environ if env is None else env
             assert env.get("PC_MONITOR_SPEEDTEST") == "0", \
                 "a test started server.py with the live speed test on: pass PC_MONITOR_SPEEDTEST=0"
