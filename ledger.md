@@ -1459,3 +1459,17 @@ the branch is cut.
 |---|---|---|---|
 | [Cache prefix folder not checked](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740770209) | Yes, fixed (and the helper files too) | PCM-GPU-015 | `gpu-controls` |
 | [Queue test result pending](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740765175) | Waiting on CI, no change needed | PCM-GPU-006 follow-up | `gpu-controls` |
+
+## 2026-11-30: Correction to PCM-GPU-014 — the real cause was Get-Acl failing to load
+- The d904666 Windows run (with `$ErrorActionPreference = 'Stop'` in the tests) showed the
+  actual error: "The 'Get-Acl' command was found in the module 'Microsoft.PowerShell.Security',
+  but the module could not be loaded". On the runner, Windows PowerShell inherits a module path
+  that loads the wrong module version. Before that change the error didn't stop the check, so
+  `$acl` was empty and every item looked "owned by" nobody. The SID change in PCM-GPU-014 is
+  still the better comparison but did not fix this.
+- **Fix:** `Test-AdminOnlyItem` reads the security descriptor with
+  `(Get-Item -LiteralPath $Path -Force).GetAccessControl()`, which needs no module. The same
+  can happen when setup is started from a process that inherits such a module path, so this
+  also protects setup on the Office PC.
+- **Lesson:** a check that reports "not trusted" must fail loudly when it can't read at all;
+  and the earlier entry guessed at a cause before the error was visible: get the error first.

@@ -14,7 +14,9 @@ function Test-AdminOnlyItem([string]$Path) {
     # SIDs straight from the security descriptor: translating names can fail for accounts
     # Windows can't name, which must not read as "trusted" or crash the check (PCM-GPU-014).
     $sidType = [Security.Principal.SecurityIdentifier]
-    $acl = Get-Acl -LiteralPath $Path
+    # Not Get-Acl: its module can fail to load when a PowerShell 7 module path is inherited,
+    # as on the GitHub Windows runner (PCM-GPU-014). The .NET call needs no module.
+    $acl = (Get-Item -LiteralPath $Path -Force).GetAccessControl()
     foreach ($r in $acl.GetAccessRules($true, $true, $sidType)) {
         if ($r.AccessControlType -ne 'Allow' -or -not ([int64]$r.FileSystemRights -band $script:WriteBits)) { continue }
         $sid = $r.IdentityReference.Value
