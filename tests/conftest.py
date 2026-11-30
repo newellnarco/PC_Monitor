@@ -15,7 +15,9 @@ import server  # noqa: E402
 # Factory defaults, written out rather than copied from server.settings: importing
 # server.py loads the developer's own settings.json, which must not leak into tests.
 FACTORY_SETTINGS = {"interval": 1, "hidden": [], "window": None, "layout": None,
-                    "top_procs": 5, "events_shown": 5}
+                    "top_procs": 5, "events_shown": 5,
+                    "fan_ranges": {"pump": [2000, 2600, 4200, 6000],
+                                   "cpu_fan": [1, 400, 2200, 2800]}}
 
 
 @pytest.fixture

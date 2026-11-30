@@ -744,3 +744,17 @@ the branch is cut.
 | Family (added 2026-11-30) | What it covers | Family-level guard |
 |---|---|---|
 | `read-status` | A read that failed or only partly worked is reported as a clean answer (empty, "ok"). | `tests/unit/test_board.py` partial-result tests; `test_title_check_fails_closed_without_coderabbit_config` (PCM-CICHECK-004). |
+
+## 2026-11-30: PCM-GIT-002 — a scripted edit turned two CRLF files into LF (caught before commit)
+- **Family:** `commit-hygiene`
+- **Discovered:** 2026-11-30, while building F18 (fan speed colors), from `git diff --stat`.
+- **Symptom:** a three-line change to `index.html` and `server.py` showed as about 2,000
+  changed lines in each file.
+- **Root cause:** the edit was made with Python's `open().read()` / `write()` in text mode,
+  which reads CRLF as LF and writes LF back. `index.html` and `server.py` use CRLF; the docs
+  and tests use LF.
+- **Fix:** restored CRLF on both files before committing; the diff went back to the real change.
+- **Prevention:** process: check `git diff --stat` before staging (CLAUDE.md rule 15) and edit
+  with `open(p, newline='')` or the Edit tool. Not a code test: the files never reached a
+  commit, and both endings are valid.
+- **Lesson:** a diff much larger than the change is a line-ending or encoding rewrite.

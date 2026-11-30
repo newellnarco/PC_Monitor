@@ -431,3 +431,52 @@ Not yet covered: the retry timing against a real failing WMI service.
   `tests/unit/test_board.py`, `test_board_card_partial_result_shows_what_was_read`, and the
   keyboard and reveal-then-reload steps in `test_board_card_masks_serial_until_shown` (ledger
   PCM-READ-001, PCM-LAYOUT-008, PCM-CICHECK-006, PCM-ISO-007).
+
+## F18. Pump and CPU fan speed colors (added 2026-11-30)
+
+The person asked for red, yellow and green on the CPU fan and pump readings in the Fans card,
+so that a problem shows at a glance. What happened: the AIO pump and radiator fan cables were
+on each other's headers. "Pump Fan" read about 1,600 RPM (really the radiator fans) and
+"CPU Fan" about 3,200 RPM (really the pump). After the cables were swapped back, the pump
+reads about 3,270 RPM and the fans about 1,580 RPM. Earlier the pump also read 0 RPM. None of
+this stood out on the card. Design, written before the code:
+
+**Which rows.** A fan whose name contains "pump" is a pump; a name containing "cpu fan" is
+the CPU fan (LibreHardwareMonitor names them "Pump Fan" and "CPU Fan" on this MSI board).
+Other fans (system, GPU) are not colored: their normal speeds vary too much to judge.
+
+**Ranges.** Each kind has four thresholds `[red_below, yellow_below, yellow_above, red_above]`
+in RPM. A reading below `red_below` or above `red_above` is red; otherwise below
+`yellow_below` or above `yellow_above` is yellow; otherwise green. Defaults:
+- Pump `[2000, 2600, 4200, 6000]`: AIO pumps run about 2,600 to 4,200 RPM at full speed
+  (this one about 3,270). Under 2,000 is a stalled or failing pump, or a fan on the pump
+  header (the swap read 1,600). 2,000 to 2,600 is a slow pump worth checking.
+- CPU fan `[1, 400, 2200, 2800]`: radiator and CPU fans run about 400 to 2,200 RPM (these
+  about 1,580). 0 is a stopped fan. Above 2,800 is almost always a pump on the CPU fan
+  header (the swap read 3,200). 2,200 to 2,800 is unusually fast.
+
+**Display.** The RPM value of a colored row is shown in green, yellow or red with a colored dot
+before the name, and its tooltip gives the expected range ("expected 2,600 to 4,200 RPM").
+If the pump reads below its `yellow_below` while the CPU fan reads above its `yellow_above`,
+a red note says the two readings look swapped and to check which cable is on the CPU_FAN and
+PUMP_FAN headers.
+
+**Configurable.** `settings.json` gains `fan_ranges: {"pump": [...], "cpu_fan": [...]}`,
+returned by `GET /api/settings` and accepted by `POST /api/settings`. Each list must be four
+ints (bools rejected) from 0 to 20,000 that never go down; a bad list is ignored and the
+previous one stays; one kind can be changed without the other. There is no editor on the page
+yet: the person (or Claude) edits `settings.json` and restarts the server, or POSTs the
+setting. If the page can't load settings it uses the same defaults.
+
+Tests:
+- Unit `test_server_logic.py`: `test_fan_ranges_default`, `test_fan_ranges_accept_valid_lists`,
+  `test_fan_ranges_reject_bad_lists` (wrong length, bool, float, string, negative, over
+  20,000, going down, not a dict), `test_fan_ranges_one_kind_at_a_time`.
+- Integration `test_http_api.py`: `test_settings_get_includes_choices` also checks
+  `fan_ranges`; `test_settings_post_fan_ranges` (valid saved and returned, bad ignored).
+- System `test_dashboard.py`: `test_fan_level_helper` (`fanLevel` edges), and
+  `test_fan_colors` for the swapped readings (both red, swap note), the fixed readings (both
+  green, no note), a stopped pump (red), a slow pump (yellow), a GPU fan left uncolored, and
+  ranges taken from settings.
+Not yet covered: a server-side event (Events card) for a slow pump or swapped cables; only the
+pump-stopped event exists (F4).

@@ -144,7 +144,7 @@ def restore_settings(server):
     before = _get("/api/settings")
     yield
     _post("/api/settings", {k: before[k] for k in
-                            ("interval", "hidden", "layout", "top_procs", "events_shown")})
+                            ("interval", "hidden", "layout", "top_procs", "events_shown", "fan_ranges")})
 
 
 # ------------------------------------------------------------------ tests
@@ -596,6 +596,87 @@ def test_fan_rows_show_the_name_only(open_page):
     assert [c[0] for c in cells] == ["CPU Fan", "Pump Fan", "GPU Fan 1"], cells
     assert not any(c[1] for c in cells), f"fan names cut off: {cells}"
 
+
+
+# ---- F18: pump and CPU fan speeds colored against their expected ranges
+def test_fan_level_helper(open_page):
+    page = open_page()
+    r = page.evaluate("""() => {
+        const pump = [2000, 2600, 4200, 6000], cpu = [1, 400, 2200, 2800];
+        return {kind: ['Pump Fan', 'CPU Fan', 'cpu fan', 'System Fan #1', 'GPU Fan 1'].map(fanKind),
+                pump: [0, 1600, 1999, 2000, 2599, 2600, 3270, 4200, 4201, 6000, 6001, null].map(v => fanLevel(v, pump)),
+                cpu: [0, 1, 399, 400, 1580, 2200, 2201, 2800, 2801, 3200].map(v => fanLevel(v, cpu))};
+    }""")
+    assert r["kind"] == ["pump", "cpu_fan", "cpu_fan", None, None]
+    assert r["pump"] == ["bad", "bad", "bad", "warn", "warn", "ok", "ok", "ok", "warn", "warn", "bad", None]
+    assert r["cpu"] == ["bad", "warn", "warn", "ok", "ok", "ok", "warn", "warn", "bad", "bad"]
+
+
+def _fans_route(fans, ranges=None):
+    def alter(route):
+        try:
+            resp = route.fetch()
+        except Exception:          # the page closed while this request was in flight
+            return
+        data = json.loads(resp.text())
+        if data:
+            if route.request.url.endswith("/api/settings"):
+                if ranges is not None:
+                    data["fan_ranges"] = ranges
+            else:
+                data["fans"] = fans
+        route.fulfill(response=resp, body=json.dumps(data))
+
+    def setup(page):
+        page.route(BASE + "/api/now", alter)
+        page.route(BASE + "/api/settings", alter)
+    return setup
+
+
+def _fan_colors(page):
+    return page.evaluate("""Object.fromEntries([...document.querySelectorAll('#fans tr')].map(tr =>
+        [tr.cells[0].textContent.trim(), tr.dataset.level || null]))""")
+
+
+MB = "MSI MS-7D19"
+GPU_FAN = {"name": "GPU Fan 1", "hw": "NVIDIA GeForce RTX 3090 Ti", "rpm": 1200, "pct": 40}
+
+
+@pytest.mark.parametrize("pump, cpu, want, swapped", [
+    (1600, 3200, {"Pump Fan": "bad", "CPU Fan": "bad"}, True),     # the cables on each other's headers
+    (3270, 1580, {"Pump Fan": "ok", "CPU Fan": "ok"}, False),      # after the person fixed them
+    (0, 1580, {"Pump Fan": "bad", "CPU Fan": "ok"}, False),        # stalled pump
+    (2300, 1580, {"Pump Fan": "warn", "CPU Fan": "ok"}, False),    # slow pump
+    (3270, 0, {"Pump Fan": "ok", "CPU Fan": "bad"}, False),        # stopped CPU fan
+])
+def test_fan_colors(open_page, pump, cpu, want, swapped):
+    """The person: red, yellow and green for the CPU and pump fan numbers "would have told me
+    right away" that the pump and radiator fan cables were swapped."""
+    fans = [{"name": "CPU Fan", "hw": MB, "rpm": cpu, "pct": None},
+            {"name": "Pump Fan", "hw": MB, "rpm": pump, "pct": None}, GPU_FAN]
+    page = open_page(app=True, setup=_fans_route(fans))
+    page.wait_for_function("document.querySelectorAll('#fans tr').length >= 3", timeout=10000)
+    assert _fan_colors(page) == {**want, "GPU Fan 1": None}
+    colors = page.evaluate("""Object.fromEntries([...document.querySelectorAll('#fans tr[data-level]')].map(tr =>
+        [tr.dataset.level, getComputedStyle(tr.cells[1]).color]))""")
+    expect = {"ok": "rgb(63, 185, 80)", "warn": "rgb(210, 153, 34)", "bad": "rgb(248, 81, 73)"}
+    for level, color in colors.items():
+        assert color == expect[level], f"{level} value shown in {color}"
+    tip = page.get_attribute('#fans tr[data-level] td.r', 'title')
+    assert tip and tip.startswith("expected "), tip
+    assert (page.locator("#fanswap").count() == 1) == swapped
+    if swapped:
+        assert "CPU_FAN" in page.inner_text("#fanswap") and "PUMP_FAN" in page.inner_text("#fanswap")
+
+
+def test_fan_colors_follow_saved_ranges(open_page):
+    fans = [{"name": "CPU Fan", "hw": MB, "rpm": 1580, "pct": None},
+            {"name": "Pump Fan", "hw": MB, "rpm": 3270, "pct": None}]
+    ranges = {"pump": [3500, 4000, 5000, 6000], "cpu_fan": [1, 400, 1500, 2800]}
+    page = open_page(setup=_fans_route(fans, ranges))
+    page.wait_for_function("document.querySelectorAll('#fans tr[data-level]').length === 2", timeout=10000)
+    assert _fan_colors(page) == {"CPU Fan": "warn", "Pump Fan": "bad"}
+    assert page.get_attribute('#fans tr[data-level=bad] td.r', 'title') == "expected 4,000 to 5,000 RPM"
 
 
 def test_video_card_vram_tile(open_page):

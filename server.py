@@ -73,8 +73,19 @@ LAST_FILE = os.path.join(HERE, "last_sample.json")
 CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo", "temps")
 INTERVALS = (1, 2, 5, 10, 30, 60)   # seconds between temperature readings
 LIST_MAX = 20                       # most rows the Memory / Events lists can show
+# Expected RPM per fan kind (F18): [red_below, yellow_below, yellow_above, red_above]
+FAN_RANGES = {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
+FAN_RPM_MAX = 20000
 settings = {"interval": 1, "hidden": [], "window": None, "layout": None,
-            "top_procs": 5, "events_shown": 5}
+            "top_procs": 5, "events_shown": 5,
+            "fan_ranges": {k: list(v) for k, v in FAN_RANGES.items()}}
+
+
+def _fan_range_ok(r):
+    """Four ints (no bools) from 0 to FAN_RPM_MAX that never go down."""
+    return (isinstance(r, list) and len(r) == 4
+            and all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= FAN_RPM_MAX for v in r)
+            and all(a <= b for a, b in zip(r, r[1:])))
 
 
 def apply_settings(new):
@@ -97,6 +108,11 @@ def apply_settings(new):
                     ok[cid] = {"x": int(r["x"]), "y": int(r["y"]), "w": int(r["w"]),
                                "h": int(h) if isinstance(h, (int, float)) else None}
         settings["layout"] = ok or None
+    fr = new.get("fan_ranges")
+    if isinstance(fr, dict):      # each kind on its own; a bad list keeps the previous one
+        for kind in FAN_RANGES:
+            if _fan_range_ok(fr.get(kind)):
+                settings["fan_ranges"][kind] = list(fr[kind])
     win = new.get("window")
     if isinstance(win, dict) and all(isinstance(win.get(k), int) for k in ("x", "y", "width", "height")):
         settings["window"] = {k: win[k] for k in ("x", "y", "width", "height")}

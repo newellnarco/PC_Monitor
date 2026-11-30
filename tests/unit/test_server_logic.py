@@ -56,6 +56,35 @@ def test_unrelated_keys_leave_settings_alone(srv):
     assert srv.settings == before
 
 
+# ------------------------------------------------------------ fan_ranges (F18)
+def test_fan_ranges_default(srv):
+    assert srv.FAN_RANGES == {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
+    assert srv.settings["fan_ranges"] == srv.FAN_RANGES
+
+
+def test_fan_ranges_accept_valid_lists(srv):
+    srv.apply_settings({"fan_ranges": {"pump": [1500, 2500, 4000, 5000], "cpu_fan": [0, 0, 3000, 3000]}})
+    assert srv.settings["fan_ranges"] == {"pump": [1500, 2500, 4000, 5000], "cpu_fan": [0, 0, 3000, 3000]}
+
+
+def test_fan_ranges_reject_bad_lists(srv):
+    before = json.loads(json.dumps(srv.settings["fan_ranges"]))
+    for bad in ([1, 2, 3], [1, 2, 3, 4, 5], [True, 2, 3, 4], [1.0, 2, 3, 4], ["1", 2, 3, 4],
+                [-1, 2, 3, 4], [1, 2, 3, 20001], [1, 3, 2, 4], "1,2,3,4", None, {"a": 1}):
+        srv.apply_settings({"fan_ranges": {"pump": bad, "cpu_fan": bad}})
+    for bad in ("x", [1, 2, 3, 4], None, 5):
+        srv.apply_settings({"fan_ranges": bad})
+    assert srv.settings["fan_ranges"] == before
+    srv.apply_settings({"fan_ranges": {"gpu": [1, 2, 3, 4]}})     # unknown kind: ignored
+    assert srv.settings["fan_ranges"] == before
+
+
+def test_fan_ranges_one_kind_at_a_time(srv):
+    srv.apply_settings({"fan_ranges": {"pump": [1000, 2000, 3000, 4000]}})
+    assert srv.settings["fan_ranges"] == {"pump": [1000, 2000, 3000, 4000], "cpu_fan": [1, 400, 2200, 2800]}
+    assert srv.FAN_RANGES["pump"] == [2000, 2600, 4200, 6000], "the defaults must not change"
+
+
 # ------------------------------------------------------------ small helpers
 def test_num_parses_or_returns_none(srv):
     assert srv._num("12.5") == 12.5

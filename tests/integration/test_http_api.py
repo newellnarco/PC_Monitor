@@ -55,6 +55,19 @@ def test_settings_get_includes_choices(api):
     s = json.loads(api("GET", "/api/settings")[2])
     assert s["intervals"] == [1, 2, 5, 10, 30, 60] and s["list_max"] == 20
     assert s["interval"] == 1 and s["top_procs"] == 5
+    assert s["fan_ranges"] == {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
+
+
+def test_settings_post_fan_ranges(api, srv):
+    hdr = {"Content-Type": "application/json", "Origin": "http://127.0.0.1:8765"}
+    body = json.dumps({"fan_ranges": {"pump": [1500, 2500, 4000, 5000], "cpu_fan": [1, 2, 3]}})
+    status, _, data = api("POST", "/api/settings", body, hdr)
+    assert status == 200
+    want = {"pump": [1500, 2500, 4000, 5000], "cpu_fan": [1, 400, 2200, 2800]}
+    assert json.loads(data)["fan_ranges"] == want
+    assert json.loads(api("GET", "/api/settings")[2])["fan_ranges"] == want
+    with open(srv.SETTINGS_FILE, encoding="utf-8") as f:
+        assert json.load(f)["fan_ranges"] == want
 
 
 def test_settings_post_validates_and_persists(api, srv):

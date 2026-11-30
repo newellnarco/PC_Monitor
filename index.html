@@ -231,7 +231,9 @@ const CARD_W = 300, GAP = 8, PAD = 14, TEMP_MIN_H = 240;      // fixed card widt
 const WINDOW = 3600;
 const hist = {t:[], gpu:[], cpu:[], zone:[]};
 const hiddenSeries = new Set();
-const prefs = {interval:1, hidden:[], layout:null, top_procs:5, events_shown:5};
+// F18: expected RPM per fan kind, [red_below, yellow_below, yellow_above, red_above]; settings.json can override
+const FAN_RANGES = {pump: [2000, 2600, 4200, 6000], cpu_fan: [1, 400, 2200, 2800]};
+const prefs = {interval:1, hidden:[], layout:null, top_procs:5, events_shown:5, fan_ranges: FAN_RANGES};
 let hoverX = null, lastOk = 0;
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -246,6 +248,8 @@ function dur(s) {
   const m = Math.round(s/60);
   return m >= 60 ? Math.floor(m/60) + ' h ' + (m%60) + ' min' : m + ' min';
 }
+const fanKind = name => /pump/i.test(name) ? 'pump' : /cpu fan/i.test(name) ? 'cpu_fan' : null;
+const fanLevel = (rpm, r) => rpm == null ? null : rpm < r[0] || rpm > r[3] ? 'bad' : rpm < r[1] || rpm > r[2] ? 'warn' : 'ok';
 // the unit lives in the label, leaving the number alone in a fixed-width column
 const stat = (lbl, val, unit='', color='') =>
   `<div class="stat"><div class="lbl">${lbl}${unit ? ' · ' + unit : ''}</div><div class="big" style="color:${color}">${val}</div></div>`;
@@ -371,9 +375,18 @@ function render(d) {
   // empty motherboard headers read 0 RPM; keep the pump, CPU fan, GPU fans and anything spinning
   const fanRows = d.fans.filter(x => x.rpm > 0 || x.pct != null || /pump|cpu fan/i.test(x.name));
   const unused = d.fans.length - fanRows.length;
-  let f = fanRows.length ? `<table>${fanRows.map(x =>
-      `<tr><td>${esc(x.name)}</td>
-       <td class="r">${[x.rpm != null ? n(x.rpm) + ' RPM' : null, x.pct != null ? n(x.pct) + ' %' : null].filter(Boolean).join(' · ')}${(x.rpm ?? x.pct) === 0 ? ' (stopped)' : ''}</td></tr>`).join('')}</table>` : '';
+  // pump and CPU fan rows are colored against their expected range (F18)
+  const fr = prefs.fan_ranges, rpmOf = k => { const x = fanRows.find(y => fanKind(y.name) === k); return x ? x.rpm : null; };
+  const fanRow = x => {
+    const k = fanKind(x.name), r = k && fr[k], lv = r ? fanLevel(x.rpm, r) : null;
+    const tip = lv ? ` title="expected ${r[1].toLocaleString('en-US')} to ${r[2].toLocaleString('en-US')} RPM"` : '';
+    return `<tr${lv ? ` data-level="${lv}"` : ''}><td>${lv ? `<i class="dot" style="background:var(--${lv})"></i>` : ''}${esc(x.name)}</td>
+       <td class="r"${tip}${lv ? ` style="color:var(--${lv})"` : ''}>${[x.rpm != null ? n(x.rpm) + ' RPM' : null, x.pct != null ? n(x.pct) + ' %' : null].filter(Boolean).join(' · ')}${(x.rpm ?? x.pct) === 0 ? ' (stopped)' : ''}</td></tr>`;
+  };
+  let f = fanRows.length ? `<table>${fanRows.map(fanRow).join('')}</table>` : '';
+  const pr = rpmOf('pump'), cr = rpmOf('cpu_fan');
+  if (pr != null && cr != null && pr < fr.pump[1] && cr > fr.cpu_fan[2])
+    f += `<div class="note" id="fanswap" style="color:var(--bad)">Pump and CPU fan readings look swapped: check which cable is on the CPU_FAN and PUMP_FAN headers.</div>`;
   if (unused) f += `<div class="note">${unused} motherboard fan header${unused > 1 ? 's' : ''} reporting 0 RPM (nothing connected, or no speed signal).</div>`;
   if (d.lhm && !d.fans.some(x => !/nvidia|radeon|geforce/i.test(x.hw)))
     f += `<div class="note">LibreHardwareMonitor is connected but reports no CPU or case fan sensors for this motherboard.</div>`;
@@ -932,6 +945,7 @@ async function tick() {
     $('interval').value = s.interval;
     const counts = Array.from({length: s.list_max || 20}, (_, i) => `<option>${i + 1}</option>`).join('');
     prefs.top_procs = s.top_procs || 5; prefs.events_shown = s.events_shown || 5;
+    if (s.fan_ranges) prefs.fan_ranges = {...FAN_RANGES, ...s.fan_ranges};
     $('topprocs').innerHTML = $('evshown').innerHTML = counts;
     $('topprocs').value = prefs.top_procs; $('evshown').value = prefs.events_shown;
     const h = await (await fetch('/api/history', {cache:'no-store', signal:AbortSignal.timeout(5000)})).json();
