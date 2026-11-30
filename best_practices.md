@@ -3614,3 +3614,9 @@ change what it checks (`edited`, `ready_for_review`).
 
 ### `layout-interaction` (addition, 2026-11-30, PCM-LAYOUT-008)
 - A control that re-renders itself (Show/Hide) keeps keyboard focus on its replacement.
+
+### `sensor-sanity` (added 2026-11-30, PCM-SENSE-001)
+- A sensor the page shows (fan, pump, voltage, temperature) gets an expected range with a
+  green / yellow / red level, not only a "stopped" or "missing" check. Ranges live in one table
+  in `server.py`, with no gaps between bands, and each yellow or red band says in plain words
+  what it probably means.

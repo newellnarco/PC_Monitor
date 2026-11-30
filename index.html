@@ -152,6 +152,7 @@
   td.r { text-align:right; white-space:nowrap; padding-left:10px; }
   td .dot { display:inline-block; margin-right:7px; width:8px; height:8px; }
   .note { color:var(--dim); font-size:12px; margin-top:6px; }
+  .fanexp { color:var(--dim); font-size:11px; }
   /* Motherboard card: label / value rows; long values wrap rather than being cut off */
   .kv { display:grid; grid-template-columns:max-content minmax(0,1fr); font-size:13px; margin:0; }
   .kv dt, .kv dd { margin:0; padding:3px 0; border-top:1px solid var(--line); }
@@ -389,9 +390,14 @@ function render(d) {
   // empty motherboard headers read 0 RPM; keep the pump, CPU fan, GPU fans and anything spinning
   const fanRows = d.fans.filter(x => x.rpm > 0 || x.pct != null || /pump|cpu fan/i.test(x.name));
   const unused = d.fans.length - fanRows.length;
+  // F20: the pump and CPU fan carry level (ok / warn / bad) and their expected range
+  const lvl = x => x.level ? ` data-level="${esc(x.level)}" data-fan="${esc(x.name)}" style="color:var(--${esc(x.level)})"` : '';
   let f = fanRows.length ? `<table>${fanRows.map(x =>
-      `<tr><td>${esc(x.name)}</td>
-       <td class="r">${[x.rpm != null ? n(x.rpm) + ' RPM' : null, x.pct != null ? n(x.pct) + ' %' : null].filter(Boolean).join(' · ')}${(x.rpm ?? x.pct) === 0 ? ' (stopped)' : ''}</td></tr>`).join('')}</table>` : '';
+      `<tr><td>${x.level ? `<i class="dot" style="background:var(--${esc(x.level)})"></i>` : ''}${esc(x.name)}${x.expected ? `<div class="fanexp">expected ${esc(x.expected)}</div>` : ''}</td>
+       <td class="r"${lvl(x)}>${[x.rpm != null ? n(x.rpm) + ' RPM' : null, x.pct != null ? n(x.pct) + ' %' : null].filter(Boolean).join(' · ')}${(x.rpm ?? x.pct) === 0 ? ' (stopped)' : ''}</td></tr>`).join('')}</table>` : '';
+  if (d.fans_swapped) f += `<div class="note fanwarn" style="color:var(--warn)">The pump and CPU fan readings look swapped: check which cable is on which header.</div>`;
+  for (const x of fanRows.filter(x => x.note))
+    f += `<div class="note fanwarn" style="color:var(--${esc(x.level)})">${esc(x.name)}: ${esc(x.note)}.</div>`;
   if (unused) f += `<div class="note">${unused} motherboard fan header${unused > 1 ? 's' : ''} reporting 0 RPM (nothing connected, or no speed signal).</div>`;
   if (d.lhm && !d.fans.some(x => !/nvidia|radeon|geforce/i.test(x.hw)))
     f += `<div class="note">LibreHardwareMonitor is connected but reports no CPU or case fan sensors for this motherboard.</div>`;

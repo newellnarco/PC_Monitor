@@ -68,6 +68,69 @@ except OSError:
     pass
 TEMP_LIMIT_C = 80              # same 176 °F ceiling the page marks in red
 
+# F20: expected speeds (RPM) for the pump and CPU fan headers. Each kind lists bands
+# (from, to or None, level, note); levels are ok / warn / bad (green / yellow / red).
+FAN_RANGES = {
+    "pump": [(0, 500, "bad", "the pump has stopped or is barely turning"),
+             (500, 2000, "warn", "slower than a pump normally runs; a fan may be plugged "
+                                 "into the pump header"),
+             (2000, 4801, "ok", None),
+             (4801, None, "warn", "faster than a pump normally runs")],
+    "cpu fan": [(0, 200, "bad", "the CPU fan has stopped"),
+                (200, 2501, "ok", None),
+                (2501, None, "warn", "faster than a fan normally runs; the pump may be plugged "
+                                     "into the CPU fan header")],
+}
+FAN_SWAP_HOLD_S = 5
+
+
+def _fan_kind(name):
+    low = (name or "").lower()
+    return next((k for k in FAN_RANGES if k in low), None)
+
+
+def fan_status(name, rpm):
+    """F20: {level, expected, note} for a pump or CPU fan reading, else None."""
+    kind = _fan_kind(name)
+    if kind is None or rpm is None:
+        return None
+    bands = FAN_RANGES[kind]
+    ok = next(b for b in bands if b[2] == "ok")
+    expected = f"{ok[0]:,}–{ok[1] - 1:,} RPM"
+    for lo, hi, level, note in bands:
+        if rpm >= lo and (hi is None or rpm < hi):
+            return {"level": level, "expected": expected, "note": note}
+    return None
+
+
+def annotate_fans(fans):
+    """Add F20's level / expected / note to the pump and CPU fan rows, in place."""
+    for f in fans:
+        st = fan_status(f["name"], f.get("rpm"))
+        if st:
+            f.update(st)
+    return fans
+
+
+def fans_look_swapped(fans):
+    """True when the pump reads like a fan and the CPU fan reads like a pump."""
+    rpm = {}
+    for f in fans:
+        kind = _fan_kind(f["name"])
+        if kind and f.get("rpm") is not None:
+            rpm.setdefault(kind, f["rpm"])
+    pump, cpu = rpm.get("pump"), rpm.get("cpu fan")
+    if pump is None or cpu is None:
+        return False
+    cpu_ok = next(b for b in FAN_RANGES["cpu fan"] if b[2] == "ok")
+    return cpu_ok[0] <= pump < cpu_ok[1] and cpu >= cpu_ok[1]
+
+
+def add_fan_issues(found, fans):
+    if fans_look_swapped(fans):
+        found["fans_swapped"] = ("CPU", "warn", "The pump and CPU fan readings look swapped: "
+                                 "check which cable is on which header", FAN_SWAP_HOLD_S)
+
 # User preferences, edited from the page (Edit / Save) and kept across restarts
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
 LAST_FILE = os.path.join(HERE, "last_sample.json")
@@ -885,6 +948,7 @@ def _sampler():
             elif f["name"] in _seen_spinning:
                 what = "CPU coolant pump" if "pump" in f["name"].lower() else "CPU fan"
                 found["cool_" + f["name"]] = ("CPU", "error", f"{what} has stopped ({f['rpm']:.0f} RPM)", 4)
+        add_fan_issues(found, fans)
         if net_state["online"] is False:
             found["net_offline"] = ("Network", "error", "No internet connection", 5)
         active = track_issues(now, found)
@@ -905,7 +969,8 @@ def _sampler():
                     "mhz": round(mhz) if mhz else None,
                     "base_mhz": round(base) if base else None,
                     "temp": cpu_temp},
-            "gpu": gpu, "mem": mem, "fans": fans, "temps": temps,
+            "gpu": gpu, "mem": mem, "fans": annotate_fans(fans),
+            "fans_swapped": fans_look_swapped(fans), "temps": temps,
             "extra_temps": [{"name": x["name"], "hw": x["hw"], "value": x["value"]}
                             for x in lhm_state["temps"]] if lhm_ok else [],
             "net": {"online": net_state["online"],

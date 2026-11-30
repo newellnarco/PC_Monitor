@@ -540,3 +540,56 @@ Not yet covered: how the cards look (checked by eye in the real window, screensh
   above the limit the whole plot is shaded (PCM-LAYOUT-011). Tests:
   `test_each_temperature_card_has_its_own_scale` (164 °F and 166 °F cases),
   `test_red_band_stays_inside_the_plot_above_the_limit`.
+
+## F20. Expected speed ranges for the pump and CPU fan (added 2026-11-30)
+
+**Why.** On 2026-11-29 the liquid cooler's pump was plugged into the CPU fan header and the
+radiator fans into the pump header. The Fans card showed "Pump Fan 1,623 RPM" and "CPU Fan
+3,183 RPM" in plain text, so nothing looked wrong, and a brief 0 RPM on the pump header was
+the only hint. The owner (2026-11-30): "can you add a red, yellow, green for the expected
+ranges for CPU and PUMP fan numbers. That would have told me right away."
+
+**Ranges.** `server.py` holds `FAN_RANGES`, one entry per kind of fan, in RPM:
+
+| Kind | Matches sensor name | Red | Yellow | Green | Yellow |
+|---|---|---|---|---|---|
+| Pump | contains `pump` | below 500 | 500 to 1,999 | 2,000 to 4,800 | above 4,800 |
+| CPU fan | contains `cpu fan` | below 200 | (none) | 200 to 2,500 | above 2,500 |
+
+Liquid-cooler pumps run at about 2,000 to 4,000 RPM; case and radiator fans at about 300 to
+2,200. So a pump header in the fan range, or a CPU fan header in the pump range, is yellow,
+and a header that is stopped or barely turning is red. Other fans (GPU, system fans) get no
+colour. `fan_status(name, rpm)` returns `None` for other fans or a missing reading, otherwise
+`{"level": "ok" | "warn" | "bad", "expected": "2,000–4,800 RPM", "note": str or None}`. The
+note says what yellow or red means in plain words ("slower than a pump normally runs; a fan
+may be plugged into the pump header").
+
+**Swapped headers.** When the pump reads in the CPU fan's green range (200 to 2,500) and the
+CPU fan reads above 2,500, the two are very likely on each other's header. The snapshot then
+carries `fans_swapped: true`, the card says so ("The pump and CPU fan readings look swapped:
+check which cable is on which header"), and an Events issue `fans_swapped` (warn, CPU, held
+5 s) is raised, so it is saved to the Events list.
+
+**Snapshot.** Each fan in `/api/now` `fans` that matches a kind gains `level`, `expected` and
+`note`. Fans that match nothing are unchanged.
+
+**Fans card (F10).** A matched fan's RPM is drawn in the level's colour (`--ok`, `--warn`,
+`--bad`) with a dot of the same colour, its expected range sits under the name in small dim
+text, and the notes of yellow and red fans are listed under the table. The existing
+"(stopped)" text stays.
+
+Tests:
+- Unit `tests/unit/test_fan_ranges.py`: every boundary of both kinds (499/500, 1999/2000,
+  4800/4801 for the pump; 199/200, 2500/2501 for the CPU fan); other fans and `None` give
+  `None`; name matching ignores case; the ranges table has no gaps or overlaps; the swapped
+  check is true for 1,623 / 3,183 (the 2026-11-29 readings) and false for the corrected
+  3,269 / 1,581, for a missing fan, and for a stopped pump; the issue is raised only when
+  swapped.
+- Integration `tests/integration/test_sampler.py::test_sampler_flags_swapped_pump_and_cpu_fan`:
+  the real sampler fed the 2026-11-29 readings publishes `level` and `expected` on the pump
+  and CPU fan only, `fans_swapped: true`, and an active `fans_swapped` issue.
+- System `tests/system/test_dashboard.py::test_fans_card_colours_by_expected_range`: with the
+  2026-11-29 readings injected, the pump and CPU fan RPM are yellow and the swap note shows;
+  with the corrected readings both are green and no note shows; a stopped pump is red.
+Not yet covered: pumps that run outside 2,000 to 4,800 RPM by design (some run slower at a
+quiet setting); the ranges may need a setting if this PC's pump is set to run slower.

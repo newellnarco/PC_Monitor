@@ -984,3 +984,60 @@ def test_old_temps_layout_shows_three_cards_without_overlap(server, browser, res
     finally:
         ctx.close()
     assert not errors, errors
+
+# ---- F20: expected speed ranges for the pump and CPU fan
+def _with_fans(fans, swapped):
+    def alter(route):
+        resp = route.fetch()
+        data = json.loads(resp.text())
+        if data:
+            data.update(lhm=True, fans=fans, fans_swapped=swapped)
+        route.fulfill(response=resp, body=json.dumps(data))
+    return lambda page: page.route(BASE + "/api/now", alter)
+
+
+def _fan(name, rpm, level=None, expected=None, note=None):
+    f = {"name": name, "hw": "Board", "rpm": rpm, "pct": None}
+    if level:
+        f.update(level=level, expected=expected, note=note)
+    return f
+
+
+PUMP_RANGE, CPU_RANGE = "2,000–4,800 RPM", "200–2,500 RPM"
+
+
+@pytest.mark.parametrize("case", ["swapped", "corrected", "pump-stopped"])
+def test_fans_card_colours_by_expected_range(open_page, case):
+    pump, cpu, swapped, want = {
+        "swapped": (_fan("Pump Fan", 1623, "warn", PUMP_RANGE, "slower than a pump normally runs"),
+                    _fan("CPU Fan", 3183, "warn", CPU_RANGE, "faster than a fan normally runs"),
+                    True, ("warn", "warn")),
+        "corrected": (_fan("Pump Fan", 3269, "ok", PUMP_RANGE), _fan("CPU Fan", 1581, "ok", CPU_RANGE),
+                      False, ("ok", "ok")),
+        "pump-stopped": (_fan("Pump Fan", 0, "bad", PUMP_RANGE, "the pump has stopped"),
+                         _fan("CPU Fan", 1581, "ok", CPU_RANGE), False, ("bad", "ok")),
+    }[case]
+    page = open_page(setup=_with_fans([pump, cpu, _fan("System Fan #1", 900)], swapped))
+    page.wait_for_selector('#fans [data-level]')
+    colours = page.evaluate("""() => {
+        const css = getComputedStyle(document.documentElement);
+        const rgb = v => { const d = document.createElement('i'); d.style.color = v;
+            document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; };
+        const out = {};
+        for (const el of document.querySelectorAll('#fans [data-level]'))
+            out[el.dataset.fan] = {level: el.dataset.level, color: getComputedStyle(el).color,
+                                   want: rgb(css.getPropertyValue('--' + el.dataset.level).trim())};
+        return out; }""")
+    assert set(colours) == {"Pump Fan", "CPU Fan"}            # other fans get no colour
+    for name, level in zip(("Pump Fan", "CPU Fan"), want):
+        assert colours[name]["level"] == level
+        assert colours[name]["color"] == colours[name]["want"], (name, colours[name])
+    text = page.inner_text("#fans")
+    assert "expected 2,000–4,800 RPM" in text and "expected 200–2,500 RPM" in text
+    assert ("look swapped" in text) is swapped
+    if case == "swapped":
+        assert "slower than a pump normally runs" in text
+    if case == "corrected":
+        assert "normally runs" not in text
+    if case == "pump-stopped":
+        assert "the pump has stopped" in text

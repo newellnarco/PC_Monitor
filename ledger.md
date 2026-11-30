@@ -823,3 +823,28 @@ the branch is cut.
 | PCM-LAYOUT-010 | "Near the limit" measured from the padded scale, not the reading |
 | PCM-LAYOUT-011 | Red band could paint below the plot |
 | PCM-PAGE-009 | The new chart fixture didn't fail on console errors |
+
+## 2026-11-30: PCM-SENSE-001 — pump and CPU fan on each other's header went unnoticed
+- **Family:** `sensor-sanity`
+- **Discovered:** 2026-11-30, by the owner, during the shutdown investigation (project thread
+  "Find cause of PC shutdown and restart").
+- **Symptom:** the Fans card showed "Pump Fan 1,623 RPM" and "CPU Fan 3,183 RPM" as plain
+  numbers. Those are a fan's speed on the pump header and a pump's speed on the CPU fan
+  header: the cables were swapped. Nothing on the page said so. Owner: "can you add a red,
+  yellow, green for the expected ranges for CPU and PUMP fan numbers. That would have told me
+  right away."
+- **Root cause:** the page and server only checked "spinning or stopped"; a reading that is
+  plausible as a number but wrong for what the sensor measures had no check at all.
+- **Fix:** F20. `server.py` `FAN_RANGES` / `fan_status` give the pump and CPU fan a level
+  (green, yellow, red) and expected range; `fans_look_swapped` raises a `fans_swapped` Events
+  issue; the Fans card colours the RPM and lists what yellow and red mean.
+- **Prevention:** `tests/unit/test_fan_ranges.py` (every boundary, the 2026-11-29 and corrected
+  readings), `test_sampler_flags_swapped_pump_and_cpu_fan`,
+  `test_fans_card_colours_by_expected_range`. Mutation-checked: with main's `index.html` all
+  three system cases fail; before `server.py` had the ranges, every unit case and the sampler
+  test failed.
+- **Lesson:** a sensor reading needs an expected range, not only a dead/alive check.
+
+| Family (added 2026-11-30) | What it covers | Family-level guard |
+|---|---|---|
+| `sensor-sanity` | A sensor reading is shown as a plain number although it is outside what that sensor normally reads, so a wiring or hardware fault looks normal. | `tests/unit/test_fan_ranges.py::test_ranges_table_has_no_gaps_or_overlaps` (every kind has one green band and no gaps), plus the boundary tests. |

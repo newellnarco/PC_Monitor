@@ -20,6 +20,7 @@ The dashboard is made of panels. Each panel shows a one-line status with a color
 ### Fans
 - Every fan the system reports, labelled by where it is plugged in (motherboard or video card), with RPM and duty percentage.
 - Flags stopped fans, and notes motherboard headers that read 0 RPM (nothing connected, or no speed signal).
+- Colours the pump and CPU fan green, yellow or red against their expected speeds (pump 2,000 to 4,800 RPM, CPU fan 200 to 2,500 RPM), and says when the two look plugged into each other's header.
 
 ### Network
 - Internet reachability with round-trip latency.
