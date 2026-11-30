@@ -1678,7 +1678,338 @@ the branch is cut.
 | PCM-READ-004 | UPS reading and its reason came from two reads |
 | PCM-ISO-012 | Test checks that could pass without the behaviour |
 
-## 2026-11-30: PCM-LAYOUT-015 — Lighting card content reused the resize grip's class name
+## 2026-12-01: PCM-GPU-017 — the power slider showed the card's default, not its current limit
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, the person's screenshot of the new GPU card on the Office PC.
+- **Symptom:** the card said "Power limit now 300 W" while the Power limit slider sat at 450 W.
+- **Root cause:** with no saved choice the page filled the slider with `limits.power_default`
+  (450 W) instead of what the card reported (`now.power_limit`).
+- **Fix:** no saved choice: the slider shows the current limit; a saved "default" still means
+  the default.
+- **Prevention:** system test `test_power_slider_starts_at_the_cards_current_limit`
+  (mutation-checked: fails on the old page).
+- **Lesson:** a control's starting value is what the hardware does now, not what it would do.
+
+## 2026-12-01: PCM-GPU-018 — the server wrote "fans on auto" without the rights to, then showed a cut-off error
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, the same screenshot: "Fan control: NVAPI fan control write failed (status …".
+- **Symptom:** with nothing chosen, the card showed a fan error, cut off by an ellipsis. The
+  full text was "NVAPI fan control write failed (status -137)".
+- **Root cause:** -137 is `NVAPI_INVALID_USER_PRIVILEGE`: fan writes need administrator rights,
+  reads don't. The fan loop started assuming the fans might be manual and wrote "auto" on its
+  first pass from the non-elevated server, every second, failing each time. The fan line used
+  the `.sub` style, which never wraps. The integration fake accepted every write, so the
+  missing rights never showed in tests; F20 listed "NVAPI fan writes without admin" as not yet
+  verified on the PC, and it turned out false.
+- **Fix:** the loop reads the coolers first and writes "auto" only if one is manual; -137 reads
+  "needs administrator rights"; the fan line wraps.
+- **Prevention:** integration `test_fans_already_on_auto_are_left_alone` (a fake that refuses
+  every write, as NVAPI does for a non-admin process), `test_fans_left_manual_are_put_back_on_auto`;
+  unit `test_a_privilege_failure_says_administrator`; system `test_the_fan_line_shows_the_whole_message`.
+  All mutation-checked.
+- **Still open:** manual fan settings need the fan loop inside the elevated helper (DESIGN.md F20,
+  2026-12-01 note).
+- **Lesson:** a fake that accepts every write hides permission failures; fakes for privileged
+  calls should be able to refuse.
+
+## 2026-12-01: PCM-GPU-019 — the shut-off warning kept counting shut-offs from the old power supply
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30; the person replaced the power supply (now an MSI 850 W ATX 3.x unit)
+  that morning, and the card still warned about shut-offs from before.
+- **Root cause:** the warning counted every hard shut-off in 30 days, with no way to say the
+  hardware behind them was gone.
+- **Fix:** an "I replaced the power supply" button saves `psu_replaced_at`; shut-offs that ended
+  before it no longer count. A new shut-off brings the warning back.
+- **Prevention:** unit `test_performance_warning_ignores_shut_offs_before_the_power_supply_change`,
+  `test_settings_accept_only_a_past_power_supply_change`; system
+  `test_the_power_supply_button_saves_the_change`. All mutation-checked.
+- **Lesson:** a warning based on history needs a way to mark that the cause was fixed.
+
+## 2026-12-01: PCM-PROC-005 — a deploy restart stopped another app on the PC
+- **Family:** `process`
+- **Discovered:** 2026-11-30, deploying PR #11 to the Office PC.
+- **Symptom:** the restart step also stopped the person's MRC Publisher
+  (`C:\Dev\MRC\Publisher\app.py`); it was started again within a minute.
+- **Root cause:** the restart matched every `pythonw.exe` whose command line contained
+  `app.py`, not only PC Monitor's.
+- **Fix:** restarts match only command lines that name `C:\Users\jason\pc-monitor` or run
+  `C:\Python314\pythonw.exe` with that folder as the working directory, and list what they will
+  stop before stopping it.
+- **Prevention:** none automated (the restart runs by hand on the PC); recorded here and in the
+  project notes.
+- **Lesson:** on a shared PC, match processes by full path, never by a bare script name.
+
+## 2026-11-30: PCM-POWER-001 — short switches to battery and UPS warnings left no trace
+- **Family:** `power-visibility`
+- **Discovered:** 2026-11-30, shutdown investigation (project thread "Find cause of PC
+  shutdown and restart"); owner: "anyway to monitor the apc for surges or other anomolies?"
+- **Symptom:** the PC lost power 10 times in two days. PC Monitor read the UPS only every 2 s
+  and only mains volts, load, runtime and on-battery, so a switch to battery under 2 s, AVR
+  boosting, an overload flag, a weak battery or a failed self-test would not show anywhere.
+- **Root cause:** F9 read the reports NUT names and stopped there; nobody had read this unit's
+  own HID report descriptor to see what else it reports.
+- **Fix:** F21. Read the descriptor (battery voltage, status flags, Boost / Overload, Test,
+  VA); watch the status report every 0.25 s between full readings and log each switch to
+  battery in the permanent power log; `ups_issues` raises sag / surge, boost, overload, weak
+  battery and self-test issues.
+- **Prevention:** `tests/unit/test_ups_alerts.py` (this unit's real report bytes, every issue
+  edge, the transfer watcher), `tests/integration/test_ups_alerts_loop.py` (a 0.5 s drop between
+  full readings is caught), `test_power_card_shows_ups_battery_and_self_test`. Mutation-checked:
+  every new unit and integration test failed before the server code; the system test fails
+  with the previous `index.html`.
+- **Lesson:** read a device's own descriptor for everything it can report, and sample
+  events faster than the readings you display.
+
+| Family (added 2026-11-30) | What it covers | Family-level guard |
+|---|---|---|
+| `power-visibility` | A power event (sag, surge, switch to battery, overload, failing battery) that the hardware reports, or that happens between samples, leaves no trace in PC Monitor. | `tests/unit/test_ups_alerts.py::test_ids_are_power_issues_so_they_are_kept_on_disk` and the transfer-watcher tests. |
+
+## 2026-11-30: PCM-CI-001 — CI paused on GitHub; checks run locally (owner rule)
+- **Family:** `process`
+- **Discovered:** 2026-11-30, owner: "keep releasing but no longer use github action minutes
+  for CI. just do your own checks and then release. Muther will be setting you up with a local
+  runner for CI."
+- **Symptom:** every push and PR update spent GitHub Actions minutes.
+- **Fix:** `ci.yml` runs only on `workflow_dispatch`; the old triggers are parked in a comment.
+  Merges follow a local run of the full suite, lint and page script check.
+- **Prevention:** `test_ci_never_starts_by_itself` fails if an automatic trigger comes back
+  before the local runner does. Mutation-checked: with the previous `ci.yml` it fails.
+- **Lesson:** with no CI on GitHub, the PR must say which checks ran locally and their result.
+
+## 2026-11-30: PCM-READ-008 — temperature cards started at different times, Motherboard line stepped
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, the person: "not all card buffers are staying the same", with a
+  screenshot taken a few minutes after the app restarted.
+- **Symptom:** the GPU line started first; the CPU line about 13 s later; the Motherboard line
+  started at about 82 °F and jumped to about 100 °F. (First filed as PCM-READ-003; renumbered on rebase
+  because PR #10 took that id.)
+- **Root cause:** the server added history rows from its first second. The GPU reading
+  (nvidia-smi) is there at once, but the CPU and board readings come from
+  LibreHardwareMonitor, which answers a few seconds later. Until then the CPU was empty and
+  the Motherboard series was filled from the ACPI thermal zone, a different sensor, so one
+  series showed two sensors with a step between them. The cards' buffers are the same; the
+  readings in them were not.
+- **Fix:** history rows start once LibreHardwareMonitor has answered (or after 30 s), so all
+  three series start in the same row. Once the board's own sensor has been seen, a missing
+  board reading is a gap, never the ACPI zone. The over-limit alert still uses any reading.
+- **Prevention:** unit `test_motherboard_reading_never_mixes_sensors`,
+  `test_history_waits_for_librehardwaremonitor`; integration
+  `test_history_rows_start_with_every_sensor` (LibreHardwareMonitor answers 3 s late, then
+  drops out). Mutation-checked: making `pick_board_temp` fall back to ACPI, or
+  `history_ready` always true, fails them.
+- **Lesson:** one series must come from one sensor; when a source substitutes for another,
+  say so (a gap) instead of splicing them.
+
+| Id | Entry |
+|---|---|
+| PCM-READ-008 | Temperature cards started at different times, Motherboard line stepped |
+
+## 2026-11-30: PCM-READ-009 — a history row could mix two views of LibreHardwareMonitor
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #12
+  ([r4743378509](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378509)).
+- **Symptom:** possible, not seen: if LibreHardwareMonitor answered after the sampler had read
+  the CPU and board values but before the history gate read its timestamp, the first row
+  would have no CPU and the ACPI zone as the board, which is what PCM-READ-008 set out to
+  prevent.
+- **Root cause:** the sampler read the shared `lhm_state` several times in one pass while the
+  LibreHardwareMonitor thread could update it in between.
+- **Fix:** the sampler copies `lhm_state` once per pass and uses only that copy.
+- **Prevention:** integration `test_history_row_uses_one_view_of_librehardwaremonitor`
+  simulates the in-between state (the "ok" read is stale while "at" is new). Before the fix
+  it wrote `[45.0, None, 27.0]` rows; after, every row has all three.
+- **Lesson:** a loop that reads state another thread writes takes one snapshot per pass.
+
+## 2026-11-30: PCM-ISO-015 — the new sampler test used the checkout, kept saved limits, and slept
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #12
+  ([r4743378527](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378527),
+  [r4743378536](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378536),
+  [r4743378549](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378549)).
+- **Symptom:** `test_history_rows_start_with_every_sensor` imported `server` from the checkout
+  (so `ACTIVE_FILE` and the readings folder pointed there), kept the developer's saved
+  `temp_targets` and `fan_ranges`, waited with fixed sleeps, and could pass without seeing
+  the dropout (a run of 38.0 rows met its check), or without telling a gap from the ACPI
+  fallback on a PC with no thermal zone.
+- **Root cause:** written before PR #9 and #10 added those settings and files, and copied an
+  older child-process pattern.
+- **Fix:** the child runs from its own copy of the app (and checks it imported that copy),
+  points every runtime file there, loads `FACTORY_SETTINGS`, fakes one ACPI zone at 27.0 °C so
+  a fallback is visible, and waits for each phase with a deadline: two passes before
+  LibreHardwareMonitor answers, three rows after, then a row with a gap.
+- **Prevention:** the rewritten test, mutation-checked: with `pick_board_temp` falling back
+  to ACPI it fails ("timed out waiting for a row after the dropout").
+- **Lesson:** new child-process tests start from the newest fixture (`CHILD`), not an old copy.
+
+| CodeRabbit finding (PR #12) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Read LibreHardwareMonitor state once per pass](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378509) | Yes, fixed | PCM-READ-009 | `read-status` |
+| [Import the child server from an isolated app copy](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378527) | Yes, fixed | PCM-ISO-015 | `test-isolation` |
+| [Reset all child settings from FACTORY_SETTINGS](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378536) | Yes, fixed | PCM-ISO-015 | `test-isolation` |
+| [Wait for sampler outcomes instead of fixed delays](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378549) | Yes, fixed | PCM-ISO-015 | `test-isolation` |
+
+| Id | Entry |
+|---|---|
+| PCM-READ-009 | A history row could mix two views of LibreHardwareMonitor |
+| PCM-ISO-015 | The new sampler test used the checkout, kept saved limits, and slept |
+
+## 2026-11-30: PCM-POWER-002 — Power card didn't colour a weak charged battery
+- **Family:** `power-visibility`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #16 ([r4743857528](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857528)).
+- **Symptom:** a charged battery at 25.8 V raised `power_battery_v` in Events, but the card's
+  battery voltage stayed plain; its colour followed only the self-test.
+- **Fix:** the card applies the same rule (charged, on mains, below 1.08 × nominal) and colours
+  the voltage yellow.
+- **Prevention:** `test_power_card_colours_a_weak_charged_battery` (25.8 V warn, 25.9 V ok).
+  Mutation-checked against the previous `index.html`: both cases fail.
+- **Lesson:** the page and the Events rule must apply the same thresholds.
+
+## 2026-11-30: PCM-POWER-003 — a lost USB read was counted as time on battery
+- **Family:** `power-visibility`
+- **Discovered:** CodeRabbit review of PR #16 ([r4743857541](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857541)).
+- **Symptom:** a switch to battery left open when a status read failed was closed by the next
+  good reading 10 s later, logging the communication gap as battery time.
+- **Fix:** `UpsTransferWatch.reset()` drops an open switch whenever a status or full read fails.
+- **Prevention:** `test_transfer_watch_reset_drops_an_open_switch`,
+  `test_a_failed_status_read_drops_an_open_switch`. Mutation-checked: both fail without it.
+- **Lesson:** "can't read" is not "on battery" (`read-status` again).
+
+## 2026-11-30: PCM-POWER-004 — full readings didn't reach the transfer watcher
+- **Family:** `power-visibility`
+- **Discovered:** CodeRabbit review of PR #16 ([r4743857552](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857552)).
+- **Symptom:** a switch to battery seen only by the 2 s full reading was never logged.
+- **Fix:** `ups_read` feeds its status to the watcher (`_ups_note_status`).
+- **Prevention:** `test_a_switch_seen_by_the_full_reading_is_closed_by_the_status_poll`.
+  Mutation-checked.
+- **Lesson:** every path that observes the status must feed the same watcher.
+
+## 2026-11-30: PCM-POWER-005 — stale 0 V judged as mains after power came back
+- **Family:** `power-visibility`
+- **Discovered:** CodeRabbit review of PR #16 ([r4743857565](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857565)).
+- **Symptom:** a full reading taken on battery holds `input_v` 0; when the status poll saw mains
+  return, `ups_issues` could report "Mains voltage out of range: 0 V" until the next reading.
+- **Fix:** `ups_read` records `input_v_on_mains`; when mains returns after a reading taken on
+  battery, `input_v` is cleared until the next full reading.
+- **Prevention:** `test_mains_back_after_a_battery_full_reading_has_no_stale_voltage`.
+  Mutation-checked.
+- **Lesson:** a value read in one state must not be judged in another.
+
+## 2026-11-30: PCM-ISO-016 — transfer duration depended on host speed
+- **Family:** `test-isolation`
+- **Discovered:** CodeRabbit review of PR #16 ([r4743857578](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857578)).
+- **Symptom:** the loop test used real sleeps, so a busy host could stretch the measured switch
+  past the asserted limit.
+- **Fix:** the transfer clock is `server._now`; the test's fake sleep advances a fake clock and
+  asserts exact times (start 1000.25, 0.5 s).
+- **Prevention:** `tests/integration/test_ups_alerts_loop.py`.
+- **Lesson:** time-measuring code takes an injectable clock.
+
+## 2026-11-30: PCM-CICHECK-007 — trigger test stopped at an unindented comment
+- **Family:** `ci-check-accuracy`
+- **Discovered:** CodeRabbit review of PR #16 ([r4743857589](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857589)).
+- **Symptom:** `test_ci_never_starts_by_itself` read the `on:` block only up to the first
+  unindented comment, so a `push:` after one would have passed.
+- **Fix:** `ci_triggers` skips comments and blank lines and stops only at the next top-level key.
+- **Prevention:** `test_trigger_reader_sees_past_comments` (three layouts, including the one
+  from the review).
+- **Lesson:** a YAML comment never ends a block; parse to the next key.
+
+## 2026-11-30: CodeRabbit findings index for PR #16
+| CodeRabbit finding (PR #16) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Colour the battery voltage like the Events rule](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857528) | Yes, fixed | PCM-POWER-002 | `power-visibility` |
+| [Drop an open switch when a status read fails](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857541) | Yes, fixed | PCM-POWER-003 | `power-visibility` |
+| [Feed full readings to the transfer watcher](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857552) | Yes, fixed | PCM-POWER-004 | `power-visibility` |
+| [Don't judge battery-time voltage as mains](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857565) | Yes, fixed | PCM-POWER-005 | `power-visibility` |
+| [Deterministic clock in the loop test](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857578) | Yes, fixed | PCM-ISO-016 | `test-isolation` |
+| [Trigger test must read past comments](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857589) | Yes, fixed | PCM-CICHECK-007 | `ci-check-accuracy` |
+
+## 2026-12-01: PCM-GPU-020 — a failed recovery marked unknown fans as "auto"
+- **Family:** `gpu-controls`
+- **Discovered:** CodeRabbit on PR #14 ([r4744299871](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299871)).
+- **Symptom:** none seen. Fans left manual by an earlier server, then three failed reads: `restore_auto` wrote nothing (state unknown) but still set the state to auto, so the first read that worked no longer put the fans back on auto.
+- **Root cause:** `manual = False` ran whether or not the auto write happened.
+- **Fix:** the state becomes auto only after the write; unknown stays unknown.
+- **Prevention:** integration `test_fans_left_manual_are_restored_after_reads_recover` (bounded, mutation-checked).
+- **Lesson:** record a state change only when the change was made.
+
+## 2026-12-01: PCM-PAGE-011 — the shut-off warning read card limits that can be missing
+- **Family:** `page-startup`
+- **Discovered:** CodeRabbit on PR #14 ([r4744299889](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889)).
+- **Symptom:** none seen. With the card unreadable (`limits` null) and a recent shut-off, the GPU card's render threw before showing anything.
+- **Fix:** the warning says "Full GPU power" when the limits are unknown and keeps its button.
+- **Prevention:** system `test_the_power_supply_warning_without_card_limits` (mutation-checked).
+- **Lesson:** every field a degraded answer can null needs a guard where it is read.
+
+## 2026-12-01: PCM-LAYOUT-015 — the power supply button lost keyboard focus on each refresh
+- **Family:** `layout-interaction` (same as PCM-LAYOUT-014)
+- **Discovered:** CodeRabbit on PR #14 ([r4744299889](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889), second part).
+- **Fix:** the GPU card puts focus back on `#gPsu` after rebuilding its messages.
+- **Prevention:** system `test_the_power_supply_button_keeps_focus_and_reports_a_failed_save` (mutation-checked).
+- **Lesson:** a new control in a refreshed area needs the same focus rule as its neighbours.
+
+## 2026-12-01: PCM-GPU-021 — the power supply button confirmed a save the server refused
+- **Family:** `gpu-controls`
+- **Discovered:** CodeRabbit on PR #14 ([r4744299904](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299904)).
+- **Fix:** the toast checks the response; a refused or failed save says the warning stays.
+- **Prevention:** the same system test as PCM-LAYOUT-015 (a 400 answer shows "Could not save").
+- **Lesson:** check `response.ok` before telling the person something was saved.
+
+## 2026-12-01: CodeRabbit findings index for PR #14
+| CodeRabbit finding (PR #14) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Keep the fan state unknown when recovery performs no reset](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299871) | Yes, fixed | PCM-GPU-020 | `gpu-controls` |
+| [Handle warnings when GPU limits are unavailable](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889) | Yes, fixed | PCM-PAGE-011 | `page-startup` |
+| [Preserve focus on the replacement button](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889) | Yes, fixed | PCM-LAYOUT-015 | `layout-interaction` |
+| [Check the save response before confirming success](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299904) | Yes, fixed | PCM-GPU-021 | `gpu-controls` |
+| [Add the required crowded-layout case](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299926) | Yes, test added (`test_the_fan_message_fits_a_crowded_layout`); no failure, so no entry | PCM-GPU-018 follow-up | `layout-interaction` |
+
+## 2026-12-01: PCM-INPUT-004 — a settings save that failed to write still changed the running settings
+- **Family:** `input-validation`
+- **Discovered:** CodeRabbit on PR #14 ([r4744414207](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744414207)).
+- **Symptom:** none seen. When `settings.json` could not be written, POST /api/settings answered 400 but the new values were already applied in memory, so the page's "the warning stays" message after a failed power supply save could be untrue until the next restart.
+- **Root cause:** `apply_settings` changed the live dictionary before the file write, and nothing put it back when the write raised.
+- **Fix:** the handler copies the settings first and restores them if the write fails.
+- **Prevention:** integration `test_a_settings_save_that_fails_changes_nothing` (mutation-checked).
+- **Lesson:** a save that reports failure must leave every copy of the state as it was.
+
+## 2026-12-01: PCM-INPUT-005 — a power supply time slightly in the future was stored as is
+- **Family:** `input-validation`
+- **Discovered:** CodeRabbit on PR #14 (review body, [server.py:196](https://github.com/newellnarco/PC_Monitor/pull/14#pullrequestreview-6118993585)).
+- **Symptom:** none seen. A time up to 60 s ahead of the server clock was saved, so a hard shut-off ending in that window would not bring the warning back.
+- **Fix:** the stored time is capped at the server's current time.
+- **Prevention:** integration `test_a_power_supply_time_is_never_stored_in_the_future` (mutation-checked).
+- **Lesson:** clamp a client clock to the server clock before using it as a cut-off.
+
+## 2026-12-01: CodeRabbit findings index for PR #14 (follow-ups)
+| CodeRabbit finding (PR #14) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [A failed settings save still changes memory](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744414207) | Yes, fixed | PCM-INPUT-004 | `input-validation` (CodeRabbit suggested `test-isolation`; the defect is in the handler, not the tests) |
+| [Cap the stored replacement time at now (server.py:196)](https://github.com/newellnarco/PC_Monitor/pull/14#pullrequestreview-6118993585) | Yes, fixed | PCM-INPUT-005 | `input-validation` |
+
+## 2026-12-01: PCM-DATA-004 — a settings write that failed partway could leave a half file
+- **Family:** `data-durability` (same as PCM-DATA-003)
+- **Discovered:** CodeRabbit on PR #14 ([r4744499300](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300)).
+- **Symptom:** none seen. `settings.json` was opened in write mode, so a full disk or power cut mid-write left it truncated, and the next start ignored it and used defaults (every saved preference lost).
+- **Root cause:** the settings save never moved to the temp-file-and-swap pattern PCM-DATA-003 gave the other state files.
+- **Fix:** write `settings.json.tmp`, fsync, then the written-through `_durable_replace`.
+- **Prevention:** integration `test_a_settings_write_that_fails_midway_keeps_the_old_file` (mutation-checked).
+- **Lesson:** every file the app writes in place needs the same swap, not only the newest one.
+
+## 2026-12-01: PCM-GPU-022 — a lost answer was reported as a refused power supply save
+- **Family:** `gpu-controls`
+- **Discovered:** CodeRabbit on PR #14 ([r4744499300](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300), first part).
+- **Symptom:** none seen. If the request reached the server but the answer was lost, the page said "the warning stays" though the change might be saved.
+- **Fix:** no answer says "Could not confirm the power supply change; the card shows what was saved"; only a refusal says the warning stays.
+- **Prevention:** system `test_the_power_supply_button_says_so_when_the_answer_is_lost` (mutation-checked).
+- **Lesson:** a network failure is "unknown", not "failed".
+
+## 2026-12-01: CodeRabbit findings index for PR #14 (second follow-ups)
+| CodeRabbit finding (PR #14) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [A lost answer is reported as "the warning stays"](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300) | Yes, fixed | PCM-GPU-022 | `gpu-controls` (CodeRabbit suggested `test-isolation`; the defect is in the page) |
+| [Write settings with a temp file and atomic replace](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300) | Yes, fixed | PCM-DATA-004 | `data-durability` (CodeRabbit suggested `test-isolation`) |
+## 2026-11-30: PCM-LAYOUT-016 — Lighting card content reused the resize grip's class name
 - **Family:** `layout-interaction`
 - **Discovered:** 2026-11-30, building F24 (Lighting card), local system tests.
 - **Symptom:** `test_cards_never_get_smaller_than_their_content` failed with "strict mode
@@ -1693,7 +2024,7 @@ the branch is cut.
 - **Lesson:** card content gets prefixed class names; layout classes (`rs`, `card`, `graph`)
   are reserved.
 
-## 2026-11-30: PCM-ISO-016 — fake OpenRGB checked before the last packet arrived
+## 2026-11-30: PCM-ISO-017 — fake OpenRGB checked before the last packet arrived
 - **Family:** `test-isolation`
 - **Discovered:** 2026-11-30, building F24, `test_saved_choice_is_applied_again_when_openrgb_comes_back`
   failed with `[1101] == [1101, 1050]`.
@@ -1708,10 +2039,10 @@ the branch is cut.
 
 | Id | Entry |
 |---|---|
-| PCM-LAYOUT-015 | Lighting card content reused the resize grip's class name |
-| PCM-ISO-016 | Fake OpenRGB checked before the last packet arrived |
+| PCM-LAYOUT-016 | Lighting card content reused the resize grip's class name |
+| PCM-ISO-017 | Fake OpenRGB checked before the last packet arrived |
 
-## 2026-11-30: PCM-INPUT-004 — a refused POST was answered without reading its body
+## 2026-11-30: PCM-INPUT-006 — a refused POST was answered without reading its body
 - **Family:** `input-validation`
 - **Discovered:** 2026-11-30, running the full suite on the Office PC for PR #15 (owner's new
   rule: run CI locally, not on GitHub Actions). `test_gpu_api.py::test_other_origins_are_forbidden`
@@ -1729,4 +2060,4 @@ the branch is cut.
 
 | Id | Entry |
 |---|---|
-| PCM-INPUT-004 | A refused POST was answered without reading its body |
+| PCM-INPUT-006 | A refused POST was answered without reading its body |

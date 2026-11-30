@@ -1165,6 +1165,117 @@ def test_gpu_card_shows_fan_state_and_heat_override(open_page):
     assert "GPU hot" in page.text_content("#gfans") and "2900 rpm" in page.text_content("#gfans")
 
 
+def test_power_slider_starts_at_the_cards_current_limit(open_page):
+    """PCM-GPU-017: with nothing chosen yet the slider showed the card's 450 W default while
+    the card ran at 300 W."""
+    state = dict(GPU_READY, request=None, now={"power_limit": 300.0})
+    page = open_page(setup=_gpu_routes(state, []))
+    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
+    assert page.input_value("#gPower") == "300" and page.text_content("#gPowerV") == "300 W"
+    page.context.close()
+    state = dict(GPU_READY, request={"power_w": "default", "clock_cap": None, "fan": {"mode": "auto"}},
+                 now={"power_limit": 300.0})
+    page = open_page(setup=_gpu_routes(state, []))
+    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
+    assert page.input_value("#gPower") == "450"      # a saved "default" still means the default
+
+
+def test_the_fan_line_shows_the_whole_message(open_page):
+    """PCM-GPU-018: the fan error was cut off with an ellipsis."""
+    msg = "NVAPI fan control write needs administrator rights (status -137)"
+    state = dict(GPU_READY, fans={"mode": "auto", "pct": None, "hot": False, "error": msg, "coolers": []})
+    page = open_page(setup=_gpu_routes(state, []))
+    page.wait_for_function("document.getElementById('gfans').textContent.includes('status -137')", timeout=15000)
+    assert page.evaluate("(() => { const e = document.getElementById('gfans');"
+                         " return e.scrollWidth <= e.clientWidth && getComputedStyle(e).whiteSpace !== 'nowrap'; })()")
+    assert page.is_visible("text=status -137)")
+
+
+def test_the_fan_message_fits_a_crowded_layout(crowded_app):
+    """CodeRabbit PR #14: on a small screen with long lists the fan line still shows in full."""
+    page = crowded_app
+    msg = "NVAPI fan control write needs administrator rights (status -137)"
+    state = dict(GPU_READY, fans={"mode": "auto", "pct": None, "hot": False, "error": msg, "coolers": []})
+    _gpu_routes(state, [])(page)
+    page.wait_for_function("document.getElementById('gfans').textContent.includes('status -137')", timeout=15000)
+    page.wait_for_timeout(1500)            # a layout pass after the card grew
+    hidden = page.evaluate("""() => { const e = document.getElementById('gfans'), c = e.closest('.card');
+      const r = e.getBoundingClientRect(), k = c.getBoundingClientRect();
+      return e.scrollWidth > e.clientWidth || r.bottom > k.bottom + 0.5 || r.right > k.right + 0.5; }""")
+    assert not hidden
+
+
+def test_the_power_supply_warning_without_card_limits(open_page):
+    """CodeRabbit PR #14: a failed card read (no limits) with a recent shut-off still shows the
+    warning and its button instead of throwing."""
+    page = open_page(setup=_gpu_routes(dict(GPU_NONE, performance_warning=True), []))
+    page.wait_for_selector("#gPsu", timeout=15000)
+    assert "Full GPU power" in page.text_content("#gmsgs")
+
+
+def test_the_power_supply_button_keeps_focus_and_reports_a_failed_save(open_page):
+    """CodeRabbit PR #14: the card is rebuilt every few seconds, so the button keeps keyboard
+    focus (PCM-LAYOUT-014); a save the server refuses is not reported as done."""
+    def settings(route):
+        if route.request.method == "POST":
+            return route.fulfill(status=400, content_type="application/json", body='{"error": "x"}')
+        return route.continue_()
+
+    def setup(page):
+        _gpu_routes(dict(GPU_READY, performance_warning=True), [])(page)
+        page.route(BASE + "/api/settings", settings)
+    page = open_page(setup=setup)
+    page.wait_for_selector("#gPsu", timeout=15000)
+    page.focus("#gPsu")
+    page.evaluate("loadGpu()")
+    page.wait_for_timeout(500)
+    assert page.evaluate("document.activeElement && document.activeElement.id") == "gPsu"
+    with page.expect_response(lambda r: "/api/settings" in r.url and r.request.method == "POST"):
+        page.click("#gPsu")
+    page.wait_for_function("document.getElementById('toast').textContent.includes('Could not save')", timeout=5000)
+
+
+def test_the_power_supply_button_says_so_when_the_answer_is_lost(open_page):
+    """CodeRabbit PR #14 (PCM-GPU-022): with no answer the server may still have saved the
+    change, so the page does not claim the warning stays."""
+    def settings(route):
+        if route.request.method == "POST":
+            return route.abort()
+        return route.continue_()
+
+    def setup(page):
+        _gpu_routes(dict(GPU_READY, performance_warning=True), [])(page)
+        page.route(BASE + "/api/settings", settings)
+    page = open_page(setup=setup)
+    page.wait_for_selector("#gPsu", timeout=15000)
+    page.click("#gPsu")
+    page.wait_for_function("document.getElementById('toast').textContent.includes('Could not confirm')",
+                           timeout=5000)
+
+
+def test_the_power_supply_button_saves_the_change(open_page):
+    """PCM-GPU-019: the shut-off warning offers "I replaced the power supply", which saves the
+    time; the real settings are not touched (the POST is answered here)."""
+    saved = []
+
+    def settings(route):
+        if route.request.method == "POST":
+            saved.append(json.loads(route.request.post_data))
+            return route.fulfill(status=200, content_type="application/json", body="{}")
+        return route.continue_()
+
+    def setup(page):
+        _gpu_routes(dict(GPU_READY, performance_warning=True), [])(page)
+        page.route(BASE + "/api/settings", settings)
+    page = open_page(setup=setup)
+    page.wait_for_selector("#gPsu", timeout=15000)
+    assert "450 W" in page.text_content("#gmsgs")
+    before = time.time()
+    with page.expect_response(lambda r: "/api/settings" in r.url and r.request.method == "POST"):
+        page.click("#gPsu")
+    assert len(saved) == 1 and before - 5 <= saved[0]["psu_replaced_at"] <= time.time() + 5
+
+
 def test_gpu_tweak_conflict_and_setup_states(open_page):
     posts = []
     state = dict(GPU_READY, conflict={"gputweak_running": False, "gputweak_autostart": True})
@@ -1397,6 +1508,49 @@ def test_target_line_stays_visible_on_a_grid_row(open_page):
         return [...c.ctx.getImageData(Math.round((c.drawn.L + 2) * k), Math.floor(c.drawn.targetY * k), 1, 1).data]; })()""")
     assert g > r + 40 and g > b + 40, f"target line not visible on its grid row: {(r, g, b, a)}"
 
+# ---- F21: UPS battery voltage, self-test and AVR boost on the Power card
+@pytest.mark.parametrize("boost", [False, True])
+def test_power_card_shows_ups_battery_and_self_test(open_page, boost):
+    ups = {"at": 1.0, "input_v": 106, "output_v": 119, "load_pct": 21, "watts": 218,
+           "max_watts": 1000, "nominal_v": 120, "low_v": 100, "high_v": 139, "runtime_s": 2275,
+           "on_mains": True, "discharging": False, "battery_v": 27.3, "battery_nominal_v": 24.0,
+           "charging": False, "fully_charged": True, "boost": boost, "overload": False,
+           "test": 6, "va": 222}
+
+    def alter(route):
+        resp = route.fetch()
+        data = json.loads(resp.text())
+        if data:
+            data["power"]["ups"] = ups
+        route.fulfill(response=resp, body=json.dumps(data))
+
+    page = open_page(setup=lambda p: p.route(BASE + "/api/now", alter))
+    page.wait_for_function("document.getElementById('power').innerText.includes('27.3 V')",
+                           timeout=10000)
+    text = page.inner_text("#power")
+    assert "Battery 27.3 V" in text and "self-test: never run" in text
+    assert ("AVR boost on" in text) is boost
+
+
+@pytest.mark.parametrize("volts, level", [(25.8, "warn"), (25.9, "ok")])
+def test_power_card_colours_a_weak_charged_battery(open_page, volts, level):
+    """Review PR #16 r4743857528: same rule as the power_battery_v issue (PCM-POWER-002)."""
+    ups = {"at": 1.0, "input_v": 119, "output_v": 119, "load_pct": 21, "watts": 218,
+           "max_watts": 1000, "nominal_v": 120, "low_v": 100, "high_v": 139, "runtime_s": 2275,
+           "on_mains": True, "discharging": False, "battery_v": volts, "battery_nominal_v": 24.0,
+           "charging": False, "fully_charged": True, "boost": False, "overload": False,
+           "test": 1, "va": 222}
+
+    def alter(route):
+        resp = route.fetch()
+        data = json.loads(resp.text())
+        if data:
+            data["power"]["ups"] = ups
+        route.fulfill(response=resp, body=json.dumps(data))
+
+    page = open_page(setup=lambda p: p.route(BASE + "/api/now", alter))
+    page.wait_for_selector("#power [data-bat]", timeout=10000)
+    assert page.get_attribute("#power [data-bat]", "data-bat") == level
 
 # ---- DESIGN.md F24: Lighting card
 RGB_READY = {"available": True, "error": None, "name": "MSI MPG B560I GAMING EDGE WIFI (MS-7D19)",
@@ -1470,7 +1624,7 @@ def test_lighting_count_aid_lights_leds_then_saves_the_count(open_page):
 
 
 def test_every_card_has_exactly_one_resize_grip(open_page):
-    """PCM-LAYOUT-015: card content reused the grip's class name (.rs), so layout code and
+    """PCM-LAYOUT-016: card content reused the grip's class name (.rs), so layout code and
     tests found four "grips" on the Lighting card. Classes the layout owns stay unique."""
     page = open_page(app=True)
     counts = page.evaluate("""[...document.querySelectorAll('.card')].map(c =>

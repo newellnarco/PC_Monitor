@@ -963,6 +963,159 @@ Kernel-Power 41 query itself (F7, injected in tests).
   `tests/unit/test_readings_log.py` (ledger PCM-DATA-003, PCM-READ-003/004, PCM-ISO-012).
   Not yet covered: the write-through rename under a real power cut.
 
+*Changes 2026-12-01 (F20 follow-up, PCM-GPU-017, PCM-GPU-018, PCM-GPU-019), from the first look at
+the card on the Office PC:*
+- **Power slider starts at the card's current limit.** With no saved choice, the Power limit
+  slider shows `now.power_limit` (what nvidia-smi reports), not the card's default. A saved
+  choice still sets it. Test: `test_power_slider_starts_at_the_cards_current_limit` (system).
+- **No fan write unless needed, and a plain reason when one fails.** NVAPI fan writes need
+  administrator rights (status -137, `NVAPI_INVALID_USER_PRIVILEGE`); reads do not. The fan loop
+  no longer writes "driver auto" on its first pass when every cooler already reads auto, so the
+  non-elevated server makes no fan write until a fan setting is chosen. A -137 failure reads
+  "needs administrator rights". The card's fan line wraps instead of being cut off. Tests:
+  `test_fans_already_on_auto_are_left_alone`, `test_fans_left_manual_are_put_back_on_auto`
+  (integration), `test_a_privilege_failure_says_administrator` (unit),
+  `test_the_fan_line_shows_the_whole_message` (system).
+- **Known gap, next step:** manual fan settings still fail from the non-elevated server. The
+  fix is to run the fan loop inside the elevated helper; until then a preset with a fan curve
+  sets power and clocks, and the card says fan changes need administrator rights.
+- **"I replaced the power supply".** The shut-off warning has a button that saves
+  `psu_replaced_at` (settings.json, a Unix time no later than now). Hard shut-offs that ended
+  before it no longer count toward the 30-day warning. Tests:
+  `test_performance_warning_ignores_shut_offs_before_the_power_supply_change` (unit),
+  `test_settings_accept_only_a_past_power_supply_change` (unit),
+  `test_the_power_supply_button_saves_the_change` (system).
+
+## F21. UPS anomaly alerts (added 2026-11-30)
+
+**Why.** The PC keeps losing power suddenly (9 times on 2026-11-29, again at 5:33 AM on
+2026-11-30 with the video card capped at 180 W). The owner had just replaced the UPS
+batteries and asked (2026-11-30): "anyway to monitor the apc for surges or other
+anomolies?" (the UPS on USB is a CyberPower CP1500PFCLCD). PC Monitor read only mains and
+output volts, load, runtime and on-battery, every 2 s, so a switch to battery shorter than
+that, a battery that sags, AVR boosting or a failed self-test left no trace.
+
+**What the UPS reports.** Read from this unit's own HID report descriptor (2026-11-30, read
+only), on top of the F9 reports:
+
+| Report | Usage | Meaning | Example |
+|---|---|---|---|
+| `0x09` | PowerSummary ConfigVoltage | battery nominal, 0.1 V | 240 = 24.0 V |
+| `0x0a` | PowerSummary Voltage | battery voltage, 0.1 V | 273 = 27.3 V |
+| `0x0b` | PresentStatus bits | 0 AC present, 1 charging, 2 discharging, 3 below capacity limit, 4 fully charged, 5 time limit expired | 17 |
+| `0x14` | Output Test | self-test result: 1 passed, 2 warning, 3 error, 4 aborted, 5 running, 6 never run | 6 |
+| `0x17` | Output Boost, Overload bits | bit 0 AVR boost on, bit 1 overload | 0 |
+| `0x1d` | Output ApparentPower | VA | 222 |
+
+The unit reports no Buck (trim), input frequency or "replace battery" flag, and keeps no event
+history that can be read over USB (CyberPower's PowerPanel software keeps its own).
+`ups_read` adds `battery_v`, `battery_nominal_v`, `charging`, `fully_charged`, `boost`,
+`overload`, `test` (the code) and `va` to `ups_state`. A report that fails to parse leaves its
+fields `None`; it never stops the F9 fields being read.
+
+**Short switches to battery.** Between full readings (every 2 s), `ups_loop` reads only the
+status report every 0.25 s (`UPS_STATUS_EVERY`). When "AC present" goes off, the time and the
+last mains voltage are noted; when it comes back, a transfer `{start, end, secs, input_v}` is
+queued in `ups_transfers`. The sampler drains the queue into the permanent power log
+(`log_power`): "UPS switched to battery for 0.8 s (mains was 96 V)". A switch still open is
+covered by the existing `power_battery` issue.
+
+**Issues** (`ups_issues(found, ups)`, power issues, so they are kept in `power_log.jsonl`):
+
+| Id | When | Severity | Message |
+|---|---|---|---|
+| `power_volts` | mains outside ±10 % of nominal (108–132 V at 120 V) | warn | "Mains voltage low: 104 V (normal 108–132 V)" / "high" |
+| `power_volts` | within 4 V of a transfer limit (as before) | error | as before |
+| `power_boost` | AVR boost on | warn | "UPS is boosting low mains voltage (AVR)" |
+| `power_overload` | overload bit set | error | "UPS reports an overload" |
+| `power_battery_v` | on mains, fully charged, battery below 1.08 × nominal (25.9 V at 24 V), held 60 s | warn | "UPS battery voltage low for a charged battery: 25.1 V; the battery may be failing" |
+| `power_selftest` | test result 2 / 3 | warn / error | "UPS self-test finished with a warning" / "UPS self-test failed; the battery may need replacing" |
+
+This changes F4/F9's `power_volts`: it used to warn only within 4 V of a transfer limit; that
+case is now an error, and the wider ±10 % band is the warning.
+
+**Power card (F10).** Under the UPS stats, a line shows "Battery 27.3 V · self-test: never
+run" (or the result), and "AVR boost on" when it is.
+
+Tests:
+- Unit `tests/unit/test_ups_alerts.py`: `parse_ups_extras` on this unit's real report bytes
+  (above) and on short or bad reports; every `ups_issues` row at its edges (107/108, 132/133,
+  104/103 at 120 V nominal; boost; overload; battery 25.8/25.9 V charged, and low but charging
+  gives nothing; test codes 1 to 6); the transfer watcher on a status sequence (on, off, off,
+  on) gives one transfer with its length and the mains voltage before it, and a sequence with
+  no drop gives none; the sampler step drains transfers into `power_log` once.
+- Integration `tests/integration/test_ups_alerts_loop.py`: `ups_loop` on a fake HID device
+  whose status drops for 0.5 s between full readings records the transfer, and the extra
+  fields reach `ups_state`.
+- System `tests/system/test_dashboard.py::test_power_card_shows_ups_battery_and_self_test`:
+  with a UPS snapshot injected, the Power card shows the battery voltage, self-test result and
+  "AVR boost on".
+Not yet covered: a real mains sag on this UPS (can't be produced safely); whether this unit
+sends status changes faster than 0.25 s polling sees them.
+
+- 2026-11-30 (F14/F15, owner rule): **CI no longer starts by itself.** Owner: "keep releasing
+  but no longer use github action minutes for CI. just do your own checks and then release.
+  Muther will be setting you up with a local runner for CI." `.github/workflows/ci.yml` now has
+  only `workflow_dispatch`; the `pull_request` and `push` triggers are kept in a comment above
+  `on:` to restore once Muther's local runner exists. Until then, the full suite
+  (`python -m pytest tests`, plus `ruff check --select E9,F`, `ci/check_page_js.py`) runs
+  locally before each merge, and the PR says what ran. Tests:
+  `tests/unit/test_check_docs.py::test_ci_never_starts_by_itself`; the parked trigger list is
+  still checked by `test_ci_reruns_on_title_edit_and_ready_for_review`.
+
+- 2026-11-30 (F18): **all three temperature cards start at the same moment.** The person:
+  "not all card buffers are staying the same", with a screenshot taken a few minutes after the
+  app restarted: the GPU line started first, the CPU line about 13 s later, and the
+  Motherboard line started at about 82 °F and jumped to about 100 °F a minute later. Cause
+  (ledger PCM-READ-008): the GPU reading comes from nvidia-smi straight away, but the
+  CPU and the board's own "System" sensor come from LibreHardwareMonitor, which answers a few
+  seconds after the server starts (longer after a reboot). Until then the CPU series was empty
+  and the Motherboard series was filled from the Windows ACPI thermal zone, a different and
+  often frozen sensor, so its line stepped when the real sensor arrived. Design:
+  - The server doesn't add rows to the temperature history until LibreHardwareMonitor has
+    answered once, or 30 s after start (`LHM_WAIT`) if it never does. So all three series
+    start in the same row.
+  - Once the board's own sensor has been seen, the Motherboard temperature never falls back
+    to the ACPI zone: while LibreHardwareMonitor is down it shows as a gap, not as readings
+    from another sensor. Before the board sensor is seen (a PC without it), ACPI is used as
+    before. Issue detection still checks whichever motherboard reading there is.
+  - History lost on a restart is a separate matter, handled by the readings log (PR #10).
+  Tests: unit `test_motherboard_reading_never_mixes_sensors`,
+  `test_history_waits_for_librehardwaremonitor`; integration
+  `test_history_rows_start_with_every_sensor` (LibreHardwareMonitor answers 3 s late).
+- 2026-11-30 (F18, CodeRabbit review of PR #12): the sampler takes one copy of
+  LibreHardwareMonitor's state per pass, so a row can't mix readings from before and after it
+  answers (PCM-READ-009). Test: `test_history_row_uses_one_view_of_librehardwaremonitor`;
+  `test_history_rows_start_with_every_sensor` now runs isolated, with a fake ACPI zone and
+  deadlines instead of sleeps (PCM-ISO-015).
+
+- 2026-11-30 (F21, PR #16 review): a failed UPS read drops any open switch to battery
+  (`UpsTransferWatch.reset`) instead of counting the gap as battery time; full readings feed the
+  same watcher as the status poll; when mains returns after a full reading taken on battery,
+  `input_v` is cleared until the next reading (`input_v_on_mains`); the transfer clock is
+  `server._now` so tests run on a fake clock; the Power card colours a weak charged battery with
+  the same rule as `power_battery_v`. Tests: the new cases in `tests/unit/test_ups_alerts.py`,
+  `tests/integration/test_ups_alerts_loop.py` and
+  `test_power_card_colours_a_weak_charged_battery` (ledger PCM-POWER-002 to 005, PCM-ISO-016,
+  PCM-CICHECK-007).
+
+*Changes 2026-12-01 (F20, CodeRabbit on PR #14):* the fan loop marks the fans "auto" only after
+writing it; the shut-off warning works without card limits; the power supply button keeps
+keyboard focus across refreshes and only confirms a save the server accepted; the fan message is
+checked in the crowded layout too. Tests: `test_fans_left_manual_are_restored_after_reads_recover`,
+`test_the_power_supply_warning_without_card_limits`,
+`test_the_power_supply_button_keeps_focus_and_reports_a_failed_save`,
+`test_the_fan_message_fits_a_crowded_layout`.
+
+*Changes 2026-12-01 (settings save, CodeRabbit follow-ups on PR #14):* a settings save that
+fails leaves the running settings and `settings.json` as they were: the file is written to
+`settings.json.tmp`, flushed, then swapped in with the same written-through replace as the
+active-issues file; the power supply time is capped at the server clock. When the power supply
+button gets no answer at all, the page says it could not confirm the change instead of saying the
+warning stays. Tests: `test_a_settings_save_that_fails_changes_nothing`,
+`test_a_settings_write_that_fails_midway_keeps_the_old_file`,
+`test_a_power_supply_time_is_never_stored_in_the_future`,
+`test_the_power_supply_button_says_so_when_the_answer_is_lost`.
 ## F24. Motherboard RGB lighting (added 2026-11-30)
 The person asked (2026-11-30): "are you able to control the rgb or rainbow runner on the
 motherboard?", said yes to building it, and chose "Install OpenRGB 1.1" on the decision card

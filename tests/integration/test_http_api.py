@@ -122,10 +122,48 @@ def test_negative_content_length_is_refused(api, srv):
         assert status == 400, path
 
 
+def test_a_settings_save_that_fails_changes_nothing(api, srv, tmp_path, monkeypatch):
+    """CodeRabbit PR #14 (PCM-INPUT-004): settings were changed in memory before the file
+    write; when the write failed the page said "not saved" while the change was live."""
+    hdr = {"Content-Type": "application/json", "Origin": f"http://{srv.HOST}:{srv.PORT}"}
+    monkeypatch.setattr(srv, "SETTINGS_FILE", str(tmp_path))       # a folder: open() fails
+    before = json.loads(json.dumps(srv.settings))
+    body = json.dumps({"psu_replaced_at": time.time() - 5, "events_shown": 9})
+    status, _, _ = api("POST", "/api/settings", body, hdr)
+    assert status == 400
+    assert srv.settings == before
+
+
+def test_a_settings_write_that_fails_midway_keeps_the_old_file(api, srv, monkeypatch):
+    """CodeRabbit PR #14 (PCM-DATA-004): the file was opened in write mode, so a write that
+    failed partway left a half file and the next start fell back to defaults."""
+    hdr = {"Content-Type": "application/json", "Origin": f"http://{srv.HOST}:{srv.PORT}"}
+    with open(srv.SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(srv.settings, f, indent=2)
+    with open(srv.SETTINGS_FILE, encoding="utf-8") as f:
+        on_disk = f.read()
+    real_dump = json.dump
+
+    def half_dump(obj, f, **kw):
+        f.write('{"interval": ')                   # the disk fills partway through
+        raise OSError("no space left on device")
+    monkeypatch.setattr(srv.json, "dump", half_dump)
+    status, _, _ = api("POST", "/api/settings", json.dumps({"events_shown": 9}), hdr)
+    monkeypatch.setattr(srv.json, "dump", real_dump)
+    assert status == 400
+    with open(srv.SETTINGS_FILE, encoding="utf-8") as f:
+        assert f.read() == on_disk
+
+
+def test_a_power_supply_time_is_never_stored_in_the_future(srv):
+    """CodeRabbit PR #14: a time up to 60 s ahead is accepted but stored as now, so a shut-off
+    right after the click still counts."""
+    srv.apply_settings({"psu_replaced_at": time.time() + 30})
+    assert srv.settings["psu_replaced_at"] <= time.time()
 @pytest.mark.parametrize("path", ["/api/settings", "/api/gpu", "/api/gpu/setup", "/api/rgb",
                                   "/api/speedtest", "/api/log", "/api/other"])
 def test_refused_post_reads_the_body_before_answering(srv, path):
-    """PCM-INPUT-004: a 403 sent without reading the body makes Windows reset the
+    """PCM-INPUT-006: a 403 sent without reading the body makes Windows reset the
     connection, so the page (and test_other_origins_are_forbidden) saw a reset, not 403.
     Checked on the handler directly: every byte of the body must be consumed."""
     import io

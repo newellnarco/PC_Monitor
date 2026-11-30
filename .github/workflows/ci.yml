@@ -6,13 +6,17 @@ name: CI
 # Actions are pinned to a commit SHA and checkouts don't keep the token (fleet standard,
 # same pins as Muther/Reef/max4/MAX3).
 
+# Owner rule 2026-11-30: "no longer use github action minutes for CI. just do your own checks
+# and then release. Muther will be setting you up with a local runner for CI."
+# So CI runs only when started by hand. When the local runner is in place, put these
+# automatic triggers back under on: (and set runs-on to the runner's label):
+#   pull_request:
+#     types: [opened, synchronize, reopened, edited, ready_for_review]
+#   push:
+#     branches: [main]
+# (edited / ready_for_review re-run the title check when a title changes or a draft
+# becomes ready; ledger PCM-CICHECK-003.)
 on:
-  pull_request:
-    # edited / ready_for_review re-run the title check when a title changes or a draft
-    # becomes ready (CodeRabbit skips drafts and docs titles).
-    types: [opened, synchronize, reopened, edited, ready_for_review]
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:

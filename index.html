@@ -107,6 +107,8 @@
   #rLeds { width:70px; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:5px; font:inherit; }
   .gmsg { font-size:12px; margin-top:6px; overflow-wrap:anywhere; }
   .gmsg.warn { color:var(--warn); } .gmsg.bad { color:var(--bad); }
+  #gfans { white-space:normal; overflow-wrap:anywhere; }   /* the whole fan message (PCM-GPU-018) */
+  .gmsg .chip { margin-left:6px; }
   .hidebtn { display:none; background:none; border:1px solid var(--line); color:var(--dim);
              border-radius:5px; font:inherit; font-size:10px; letter-spacing:0; text-transform:none;
              padding:0 7px; cursor:pointer; margin-left:8px; flex:none; }
@@ -368,6 +370,16 @@ function render(d) {
         ${stat('Runtime', Math.round(u.runtime_s / 60), 'min')}
       </div>
       <div class="sub">UPS load ${u.load_pct}% of ${u.max_watts} W · switches to battery outside ${u.low_v}–${u.high_v} V</div>`;
+    // F21: battery voltage, last self-test and AVR boost
+    const testText = {1: 'passed', 2: 'warning', 3: 'failed', 4: 'aborted', 5: 'running', 6: 'never run'}[u.test];
+    const extra = [u.battery_v != null ? `Battery ${u.battery_v.toFixed(1)} V` : null,
+                   testText ? `self-test: ${testText}` : null].filter(Boolean).join(' · ');
+    // same rule as the server's power_battery_v issue: charged, on mains, below 1.08 x nominal
+    const batLow = u.battery_v != null && u.battery_nominal_v && u.on_mains && u.fully_charged &&
+                   u.battery_v < Math.round(u.battery_nominal_v * 1.08 * 10) / 10;
+    if (extra) h += `<div class="sub">${u.battery_v != null ? `<span data-bat="${batLow ? 'warn' : 'ok'}" style="${batLow ? 'color:var(--warn)' : ''}">Battery ${u.battery_v.toFixed(1)} V</span>` : ''}${u.battery_v != null && testText ? ' · ' : ''}${testText ? `<span style="${u.test === 3 ? 'color:var(--bad)' : u.test === 2 ? 'color:var(--warn)' : ''}">self-test: ${esc(testText)}</span>` : ''}</div>`;
+    if (u.boost) h += `<div class="sub" style="color:var(--warn)">AVR boost on: the UPS is raising low mains voltage</div>`;
+    if (u.overload) h += `<div class="sub" style="color:var(--bad)">UPS reports an overload</div>`;
   }
   $('power').innerHTML = h;
 
@@ -873,7 +885,8 @@ function renderGpuCtl() {
   if (g && g.available && !gpuEdited) {
     const p = $('gPower'), c = $('gClock'), r = req.preset ? g.presets[req.preset] : req;
     p.min = g.limits.power_min; p.max = g.limits.power_max;
-    p.value = r.power_w === 'default' || r.power_w == null ? g.limits.power_default : r.power_w;
+    // no saved choice: the card's current limit, not its default (PCM-GPU-017)
+    p.value = r.power_w === 'default' ? g.limits.power_default : r.power_w != null ? r.power_w : Math.round(g.now.power_limit);
     c.min = 0; c.max = g.limits.clock_max; c.value = r.clock_cap || 0;
     $('gFanMode').value = fanChoice(r.fan, g);
     if (r.fan && r.fan.mode === 'fixed') $('gFan').value = r.fan.pct;
@@ -894,9 +907,12 @@ function renderGpuCtl() {
   if (g && g.conflict.check_failed) m += gpuMsg('warn', 'Could not check whether ASUS GPU Tweak II starts at logon, so changes are paused. Trying again.');
   if (g && g.available && g.helper_disabled) m += gpuMsg('warn', 'The "PC Monitor GPU" task is turned off in Task Scheduler, so changes cannot be applied. Turn it back on there.');
   else if (g && g.available && !g.helper_ready) m += gpuMsg('', 'Changing the power limit needs administrator rights once: click Enable and approve the Windows prompt.');
-  if (g && g.performance_warning) m += gpuMsg('warn', 'This PC shut off hard in the last 30 days. Performance (450 W) may trip the power supply again.');
+  // the card's limits may be unreadable while the warning still stands (CodeRabbit PR #14)
+  if (g && g.performance_warning) m += `<div class="gmsg warn">${esc('This PC shut off hard in the last 30 days. ' + (g.limits ? 'Performance (' + g.limits.power_max + ' W)' : 'Full GPU power') + ' may trip the power supply again.')}<button class="chip" id="gPsu" title="Shut-offs before now stop counting toward this warning">I replaced the power supply</button></div>`;
   if (g && g.result && !g.result.ok && g.result.error) m += gpuMsg('bad', 'Last change failed: ' + g.result.error);
+  const psuFocused = document.activeElement && document.activeElement.id === 'gPsu';
   $('gmsgs').innerHTML = m;
+  if (psuFocused && $('gPsu')) $('gPsu').focus();      // refreshed every few seconds (PCM-LAYOUT-014)
 }
 // the fan choices the manual controls offer: driver auto, the two preset curves, or a fixed %
 function fanChoice(fan, g) {
@@ -939,6 +955,16 @@ for (const el of [$('gPower'), $('gClock'), $('gFanMode'), $('gFan')]) el.oninpu
 $('gApply').onclick = () => postGpu('/api/gpu', {power_w: +$('gPower').value,
   clock_cap: +$('gClock').value >= 1000 ? +$('gClock').value : null, fan: fanFromControls(gpu)});
 $('gSetup').onclick = () => postGpu('/api/gpu/setup');
+// shut-offs before a power supply change say nothing about the new one (PCM-GPU-019)
+$('gmsgs').addEventListener('click', async e => {
+  if (!e.target.closest('#gPsu')) return;
+  const r = await postSettings({psu_replaced_at: Date.now() / 1000}).catch(() => null);
+  // no answer at all: the server may still have saved it (PCM-GPU-022)
+  toast(!r ? 'Could not confirm the power supply change; the card shows what was saved'
+        : r.ok ? 'Earlier shut-offs no longer count toward the warning'
+        : 'Could not save the power supply change; the warning stays');
+  loadGpu();
+});
 // ------------------------------------------------ Motherboard lighting (DESIGN.md F24)
 const SWATCHES = ['#ffffff', '#ff0000', '#ff6a00', '#ffd000', '#00ff40', '#00e5ff', '#0040ff', '#8a2be2', '#ff00aa'];
 let rgbSt = null, rgbErr = null, rgbCounting = false;
