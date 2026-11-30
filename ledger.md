@@ -1702,3 +1702,15 @@ the branch is cut.
 | Family (added 2026-11-30) | What it covers | Family-level guard |
 |---|---|---|
 | `power-visibility` | A power event (sag, surge, switch to battery, overload, failing battery) that the hardware reports, or that happens between samples, leaves no trace in PC Monitor. | `tests/unit/test_ups_alerts.py::test_ids_are_power_issues_so_they_are_kept_on_disk` and the transfer-watcher tests. |
+
+## 2026-11-30: PCM-CI-001 — CI paused on GitHub; checks run locally (owner rule)
+- **Family:** `process`
+- **Discovered:** 2026-11-30, owner: "keep releasing but no longer use github action minutes
+  for CI. just do your own checks and then release. Muther will be setting you up with a local
+  runner for CI."
+- **Symptom:** every push and PR update spent GitHub Actions minutes.
+- **Fix:** `ci.yml` runs only on `workflow_dispatch`; the old triggers are parked in a comment.
+  Merges follow a local run of the full suite, lint and page script check.
+- **Prevention:** `test_ci_never_starts_by_itself` fails if an automatic trigger comes back
+  before the local runner does. Mutation-checked: with the previous `ci.yml` it fails.
+- **Lesson:** with no CI on GitHub, the PR must say which checks ran locally and their result.

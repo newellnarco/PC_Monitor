@@ -1029,3 +1029,13 @@ Tests:
   "AVR boost on".
 Not yet covered: a real mains sag on this UPS (can't be produced safely); whether this unit
 sends status changes faster than 0.25 s polling sees them.
+
+- 2026-11-30 (F14/F15, owner rule): **CI no longer starts by itself.** Owner: "keep releasing
+  but no longer use github action minutes for CI. just do your own checks and then release.
+  Muther will be setting you up with a local runner for CI." `.github/workflows/ci.yml` now has
+  only `workflow_dispatch`; the `pull_request` and `push` triggers are kept in a comment above
+  `on:` to restore once Muther's local runner exists. Until then, the full suite
+  (`python -m pytest tests`, plus `ruff check --select E9,F`, `ci/check_page_js.py`) runs
+  locally before each merge, and the PR says what ran. Tests:
+  `tests/unit/test_check_docs.py::test_ci_never_starts_by_itself`; the parked trigger list is
+  still checked by `test_ci_reruns_on_title_edit_and_ready_for_review`.

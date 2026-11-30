@@ -209,13 +209,27 @@ def test_repo_title_check_reads_the_real_coderabbit_keywords():
 
 
 def test_ci_reruns_on_title_edit_and_ready_for_review():
-    """Review finding PR #3 r4733567584 (ledger PCM-CICHECK-003)."""
+    """Review finding PR #3 r4733567584 (ledger PCM-CICHECK-003). Since 2026-11-30 the
+    triggers are paused (owner: no GitHub Actions minutes); the parked trigger list kept in
+    the workflow's comments must still include these types, so restoring it keeps the fix."""
     import re
     wf = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
-    m = re.search(r"pull_request:\s*\n(?:\s*#.*\n)*\s*types:\s*\[([^\]]*)\]", wf)
+    m = re.search(r"pull_request:\s*\n(?:\s*#\s*\(.*\n)*\s*#?\s*types:\s*\[([^\]]*)\]", wf)
     assert m, "pull_request must list its activity types"
     types = {t.strip() for t in m.group(1).split(",")}
     assert {"opened", "synchronize", "reopened", "edited", "ready_for_review"} <= types
+
+
+def test_ci_never_starts_by_itself():
+    """Owner rule 2026-11-30: "no longer use github action minutes for CI. just do your own
+    checks and then release." Only a manual start may run the workflow (ledger PCM-CI-001)."""
+    import re
+    wf = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+    m = re.search(r"^on:\s*\n((?:[ \t]+.*\n|\s*\n)*)", wf, re.M)
+    assert m, "workflow has no on: block"
+    triggers = {line.strip().rstrip(":") for line in m.group(1).splitlines()
+                if re.match(r"^  \S", line) and not line.strip().startswith("#")}
+    assert triggers == {"workflow_dispatch"}, triggers
 
 
 def test_title_check_fails_closed_without_coderabbit_config(repo):

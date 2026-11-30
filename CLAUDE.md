@@ -113,3 +113,9 @@
     one non-draft PR is open, docs PRs included (rule 8; the fleet lets a docs PR run beside
     a code PR); the failure record stays `ledger.md` (rule 4; the fleet uses
     `KNOWN_FAILURE_PATTERNS.md`).
+16. **No GitHub Actions minutes** (added 2026-11-30; owner: "keep releasing but no longer use
+    github action minutes for CI. just do your own checks and then release. Muther will be
+    setting you up with a local runner for CI."). `ci.yml` runs only when started by hand.
+    Before merging, run `python -m pytest tests`, `ruff check --select E9,F app.py server.py ci
+    tests` and `python ci/check_page_js.py` locally and say in the PR what ran. This replaces
+    "CI must be green" in rules 6, 9 and 11 until the local runner is in place.
