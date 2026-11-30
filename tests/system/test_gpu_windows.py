@@ -147,6 +147,10 @@ Register-ScheduledTask -TaskName '{name}' -Action $a -Principal $p -Settings $se
         while time.monotonic() < deadline and log.read_text().count("done") < 2:
             time.sleep(0.5)
         if log.read_text().count("done") == 2:     # after the runs ended: a start runs again
+            deadline = time.monotonic() + 30       # "done" is written before the process exits
+            while _ps(f"(Get-ScheduledTask -TaskName '{name}').State") != "Ready":
+                assert time.monotonic() < deadline, "the throwaway task never stopped"
+                time.sleep(0.5)
             (d / "request.json").write_text(json.dumps({"preset": "silent"}))
             subprocess.run(["schtasks", "/Run", "/TN", name], check=True, capture_output=True)
             deadline = time.monotonic() + 30
