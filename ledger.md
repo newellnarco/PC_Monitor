@@ -1091,3 +1091,14 @@ the branch is cut.
 | [Keep a slider edit made during a GPU request](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135424) | Yes, fixed | PCM-GPU-007 | `gpu-controls` |
 | [Mock the no-NVIDIA state](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135437) | Yes, fixed | PCM-ISO-009 | `test-isolation` |
 | [Wait for the GPU request instead of sleeping](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135452) | Yes, fixed | PCM-ISO-010 | `test-isolation` |
+
+## 2026-11-30: PCM-ISO-011 — the new layout test assumed how much the GPU card grows
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, Windows CI on PR #11 (266a12a): `assert 36 > 50`.
+- **Symptom:** `test_a_card_that_grows_between_updates_never_overlaps_the_next` failed on its
+  own sanity check before reaching the overlap check.
+- **Root cause:** the threshold (50 px) came from Linux headless Chrome; Windows fonts make the
+  card grow about 36 px, which is still enough to cover the next card.
+- **Fix:** the test only requires that the card grew; the overlap check does the real work.
+- **Prevention:** the test itself on both platforms.
+- **Lesson:** a size picked from one platform's rendering is not a test condition.
