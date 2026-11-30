@@ -736,21 +736,41 @@ def test_network_tiles_fit_four_digit_speeds(open_page):
     """PCM-LAYOUT-017: a 1.8 Gb/s line measured "1788", which did not fit the Max down tile
     of a 300 px network card. Every network tile is checked with the widest realistic values
     (a 2.5 Gb link at full speed both ways)."""
+    page = open_page(setup=lambda pg: pg.route(BASE + "/api/now", _fast_net()))
+    _check_four_digit_net(page)
+
+
+def test_network_tiles_fit_four_digit_speeds_in_a_crowded_layout(crowded_app):
+    """CodeRabbit PR #18: the same four-digit check on a small screen with long lists."""
+    page = crowded_app
+    page.route(BASE + "/api/now", _fast_net(many_events=True))    # newest route wins
+    _check_four_digit_net(page)
+
+
+def _fast_net(many_events=False):
+    """/api/now route: the widest realistic network values (a 2.5 Gb link at full speed both
+    ways, speed test 2488.6 / 1788.4 Mb/s), so no test depends on the real line (PCM-ISO-018)."""
     def fast(route):
         try:
             resp = route.fetch()
-        except Exception:
+        except Exception:              # the page closed while this request was in flight
             return
         data = json.loads(resp.text())
         if data:
-            data["net"].update(down=312.5e6, up=312.5e6)        # 2500 Mb/s now, both ways
+            data["net"].update(down=312.5e6, up=312.5e6)
             data["net"]["speed"] = dict(data["net"]["speed"], running=False, error=None,
                                         down=2488.6, up=1788.4, at=int(time.time()))
+            if many_events:
+                data["issues"]["events"] = [{"t": data["t"] - i * 60, "cat": "Power", "sev": "warn",
+                                             "msg": f"test event {i}"} for i in range(20)]
         route.fulfill(response=resp, body=json.dumps(data))
+    return fast
 
-    page = open_page(setup=lambda pg: pg.route(BASE + "/api/now", fast))
+
+def _check_four_digit_net(page):
     page.wait_for_function("document.querySelectorAll('#net .big').length === 4 && "
                            "document.querySelector('#net').textContent.includes('2489')", timeout=10000)
+    page.wait_for_timeout(500)             # a layout pass with the new numbers
     values = page.evaluate("[...document.querySelectorAll('#net .big')].map(e => e.textContent)")
     assert values == ["2500", "2500", "2489", "1788"], values
     assert page.evaluate("document.querySelector('[data-card=net]').offsetWidth") <= 300

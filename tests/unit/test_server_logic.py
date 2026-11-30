@@ -372,6 +372,8 @@ def test_every_test_server_runs_without_the_live_speed_test():
     for path in glob.glob(os.path.join(tests_dir, "**", "*.py"), recursive=True):
         with open(path, encoding="utf-8") as f:
             src = f.read()
-        if re.search(r'Popen\(\[sys\.executable, "server\.py"', src) and "PC_MONITOR_SPEEDTEST" not in src:
+        launches = len(re.findall(r'Popen\(\[sys\.executable, "server\.py"', src))
+        switches = len(re.findall(r'"PC_MONITOR_SPEEDTEST":\s*"0"', src))   # the value, not just the name
+        if launches and switches < launches:
             missing.append(os.path.relpath(path, tests_dir))
     assert missing == [], f"server.py started with the live speed test on: {missing}"

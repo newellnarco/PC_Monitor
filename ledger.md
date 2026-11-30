@@ -2134,3 +2134,9 @@ the branch is cut.
 |---|---|
 | PCM-LAYOUT-017 | A four-digit speed did not fit the network tiles |
 | PCM-ISO-018 | Layout tests depended on the live internet speed test |
+
+## 2026-12-01: CodeRabbit findings index for PR #18
+| CodeRabbit finding (PR #18) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Add the required crowded-layout case](https://github.com/newellnarco/PC_Monitor/pull/18#discussion_r4744965640) | Yes, test added (`test_network_tiles_fit_four_digit_speeds_in_a_crowded_layout`, mutation-checked: fails at 26 px); no new failure, so no entry | PCM-LAYOUT-017 follow-up | `layout-interaction` |
+| [Check the environment passed to each server process](https://github.com/newellnarco/PC_Monitor/pull/18#discussion_r4744965664) | Yes, fixed: the family test now counts `"PC_MONITOR_SPEEDTEST": "0"` against the number of `server.py` launches in each file (mutation-checked: a value of "1" fails it) | PCM-ISO-018 follow-up | `test-isolation` |
