@@ -649,3 +649,10 @@ Tests:
 Not yet covered: Events at the configured limits (see "Not changed").
 - 2026-11-30 (F18, changed by F20): the red band is no longer at one shared 176 °F on every
   card; each card's band is at its sensor's limit (F20). The band label names that limit.
+- 2026-11-30 (F20, change while building, at the coordinator's request): **Events use the
+  same limits.** `server.py` `add_temp_issues` raises the GPU, CPU and motherboard
+  "temperature high" events above each sensor's `temp_targets` limit (so the motherboard warns
+  over 131 °F, not 176 °F), replacing the shared `TEMP_LIMIT_C = 80`, which is removed. The
+  error levels are unchanged (GPU over 90 °C, CPU over 95 °C). This replaces the "Not changed"
+  paragraph and its "Not yet covered" line above. Tests: unit
+  `test_temp_events_use_each_sensors_limit`, `test_temp_events_follow_saved_limits`.

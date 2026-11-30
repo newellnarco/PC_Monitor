@@ -191,6 +191,31 @@ def test_temp_targets_one_sensor_at_a_time(srv):
     assert srv.TEMP_TARGETS["zone"] == [113, 131], "the defaults must not change"
 
 
+def _c(f):
+    return (f - 32) * 5 / 9
+
+
+def test_temp_events_use_each_sensors_limit(srv):
+    """Coordinator, PR #9: Events must use the same per-sensor limits as the page (F20)."""
+    found = {}
+    srv.add_temp_issues(found, _c(175), _c(175), _c(130))      # all at or below their limits
+    assert found == {}
+    srv.add_temp_issues(found, _c(177), _c(177), _c(132))
+    assert set(found) == {"gpu_temp", "cpu_temp", "board_temp"}
+    assert found["board_temp"][:2] == ("Motherboard", "warn")
+    assert found["gpu_temp"][1] == "warn" and found["cpu_temp"][1] == "warn"
+    found = {}
+    srv.add_temp_issues(found, 91, 96, None)                    # the error levels are unchanged
+    assert found["gpu_temp"][1] == "error" and found["cpu_temp"][1] == "error"
+
+
+def test_temp_events_follow_saved_limits(srv):
+    srv.apply_settings({"temp_targets": {"zone": [100, 120], "gpu": [150, 160]}})
+    found = {}
+    srv.add_temp_issues(found, _c(161), _c(170), _c(121))
+    assert set(found) == {"gpu_temp", "board_temp"}
+
+
 # ------------------------------------------------------------ small helpers
 def test_num_parses_or_returns_none(srv):
     assert srv._num("12.5") == 12.5

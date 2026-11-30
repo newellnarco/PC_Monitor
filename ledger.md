@@ -858,3 +858,24 @@ the branch is cut.
 | Family (added 2026-11-30) | What it covers | Family-level guard |
 |---|---|---|
 | `sensor-sanity` | A sensor reading is shown as a plain number although it is outside what that sensor normally reads, so a wiring or hardware fault looks normal. | `test_fan_level_helper` and `test_temp_level_helper` (every boundary), `test_fans_look_swapped`, and the settings validation tests for `fan_ranges` and `temp_targets`. |
+
+## 2026-11-30: PCM-ISO-008 — five system tests fail on a Linux machine, pass on Windows CI
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, running the full suite in the cloud (Linux, Playwright's
+  Chromium) while building PR #9. The same tests fail on `main` there without PR #9's change.
+- **Symptom:** `test_video_card_vram_tile` ("values cut off: ['2100']") always fails;
+  `test_cards_never_get_smaller_than_their_content`,
+  `test_saved_layout_with_tiny_cards_is_shown_in_full` and both
+  `test_board_card_masks_serial_until_shown` cases fail only in a full run, with
+  `net: number clipped "1282"`.
+- **Root cause:** the page's font is "Segoe UI", which Linux doesn't have; there it falls back
+  to Inter, which is wider, so a four-digit number no longer fits its tile. "1282" is the
+  Network card's Max down after the server's own speed test finishes on that machine
+  (1,282 Mb/s), which happens partway through a full run, so those tests depend on the
+  machine's real network speed. On Windows (the only platform the app runs on), CI on `main`
+  is green: the same tests pass there with Segoe UI, including "2100" in the VRAM row.
+- **Fix:** none to the app; confirmed Linux-only. Not mutation-checkable.
+- **Prevention:** Windows CI is the authority for layout tests; local Linux runs should
+  expect these five. Possible follow-up: give the system-test server a canned speed result,
+  so no test depends on the machine's real network speed.
+- **Lesson:** a layout test measures fonts and live data too; say which platform it holds on.

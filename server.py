@@ -66,7 +66,6 @@ try:
                 pass
 except OSError:
     pass
-TEMP_LIMIT_C = 80              # same 176 °F ceiling the page marks in red
 
 # User preferences, edited from the page (Edit / Save) and kept across restarts
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
@@ -607,6 +606,25 @@ def _fmt_f(c):
     return f"{c * 9 / 5 + 32:.0f} °F"
 
 
+def limit_c(key):
+    """F20: the saved limit for a temperature series ("gpu", "cpu", "zone"), in °C."""
+    return (settings["temp_targets"][key][1] - 32) * 5 / 9
+
+
+def add_temp_issues(found, gpu_c, cpu_c, zone_c):
+    """F20: "temperature high" Events at each sensor's own limit (the page's red), not one
+    shared 80 °C. GPU over 90 °C and CPU over 95 °C stay errors, as before."""
+    if gpu_c is not None and gpu_c > limit_c("gpu"):
+        found["gpu_temp"] = ("Video card", "error" if gpu_c > 90 else "warn",
+                             f"GPU temperature high: {_fmt_f(gpu_c)}", 3)
+    if cpu_c is not None and cpu_c > limit_c("cpu"):
+        found["cpu_temp"] = ("CPU", "error" if cpu_c > 95 else "warn",
+                             f"CPU temperature high: {_fmt_f(cpu_c)}", 3)
+    if zone_c is not None and zone_c > limit_c("zone"):
+        found["board_temp"] = ("Motherboard", "warn",
+                               f"Motherboard temperature high: {_fmt_f(zone_c)}", 3)
+
+
 def track_issues(now, found):
     """found: {id: (category, severity, message, hold_seconds)} true right now."""
     for key in list(_pending):
@@ -902,9 +920,7 @@ def _sampler():
         if gpu_state["at"] and not gpu:
             found["gpu_silent"] = ("Video card", "error",
                                    "Video card stopped reporting (driver not responding?)", 8)
-        if gpu and gpu["temp"] is not None and gpu["temp"] > TEMP_LIMIT_C:
-            found["gpu_temp"] = ("Video card", "error" if gpu["temp"] > 90 else "warn",
-                                 f"GPU temperature high: {_fmt_f(gpu['temp'])}", 3)
+        add_temp_issues(found, gpu["temp"] if gpu else None, cpu_temp, zone)
         if gpu and gpu["mem_total"] and gpu["mem_used"] / gpu["mem_total"] > 0.97:
             found["gpu_vram"] = ("Video card", "warn", "Video memory almost full "
                                  f"({gpu['mem_used'] / 1024:.1f} of {gpu['mem_total'] / 1024:.1f} GB)", 10)
@@ -913,18 +929,12 @@ def _sampler():
                 if x["name"] in ("GPU Hot Spot", "GPU Memory Junction") and x["value"] > 100:
                     found["gpu_" + x["name"]] = ("Video card", "warn",
                                                  f"{x['name']} high: {_fmt_f(x['value'])}", 3)
-        if cpu_temp is not None and cpu_temp > TEMP_LIMIT_C:
-            found["cpu_temp"] = ("CPU", "error" if cpu_temp > 95 else "warn",
-                                 f"CPU temperature high: {_fmt_f(cpu_temp)}", 3)
         usage = sum(per_core) / len(per_core)
         if usage >= 95:
             found["cpu_pegged"] = ("CPU", "warn", "CPU pinned at full load for over 2 minutes", 120)
         if mhz and base and mhz < base * 0.7 and usage > 60:
             found["cpu_throttle"] = ("CPU", "warn", "CPU clock held below base speed under load "
                                      f"({mhz / 1000:.2f} GHz) — possible throttling", 10)
-        if zone is not None and zone > TEMP_LIMIT_C:
-            found["board_temp"] = ("Motherboard", "warn",
-                                   f"Motherboard temperature high: {_fmt_f(zone)}", 3)
         if not lhm_ok:
             found["board_sensors"] = ("Motherboard", "warn", "Sensor service (LibreHardwareMonitor) "
                                       "not running — CPU temperature unavailable", 20)
