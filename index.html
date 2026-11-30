@@ -92,6 +92,18 @@
   .chip { background:var(--card); border:1px solid var(--line); color:var(--text); border-radius:12px;
           font:inherit; padding:1px 10px; cursor:pointer; }
   .chip:hover { border-color:var(--accent); }
+  .chip.on { background:var(--accent); border-color:var(--accent); }
+  .chip:disabled { opacity:.5; cursor:default; }
+  /* GPU controls (DESIGN.md F20) */
+  .presets { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 8px; }
+  .gctl { display:grid; grid-template-columns:max-content minmax(0,1fr) 62px; gap:4px 8px;
+          align-items:center; font-size:13px; }
+  .gctl label { color:var(--dim); }
+  .gctl input[type=range], .gctl select { width:100%; min-width:0; }
+  .gctl select { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:5px; font:inherit; }
+  .gctl output { text-align:right; }
+  .gmsg { font-size:12px; margin-top:6px; overflow-wrap:anywhere; }
+  .gmsg.warn { color:var(--warn); } .gmsg.bad { color:var(--bad); }
   .hidebtn { display:none; background:none; border:1px solid var(--line); color:var(--dim);
              border-radius:5px; font:inherit; font-size:10px; letter-spacing:0; text-transform:none;
              padding:0 7px; cursor:pointer; margin-left:8px; flex:none; }
@@ -215,6 +227,19 @@
   <section class="card" data-card="gpu"><h2><span class="t">Video card</span><span class="x" id="gpuname"></span></h2><div id="gpu"></div></section>
   <section class="card" data-card="mem"><h2><span class="t">Memory</span><span class="x">top <select id="topprocs" title="How many processes to list"></select> by RAM</span></h2><div id="mem"></div></section>
   <section class="card" data-card="fans"><h2><span class="t">Fans</span><span class="x"></span></h2><div id="fans"></div></section>
+  <section class="card" data-card="gpuctl"><h2><span class="t">GPU controls</span><span class="x" id="gpupreset"></span></h2><div id="gpuctl">
+    <div class="sub">Reading the video card…</div>
+    <div class="presets" id="gpresets"></div>
+    <div class="gctl">
+      <label for="gPower">Power limit</label><input type="range" id="gPower" step="5"><output id="gPowerV"></output>
+      <label for="gClock">Clock cap</label><input type="range" id="gClock" step="5"><output id="gClockV"></output>
+      <label for="gFanMode">Fans</label><select id="gFanMode"><option value="auto">Driver auto</option><option value="quiet">Quiet curve</option><option value="cool">Cool curve</option><option value="fixed">Fixed speed</option></select><span></span>
+      <label for="gFan">Fan speed</label><input type="range" id="gFan" min="30" max="100" step="5" value="50"><output id="gFanV"></output>
+    </div>
+    <div class="presets"><button class="chip" id="gApply" disabled>Apply</button><button class="chip" id="gSetup" style="display:none">Enable GPU controls</button></div>
+    <div class="sub" id="gfans"></div>
+    <div id="gmsgs"></div>
+  </div></section>
   <section class="card" data-card="mobo"><h2><span class="t">Motherboard</span><span class="x"></span></h2><div id="mobo"></div></section>
   <section class="card graph" data-card="temp_gpu" data-series="gpu">
    <h2><span class="t">GPU temperature</span><span class="x win"></span></h2>
@@ -240,7 +265,7 @@ const SERIES = [
   {key:'cpu',  label:'CPU package',       color:'#58a6ff'},
   {key:'zone', label:'Motherboard', color:'#a78bfa'},
 ];
-const CARD_NAMES = {issues:'Events', power:'Power', net:'Network', cpu:'CPU', gpu:'Video card', mem:'Memory', fans:'Fans', mobo:'Motherboard',
+const CARD_NAMES = {issues:'Events', power:'Power', net:'Network', cpu:'CPU', gpu:'Video card', mem:'Memory', fans:'Fans', mobo:'Motherboard', gpuctl:'GPU controls',
                     temp_gpu:'GPU temperature', temp_cpu:'CPU temperature', temp_board:'Motherboard temperature'};
 const CARD_W = 300, GAP = 8, PAD = 14, TEMP_MIN_H = 240;      // fixed card width, column gap, page padding (px)
 // Each temperature card shows SECS_PER_PX seconds per pixel of plot width, so a wider card shows
@@ -808,6 +833,92 @@ $('net').addEventListener('click', async e => {
   await fetch('/api/speedtest', {method:'POST'});
   toast('Speed test started — takes about 15 seconds');
 });
+// ------------------------------------------------ GPU controls (DESIGN.md F20)
+const PRESET_NAMES = {silent:'Silent', gaming:'Gaming', performance:'Performance', default:'Default'};
+let gpu = null, gpuErr = null, gpuEdited = false, gpuEditRev = 0;
+const gClockText = v => +v >= 1000 ? v + ' MHz' : 'off';
+function gpuMsg(cls, text) { return `<div class="gmsg ${cls}">${esc(text)}</div>`; }
+function renderGpuCtl() {
+  const g = gpu, ready = g && g.available && g.helper_ready && !g.conflict.gputweak_running && !g.conflict.gputweak_autostart && !g.conflict.check_failed;
+  const req = (g && g.request) || {}, active = req.preset || (g && g.request ? 'custom' : null);
+  $('gpupreset').textContent = gpuEdited ? 'Custom' : active ? (PRESET_NAMES[active] || 'Custom') : '';
+  $('gpuctl').querySelector('.sub').textContent = !g ? (gpuErr ? 'Could not read the GPU controls (' + gpuErr + '); trying again' : 'Reading the video card…') : !g.available ? (g.error || 'No NVIDIA video card') :
+    'Power limit now ' + Math.round(g.now.power_limit) + ' W (card allows ' + g.limits.power_min + '–' + g.limits.power_max + ' W)';
+  // re-rendered every few seconds: keep keyboard focus on the same preset (PCM-LAYOUT-014)
+  const focused = document.activeElement && document.activeElement.closest('#gpresets [data-preset]');
+  const focusedPreset = focused && focused.dataset.preset;
+  $('gpresets').innerHTML = g && g.available ? Object.keys(g.presets).map(k =>
+    `<button class="chip${active === k ? ' on' : ''}" data-preset="${k}" ${ready ? '' : 'disabled'} title="${esc(presetTitle(g.presets[k], g))}">${PRESET_NAMES[k] || esc(k)}</button>`).join('') : '';
+  if (focusedPreset) { const b = $('gpresets').querySelector(`[data-preset="${focusedPreset}"]`); if (b) b.focus(); }
+  if (g && g.available && !gpuEdited) {
+    const p = $('gPower'), c = $('gClock'), r = req.preset ? g.presets[req.preset] : req;
+    p.min = g.limits.power_min; p.max = g.limits.power_max;
+    p.value = r.power_w === 'default' || r.power_w == null ? g.limits.power_default : r.power_w;
+    c.min = 0; c.max = g.limits.clock_max; c.value = r.clock_cap || 0;
+    $('gFanMode').value = fanChoice(r.fan, g);
+    if (r.fan && r.fan.mode === 'fixed') $('gFan').value = r.fan.pct;
+  }
+  $('gFanV').textContent = $('gFan').value + ' %';
+  $('gFan').closest('.gctl').querySelectorAll('[for=gFan], #gFan, #gFanV').forEach(e => e.style.visibility = $('gFanMode').value === 'fixed' ? '' : 'hidden');
+  const f = g && g.fans;
+  $('gfans').textContent = !f ? '' : f.error ? 'Fan control: ' + f.error :
+    (f.hot ? 'GPU hot: fans at 100 % · ' : '') + (f.coolers || []).map(c => 'fan ' + c.id + ' ' + c.level + ' % ' + c.rpm + ' rpm').join(' · ') +
+    (f.pct == null ? ' (driver auto)' : '');
+  $('gPowerV').textContent = $('gPower').value + ' W'; $('gClockV').textContent = gClockText($('gClock').value);
+  for (const el of [$('gPower'), $('gClock'), $('gFanMode'), $('gFan')]) el.disabled = !ready;
+  $('gApply').disabled = !(ready && gpuEdited);
+  $('gSetup').style.display = g && g.available && !g.helper_ready && !g.helper_disabled ? '' : 'none';
+  let m = '';
+  if (g && g.conflict.gputweak_running) m += gpuMsg('warn', 'ASUS GPU Tweak II is running and also controls this card. Close it to use these controls.');
+  if (g && g.conflict.gputweak_autostart) m += gpuMsg('warn', 'ASUS GPU Tweak II starts at logon and would undo these settings. Turn off its startup first.');
+  if (g && g.conflict.check_failed) m += gpuMsg('warn', 'Could not check whether ASUS GPU Tweak II starts at logon, so changes are paused. Trying again.');
+  if (g && g.available && g.helper_disabled) m += gpuMsg('warn', 'The "PC Monitor GPU" task is turned off in Task Scheduler, so changes cannot be applied. Turn it back on there.');
+  else if (g && g.available && !g.helper_ready) m += gpuMsg('', 'Changing the power limit needs administrator rights once: click Enable and approve the Windows prompt.');
+  if (g && g.performance_warning) m += gpuMsg('warn', 'This PC shut off hard in the last 30 days. Performance (450 W) may trip the power supply again.');
+  if (g && g.result && !g.result.ok && g.result.error) m += gpuMsg('bad', 'Last change failed: ' + g.result.error);
+  $('gmsgs').innerHTML = m;
+}
+// the fan choices the manual controls offer: driver auto, the two preset curves, or a fixed %
+function fanChoice(fan, g) {
+  if (!fan || fan.mode === 'auto') return 'auto';
+  if (fan.mode === 'fixed') return 'fixed';
+  return JSON.stringify(fan.curve) === JSON.stringify(g.presets.silent.fan.curve) ? 'quiet' : 'cool';
+}
+function fanFromControls(g) {
+  const m = $('gFanMode').value;
+  return m === 'fixed' ? {mode: 'fixed', pct: +$('gFan').value} : m === 'quiet' ? g.presets.silent.fan
+       : m === 'cool' ? g.presets.performance.fan : {mode: 'auto'};
+}
+function presetTitle(p, g) {
+  const w = p.power_w === 'default' ? g.limits.power_default : p.power_w;
+  return w + ' W, clock cap ' + gClockText(p.clock_cap || 0) + ', fans ' + {auto:'driver auto', quiet:'quiet curve', cool:'cool curve', fixed:'fixed'}[fanChoice(p.fan, g)];
+}
+async function loadGpu() {
+  try {
+    const r = await fetch('/api/gpu', {cache:'no-store', signal:AbortSignal.timeout(8000)});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    gpu = await r.json(); gpuErr = null;
+  } catch (e) {               // shown on the card and logged; the 5 s timer tries again (PCM-PAGE-010)
+    const why = (e && e.name === 'TimeoutError') ? 'no answer' : String((e && e.message) || e);
+    if (why !== gpuErr) console.error('GPU controls read failed: ' + why);
+    gpu = null; gpuErr = why;
+  }
+  // loads on its own timer, not with the 1 s update, so it makes room itself (PCM-LAYOUT-013)
+  renderGpuCtl(); layout(); fit();
+}
+async function postGpu(path, body) {
+  const rev = gpuEditRev;      // an edit made while this request is out is kept (PCM-GPU-007)
+  const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {})});
+  const out = await r.json().catch(() => ({}));
+  toast(r.ok ? (path.endsWith('setup') ? 'Approve the Windows prompt to enable GPU controls' : 'Applying GPU settings…') : (out.error || 'GPU change refused'));
+  if (rev === gpuEditRev) gpuEdited = false;
+  setTimeout(loadGpu, 1500);
+}
+$('gpresets').onclick = e => { const b = e.target.closest('[data-preset]'); if (b && !b.disabled) postGpu('/api/gpu', {preset: b.dataset.preset}); };
+for (const el of [$('gPower'), $('gClock'), $('gFanMode'), $('gFan')]) el.oninput = () => { gpuEditRev++; gpuEdited = true; renderGpuCtl(); layout(); };
+$('gApply').onclick = () => postGpu('/api/gpu', {power_w: +$('gPower').value,
+  clock_cap: +$('gClock').value >= 1000 ? +$('gClock').value : null, fan: fanFromControls(gpu)});
+$('gSetup').onclick = () => postGpu('/api/gpu/setup');
 const postSettings = body => fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
 // one "read every" selector on each temperature card, all the same setting (DESIGN.md F18)
 const intervalSels = [...document.querySelectorAll('.interval')];
@@ -970,6 +1081,7 @@ async function tick() {
     hist.t = h.t; for (const s of SERIES) hist[s.key] = h[s.key].map(F);
   } catch (e) { window.pmLog('warn', 'could not load settings/history: ' + ((e && e.stack) || e)); }
   hiddenChanged(); legend(); tick(); setInterval(tick, 1000);
+  loadGpu(); setInterval(loadGpu, 5000);
 })();
 window.__pmStarted = true;
 window.pmLog('info', 'page started' + (APP ? ' (app window)' : ''));

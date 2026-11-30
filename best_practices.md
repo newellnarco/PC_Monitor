@@ -3627,6 +3627,38 @@ change what it checks (`edited`, `ready_for_review`).
   green / yellow / red level, not only a "stopped" or "missing" check. Defaults live in one
   place in `server.py` (`FAN_RANGES`, `TEMP_TARGETS`), can be overridden in `settings.json`
   with validation, and the page and the server's Events use the same rule.
+### `gpu-controls` (added 2026-11-30, PCM-GPU-001 to -007)
+- Every path that writes to the video card (server request, helper at logon) checks for other
+  tuning programs itself and refuses when the check fails or cannot run.
+- A change that is refused or cannot be started leaves the saved choice as it was.
+- Files other processes read are published under a lock, through a staging file of their own.
+- Anything run elevated runs isolated (`python -I`) from a folder only administrators can change.
+- A scheduled task started on demand queues instead of dropping a second start.
+- A server answer only clears page state that existed when the request was sent.
+
+### `layout-interaction` (addition, 2026-11-30, PCM-LAYOUT-014/014)
+- A card whose content arrives outside the 1 s update re-runs the layout itself.
+- Every control rebuilt by a refresh keeps keyboard focus on its replacement (not only the one
+  that was fixed first).
+
+### `gpu-controls` and `read-status` (addition, 2026-11-30, PCM-READ-006, PCM-GPU-008 to -010)
+- Absence is proven only by a query that worked; when one exit code means both "not there" and
+  "could not ask", use a different query.
+- A lock that protects a file read by another process is a file lock both processes take.
+- A file shared by an elevated and a non-elevated process is opened with the least access that works.
+- Check everything an elevated process loads (each file, owner and write rules), not only the
+  folder that holds it; an owner can always make itself a writer (PCM-GPU-011).
+- A scheduler setting is tested against the scheduler, with a control run that shows the test
+  can tell the wrong setting apart (PCM-GPU-006 follow-up).
+- An exit code of 0 is not a read that worked: check the output has the shape a real answer
+  always has (PCM-READ-007).
+- When a shared file gets a lock, every reader takes it, not only the one in the finding
+  (PCM-GPU-012).
+- Don't "repair" a file you can't verify (a new owner doesn't undo old changes); make the
+  elevated process stop loading it instead (PCM-GPU-011 correction).
+- An elevated task runs its own admin-only copy of what it needs, so later changes to a shared
+  installation can't reach it (PCM-GPU-013).
+
 ### `data-durability` (added 2026-11-30, PCM-DATA-001/002)
 - Anything the person needs after a crash or power cut (readings, open issues, markers) is on
   disk before the moment it describes ends: written, flushed and `os.fsync`ed, appended or

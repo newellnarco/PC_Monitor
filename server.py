@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
+from gpu_service import GpuService
 from instances import gpu_reader_args, stop_orphan_gpu_readers
 
 HOST, PORT = "127.0.0.1", int(os.environ.get("PC_MONITOR_PORT", 8765))
@@ -77,10 +78,11 @@ SETTINGS_FILE = os.path.join(HERE, "settings.json")
 LAST_FILE = os.path.join(HERE, "last_sample.json")
 # One temperature card per sensor (DESIGN.md F18); before 2026-11-30 they were one card, "temps".
 TEMP_CARDS = ("temp_gpu", "temp_cpu", "temp_board")
-CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo") + TEMP_CARDS
+CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "gpuctl", "mem", "fans", "mobo") + TEMP_CARDS
 CARD_W, CARD_GAP = 300, 8           # card width and gap, as in index.html
 INTERVALS = (1, 2, 5, 10, 30, 60)   # seconds between temperature readings
 LIST_MAX = 20                       # most rows the Memory / Events lists can show
+gpu = GpuService()                  # GPU controls (DESIGN.md F20)
 # Expected RPM per fan kind (F21): [red_below, yellow_below, yellow_above, red_above]
 FAN_RANGES = {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
 FAN_RPM_MAX = 20000
@@ -350,6 +352,27 @@ def gpu_loop():
         except Exception as e:
             log_failure("gpu", e)
         time.sleep(3)
+
+
+def start_fan_control():
+    """Fan control (DESIGN.md F20 step 2): only with NVAPI (Windows, NVIDIA driver)."""
+    if os.name != "nt":
+        return
+    import atexit
+
+    from gpu_fans import FanLoop, Nvapi
+
+    def gpu_temp():
+        d = gpu_state["data"]
+        return d["temp"] if d and time.time() - gpu_state["at"] < 5 else None
+    try:
+        os.makedirs(os.path.dirname(gpu.heartbeat_file), exist_ok=True)
+    except OSError:
+        pass
+    gpu.fans = FanLoop(Nvapi, gpu.fan_setting, gpu_temp, gpu.heartbeat_file,
+                       log=lambda m: log.info("fans: %s", m))
+    atexit.register(gpu.fans.restore_auto)
+    threading.Thread(target=gpu.fans.run, daemon=True).start()
 
 
 # ------------------------------------------------------------- internet thread
@@ -1440,6 +1463,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(json.dumps({**settings, "intervals": INTERVALS,
                                    "list_max": LIST_MAX,
                                    "history_seconds": HISTORY_SECONDS}).encode(), "application/json")
+        elif path == "/api/gpu":                 # GPU controls (DESIGN.md F20)
+            self._send(json.dumps(gpu.state(list(power_log))).encode(), "application/json")
         elif path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 self._send(f.read(), "text/html; charset=utf-8")
@@ -1449,12 +1474,28 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         # Only the dashboard itself may change settings (blocks other web pages)
         origin = self.headers.get("Origin")
-        if self.path not in ("/api/settings", "/api/speedtest", "/api/log") or origin not in (
+        if self.path not in ("/api/settings", "/api/speedtest", "/api/log", "/api/gpu",
+                             "/api/gpu/setup") or origin not in (
                 None, f"http://{HOST}:{PORT}", f"http://localhost:{PORT}"):
             return self._send(b"forbidden", "text/plain", 403)
         if self.path == "/api/speedtest":
             speed_now.set()
             return self._send(b"{}", "application/json")
+        if self.path == "/api/gpu/setup":
+            code, out = gpu.setup(HERE)
+            log.info("GPU controls setup started: %s", out)
+            return self._send(json.dumps(out).encode(), "application/json", code)
+        if self.path == "/api/gpu":
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 <= size <= 20000:          # a negative length would read to EOF
+                    return self._send(b"bad length", "text/plain", 400)
+                body = json.loads(self.rfile.read(size))
+            except ValueError:
+                return self._send(b"bad request", "text/plain", 400)
+            code, out = gpu.apply(body)
+            log.info("GPU change %s -> %d %s", json.dumps(body)[:300], code, out)
+            return self._send(json.dumps(out).encode(), "application/json", code)
         if self.path == "/api/log":            # the page's errors and console output
             try:
                 size = int(self.headers.get("Content-Length", 0))
@@ -1625,6 +1666,10 @@ if __name__ == "__main__":
     for sig in ("SIGTERM", "SIGBREAK"):
         if hasattr(signal, sig):
             signal.signal(getattr(signal, sig), _stop_cleanly)
+    try:
+        start_fan_control()
+    except Exception as e:
+        log_failure("fan control", e)
     for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, events_loop, speed_loop, ups_loop, board_loop,
                sampler):
         threading.Thread(target=fn, daemon=True).start()

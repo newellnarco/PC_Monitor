@@ -984,6 +984,525 @@ the branch is cut.
 | [Draw the target line after the grid lines](https://github.com/newellnarco/PC_Monitor/pull/9#discussion_r4740145268) | Yes, fixed | PCM-LAYOUT-012 | `layout-interaction` |
 | [Build the test Origin headers from the configured host and port](https://github.com/newellnarco/PC_Monitor/pull/9#discussion_r4740145279) | Yes, fixed (all four tests) | PCM-ISO-011 | `test-isolation` |
 | Start the sampler child from `FACTORY_SETTINGS` (outside diff, review body) | Yes, reproduced and fixed | PCM-ISO-010 | `test-isolation` |
+
+## 2026-11-30: PCM-LAYOUT-013 — GPU controls card grew over the card below it
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, Windows CI on PR #11
+  (`test_old_temps_layout_shows_three_cards_without_overlap`: `['gpuctl/mobo']`). It passed in
+  the Linux sandbox, where the timing happened to differ.
+- **Symptom:** with a saved (manual) layout, the GPU controls card could cover the top of the
+  Motherboard card below it for up to a second after its controls appeared.
+- **Root cause:** the layout re-runs after each 1 s update, but the GPU controls load on their
+  own 5 s timer. When they arrived between updates the card grew taller in place and nothing
+  pushed the next card down until the following update.
+- **Fix:** `loadGpu()` re-runs `layout()` and `fit()` after rendering, and editing a control
+  re-runs `layout()` (the fan row shows and hides).
+- **Prevention:** `test_a_card_that_grows_between_updates_never_overlaps_the_next` loads the
+  GPU controls and checks for overlap in the same step, before any update could hide it.
+  Mutation-checked: without the fix it fails with `['gpuctl/mobo']`, the CI failure exactly.
+- **Lesson:** any card whose content arrives outside the 1 s update must lay out again itself.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-013 | GPU controls card grew over the card below it |
+
+---
+| Family (added 2026-11-30) | What it covers | Family-level guard |
+|---|---|---|
+| `gpu-controls` | Changing the video card's power, clocks or fans: what may be applied, by whom, when, and what is left behind when something fails. | `tests/integration/test_gpu_api.py` (server and helper refuse conflicts, failed starts roll back, saves are serialized, broken requests are recorded) and the setup-script checks in `tests/unit/test_gpu_control.py`. |
+
+## 2026-11-30: PCM-GPU-001 — the helper applied settings at logon while GPU Tweak II was set up
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135260](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135260)).
+- **Symptom:** a saved choice is applied again at every logon by the elevated helper, without
+  the server. If GPU Tweak II had been turned back on since, both programs would set the card.
+- **Root cause:** only the server checked for GPU Tweak II, and only when a change was asked for.
+- **Fix:** `gpu_helper.gputweak_check()` checks running programs (`tasklist`, since the helper
+  runs isolated without psutil) and the GPU Tweak II logon task before the first write, and
+  records a refusal instead of applying.
+- **Prevention:** `test_the_helper_itself_refuses_while_gputweak_runs_or_starts_at_logon`.
+  Mutation-checked: without the call it fails.
+- **Lesson:** every path that writes to the card checks the conflicts itself; a check in a
+  caller covers only that caller.
+
+## 2026-11-30: PCM-GPU-002 — a change that could not start was still applied at the next logon
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135323](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135323)).
+- **Symptom:** with Gaming saved, asking for Performance when the helper task could not start
+  returned an error, but the next logon applied Performance (450 W).
+- **Root cause:** the request file was replaced before the task was started and never put back.
+- **Fix:** `GpuService.apply` keeps the previous request and restores it (or removes the new one
+  if there was none) when `schtasks /Run` fails or raises.
+- **Prevention:** `test_a_helper_that_cannot_start_leaves_the_previous_choice` and
+  `test_a_first_choice_that_cannot_start_leaves_no_request`. Mutation-checked.
+- **Lesson:** a refused change leaves the saved state as it was.
+
+## 2026-11-30: PCM-GPU-003 — a disabled helper task counted as ready
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135298](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135298)).
+- **Symptom:** with the "PC Monitor GPU" task disabled in Task Scheduler, the card showed usable
+  controls and changes were accepted but never applied.
+- **Root cause:** readiness only checked that the task existed.
+- **Fix:** `GpuService.helper_ready()` requires an enabled task; the state reports
+  `helper_disabled` and the card says how to turn it back on (it is never re-enabled for the person).
+- **Prevention:** `test_a_disabled_helper_task_is_not_ready` (integration) and
+  `test_gpu_card_explains_a_failed_check_and_a_disabled_task` (system). Mutation-checked.
+- **Lesson:** "exists" is not "will run".
+
+## 2026-11-30: PCM-GPU-004 — overlapping saves could start the helper on another save's request
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135310](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135310)).
+- **Symptom:** two POSTs at once (threaded server) shared one staging file: one could publish the
+  other's content, the other could fail with no HTTP answer.
+- **Root cause:** a fixed staging file name and no lock around write, publish and task start.
+- **Fix:** each save writes its own temporary file (`tempfile.mkstemp` in the same folder) and
+  the write, `os.replace` and `schtasks /Run` happen under one lock.
+- **Prevention:** `test_overlapping_saves_each_start_the_helper_on_their_own_request` (eight
+  saves at once; each helper start sees its own request). Mutation-checked: without the lock it fails.
+- **Lesson:** a file other processes read is published under a lock with a unique staging name.
+
+## 2026-11-30: PCM-GPU-005 — the elevated helper's Python could load code from user-writable places
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135335](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135335)).
+- **Symptom:** the task runs pythonw with highest privileges. Without `-I`, Python reads the
+  user's site-packages (`.pth` files run code at start-up) and `PYTHON*` variables, so a program
+  running as the person could get its code run elevated. A per-user Python (under AppData)
+  has the same problem through its own folder.
+- **Root cause:** the task trusted the interpreter's start-up and folder as given.
+- **Fix:** both tasks run `pythonw -I`. `gpu_setup.ps1` refuses (before registering anything) a
+  Python folder that is not owned by and writable only by SYSTEM, Administrators, CREATOR OWNER
+  or TrustedInstaller. Checked on the Office PC with the script's own function:
+  `C:\Python314` and its `Lib` pass; the per-user Pythons under AppData and `%TEMP%` are refused.
+  The first version also refused `C:\Python314` because composite rights like Modify contain
+  read bits; the check now tests write bits only.
+- **Prevention:** `test_the_elevated_helper_runs_isolated_from_admin_only_python` (static check
+  of the script). Mutation-checked against the old script. Not covered in CI: the ACL check
+  itself (needs Windows ACLs; run by hand on the PC as above).
+- **Lesson:** anything started elevated runs isolated, from files only administrators can change.
+
+## 2026-11-30: PCM-GPU-006 — a change asked for while the helper ran waited until the next logon
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135389](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135389)).
+- **Symptom:** a second change during a helper run returned 200 but was not applied.
+- **Root cause:** the task used `-MultipleInstances IgnoreNew`, which drops the second start.
+- **Fix:** the apply task queues (`Queue`): the second run starts after the first and reads the
+  newest request. The watchdog keeps `IgnoreNew`.
+- **Prevention:** `test_a_change_asked_for_while_the_helper_runs_is_queued_not_dropped`.
+  Mutation-checked. Not covered in CI: Task Scheduler's queueing itself.
+- **Lesson:** a task started on demand queues; one started on a timer may skip.
+
+## 2026-11-30: PCM-GPU-007 — a slider moved while a change was being sent was wiped
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135424](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135424)).
+- **Symptom:** the next refresh put the server's values back and Apply went grey.
+- **Root cause:** the answer to any POST cleared the "edited" flag, including edits made after it was sent.
+- **Fix:** an edit counter; the answer clears the flag only if nothing was edited since sending.
+- **Prevention:** `test_an_edit_made_while_a_change_is_sent_is_kept` (the POST answer is held
+  back while the slider moves). Mutation-checked.
+- **Lesson:** an answer only settles the state it was sent from.
+
+## 2026-11-30: PCM-INPUT-002 — a preset that is a list or object crashed validation
+- **Family:** `input-validation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135249](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135249)).
+- **Symptom:** `{"preset": []}` raised `TypeError` (unhashable) instead of a 400.
+- **Root cause:** a dictionary membership test on an unchecked type. `fan_setting` had the same lookup.
+- **Fix:** the preset must be a string, in `gpu_control.validate` and `GpuService.fan_setting`.
+- **Prevention:** `test_bad_requests_are_refused_not_guessed` now includes `[]`, `{}` and `None`.
+  Mutation-checked.
+- **Lesson:** check the type before using a value as a key.
+
+## 2026-11-30: PCM-INPUT-003 — a request file holding JSON null crashed the helper
+- **Family:** `input-validation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135277](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135277)).
+- **Symptom:** `null` parsed to None, the code then read an unset variable
+  (`UnboundLocalError`) and no result was written.
+- **Root cause:** "parsed to None" and "could not read" shared one branch.
+- **Fix:** `gpu_helper.apply_file`: whatever parses goes to `apply()`, which refuses it; only
+  read or parse failures are "request unreadable". Both write a result.
+- **Prevention:** `test_the_helper_records_a_null_or_broken_request` (null and broken JSON),
+  `test_the_helper_with_no_request_changes_nothing`. Mutation-checked: the old `main` raises
+  `UnboundLocalError` on null.
+- **Lesson:** a successful parse and a failed read take different paths.
+
+## 2026-11-30: PCM-READ-005 — a timed-out GPU Tweak II check counted as "no GPU Tweak II"
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135292](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135292)).
+- **Symptom:** if `schtasks` hung or failed to start, the logon-task check read as "absent" and
+  changes were allowed.
+- **Root cause:** `task_state` returned None for both "no such task" and "query failed".
+- **Fix:** `QUERY_FAILED` for a failed query; the state reports `conflict.check_failed`, changes
+  are refused (409) and the card says so.
+- **Prevention:** `test_a_failed_gputweak_task_query_blocks_changes_and_is_reported`
+  (integration) and the card test above. Mutation-checked.
+- **Lesson:** same as PCM-READ-001; a safety check that cannot run blocks, it doesn't pass.
+
+## 2026-11-30: PCM-PAGE-010 — a failed GPU controls read was silent
+- **Family:** `page-startup`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135413](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135413)).
+- **Symptom:** if `/api/gpu` failed or timed out, the card stayed on "Reading the video card…"
+  and nothing reached `debug.log`.
+- **Root cause:** the catch set the state to "not loaded" and nothing else; HTTP errors weren't checked.
+- **Fix:** non-OK answers throw; the card shows "Could not read the GPU controls (reason); trying
+  again", and each new reason goes to `console.error` (and so to `debug.log`). The 5 s retry stays.
+- **Prevention:** `test_gpu_read_failure_is_shown_and_logged_then_retried`. Mutation-checked.
+- **Lesson:** a poll that fails says so on screen and in the log.
+
+## 2026-11-30: PCM-LAYOUT-014 — preset buttons lost keyboard focus every refresh
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135401](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135401)).
+- **Symptom:** a focused preset button was replaced every 5 s and focus went to the page.
+- **Root cause:** the buttons are rebuilt with innerHTML (the PCM-LAYOUT-008 rule, missed here).
+- **Fix:** remember the focused preset and focus its replacement.
+- **Prevention:** `test_preset_focus_survives_the_refresh`. Mutation-checked.
+- **Lesson:** every re-rendered control keeps focus, not only the one that was fixed before.
+
+## 2026-11-30: PCM-ISO-013 — the "no NVIDIA card" test used the machine's real card
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135437](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135437)).
+- **Symptom:** on a PC with an NVIDIA card (the owner's) the test would see real controls and fail.
+- **Root cause:** the test relied on CI having no NVIDIA card.
+- **Fix:** it serves `GPU_NONE`, as do the layout tests that need a small GPU card.
+- **Prevention:** the test itself. Not mutation-checked: needs an NVIDIA machine to fail.
+- **Lesson:** a test about "no hardware" fakes the absence.
+
+## 2026-11-30: PCM-ISO-013 — GPU tests checked POSTs after a fixed 300 ms wait
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135452](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135452)).
+- **Symptom:** on a slow runner the check could read a missing or previous POST.
+- **Root cause:** `wait_for_timeout(300)` and an always-true wait instead of waiting for the request.
+- **Fix:** `_post_gpu()` waits for the POST's response.
+- **Prevention:** all GPU POST checks use it.
+- **Lesson:** wait on the event, never on a time (rule already in best_practices.md).
+
+## 2026-11-30: CodeRabbit findings index for PR #11
+| CodeRabbit finding (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Validate the preset value before dictionary lookup](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135249) | Yes, fixed | PCM-INPUT-002 | `input-validation` |
+| [Check GPU Tweak II conflicts in the helper](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135260) | Yes, fixed | PCM-GPU-001 | `gpu-controls` |
+| [Handle a saved JSON null](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135277) | Yes, fixed | PCM-INPUT-003 | `input-validation` |
+| [Keep task-query failures separate from an absent task](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135292) | Yes, fixed | PCM-READ-005 | `read-status` |
+| [Do not report a disabled helper task as ready](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135298) | Yes, fixed | PCM-GPU-003 | `gpu-controls` |
+| [Unique staging file and serialized publication](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135310) | Yes, fixed | PCM-GPU-004 | `gpu-controls` |
+| [Do not keep a failed dispatch as the logon choice](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135323) | Yes, fixed | PCM-GPU-002 | `gpu-controls` |
+| [Start the elevated helper with -I; admin-only interpreter](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135335) | Yes, fixed | PCM-GPU-005 | `gpu-controls` |
+| [Requests saved while the helper runs wait for logon](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135389) | Yes, fixed | PCM-GPU-006 | `gpu-controls` |
+| [Preserve keyboard focus on preset buttons](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135401) | Yes, fixed | PCM-LAYOUT-014 | `layout-interaction` |
+| [Report GPU refresh failures](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135413) | Yes, fixed | PCM-PAGE-010 | `page-startup` |
+| [Keep a slider edit made during a GPU request](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135424) | Yes, fixed | PCM-GPU-007 | `gpu-controls` |
+| [Mock the no-NVIDIA state](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135437) | Yes, fixed | PCM-ISO-013 | `test-isolation` |
+| [Wait for the GPU request instead of sleeping](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135452) | Yes, fixed | PCM-ISO-013 | `test-isolation` |
+
+## 2026-11-30: PCM-ISO-014 — the new layout test assumed how much the GPU card grows
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, Windows CI on PR #11 (266a12a): `assert 36 > 50`.
+- **Symptom:** `test_a_card_that_grows_between_updates_never_overlaps_the_next` failed on its
+  own sanity check before reaching the overlap check.
+- **Root cause:** the threshold (50 px) came from Linux headless Chrome; Windows fonts make the
+  card grow about 36 px, which is still enough to cover the next card.
+- **Fix:** the test only requires that the card grew; the overlap check does the real work.
+- **Prevention:** the test itself on both platforms.
+- **Lesson:** a size picked from one platform's rendering is not a test condition.
+
+## 2026-11-30: PCM-READ-006 — a task listing that returned an error counted as "no such task"
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740395412](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395412)).
+- **Symptom:** after PCM-READ-005 a timed-out query blocked changes, but `schtasks /Query /TN`
+  returning an error for any other reason still read as "GPU Tweak II has no task", so a change
+  was allowed.
+- **Root cause:** `/TN <name>` exits 1 both when the task is missing and when the query fails;
+  the two can't be told apart from one call.
+- **Fix:** one listing of every task (`schtasks /Query /FO CSV /NH`, `g.TASK_QUERY`,
+  `g.task_states`). A task is absent only when a listing that worked doesn't have it; a listing
+  that fails (error exit, timeout) is `QUERY_FAILED`, which blocks changes. The listing is kept
+  for 10 s and taken fresh for every change. Checked on the Office PC: exit 0, about 1.1 s.
+- **Prevention:** `test_a_listing_that_fails_blocks_changes` (integration) and
+  `test_task_states_reads_the_full_listing` (unit). Mutation-checked: treating a failed listing
+  as empty makes the integration test fail.
+- **Lesson:** an exit code that means both "not there" and "couldn't ask" can't prove absence;
+  ask a question whose success is unambiguous.
+
+## 2026-11-30: PCM-GPU-008 — the helper treated a failed task query as "GPU Tweak II has no task"
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740404056](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740404056)).
+- **Symptom:** the same ambiguity as PCM-READ-006, in the elevated helper that also runs at logon.
+- **Root cause:** same as PCM-READ-006.
+- **Fix:** `gputweak_check` uses the full listing and refuses ("could not check whether GPU
+  Tweak II starts at logon; nothing was changed") when it fails.
+- **Prevention:** `test_the_helper_refuses_when_it_cannot_list_tasks`. Mutation-checked.
+- **Lesson:** as PCM-GPU-001: every path that writes to the card fails closed on its own check.
+
+## 2026-11-30: PCM-GPU-009 — a helper already running could read a choice whose start then failed
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740416556](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740416556)).
+- **Symptom:** the PCM-GPU-002 rollback restored Gaming after a failed start, but a helper that
+  was already running (queued, or the logon run) could read Performance in between and apply it.
+- **Root cause:** the server's lock was a thread lock inside the server; the helper is another
+  process and read the request without it.
+- **Fix:** `g.file_lock` (a lock on `gpu_request.lock` next to the request: `msvcrt.locking` on
+  Windows, `flock` elsewhere). The server holds it while it publishes, starts the task and, if
+  the start fails, restores the previous request; the helper reads the request only while
+  holding it.
+- **Prevention:** `test_a_running_helper_never_reads_a_choice_whose_start_failed` (a helper
+  reads while the start is failing; it gets Gaming) and `test_the_request_lock_is_exclusive_and_times_out`.
+  Mutation-checked: without the file lock the helper reads Performance.
+- **Lesson:** a lock that guards a file read by another process has to be one that process can see.
+
+## 2026-11-30: PCM-GPU-010 — the request lock had to be writable by the server
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, own review while building PCM-GPU-009 (before it was pushed).
+- **Symptom:** none shipped. The first version opened the lock file read-write; if the elevated
+  helper created it first (at logon, before any change was saved), the server, which isn't
+  elevated, may only read files administrators create in `ProgramData\PC Monitor`, so every
+  later change would have failed.
+- **Root cause:** a lock only needs a handle, but the file was opened for writing.
+- **Fix:** the lock file is opened read-only (created if missing).
+- **Prevention:** `test_the_request_lock_opens_a_file_it_may_only_read` (a read-only lock file).
+  Mutation-checked as a non-root user: with read-write opening it fails. Not checked on the
+  Office PC's real folder permissions yet.
+- **Lesson:** a file shared by an elevated and a non-elevated process is opened with the least
+  access that works.
+
+## 2026-11-30: Correction to PCM-GPU-004 (overlapping saves)
+- PCM-GPU-004 said "each helper start sees its own request". That is true only inside the test,
+  which read the file during the start call. A queued helper reads the request when it actually
+  runs, by then possibly replaced by a newer save ([r4740395975](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395975)).
+- Intended behaviour, now written down in DESIGN.md F20: **latest wins.** The saved request is
+  "what the person wants now", not a queue of steps. With the apply task set to Queue
+  (PCM-GPU-006) and the read under the request lock (PCM-GPU-009), every save is followed by a
+  helper run that starts after it, so the newest saved choice is always the one applied last;
+  older choices in between may be skipped, which is correct for settings.
+- The test is renamed `test_overlapping_saves_are_published_and_started_one_at_a_time` and its
+  docstring says what it does and does not show.
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Task query: block when absence isn't confirmed (server)](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395412) | Yes, fixed | PCM-READ-006 | `read-status` |
+| [Task query: block when absence isn't confirmed (helper)](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740404056) | Yes, fixed | PCM-GPU-008 | `gpu-controls` |
+| [Each helper doesn't read its own request](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395975) | Partly: the claim in PCM-GPU-004 was wrong and is corrected; per-request delivery is not wanted (latest wins) | PCM-GPU-004 correction | `gpu-controls` |
+| [Active helper reads during a failed dispatch](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740416556) | Yes, fixed | PCM-GPU-009 | `gpu-controls` |
+
+## 2026-11-30: PCM-GPU-011 — the admin-only check looked at the Python folder, not what is in it
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740440326](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740440326)),
+  then confirmed on the Office PC: 17 `.pyc` files under `C:\Python314\Lib` (5,092 items) are
+  owned by the person. An owner can always change a file's permissions, so a program running
+  as the person could have replaced cached standard-library code that the elevated helper loads.
+- **Symptom:** setup would have accepted `C:\Python314` because the folder itself is admin-only.
+- **Root cause:** a child can carry its own ACL or owner, and `-I` doesn't stop system
+  site-packages, `.pth` files or `.pyc` caches being used. Windows makes the creator of a file its
+  owner, so an elevated Python run writes person-owned `.pyc` files.
+- **Fix:** `gpu_acl.ps1`. `Test-AdminOnlyTree` checks every item under the folder (owner and
+  write rules) and refuses links. Setup first runs `Repair-AdminOnlyOwners`, which gives items
+  owned by someone else to Administrators. It changes only the owner and logs each one. Both
+  tasks run `pythonw -I -B` so the helper never writes new cache files.
+- **Prevention:** Windows CI `tests/system/test_gpu_windows.py`: an admin-only tree passes; a
+  writable `pythonw.exe`, folder or file under it is refused (with a control showing the old
+  folder-only check passes it); a person-owned `.pyc` is repaired and then passes; repair
+  leaves a writable item refused; a link is refused. Unit: setup repairs before it checks, and
+  both tasks use `-I -B`. Checked on the Office PC (read-only, not elevated): after the 17
+  owners, nothing else fails and there are no links; the scan takes about 4 s.
+- **Not covered:** another elevated Python run after setup can create new person-owned cache
+  files. The helper doesn't re-check the tree at each run.
+- **Lesson:** check everything the elevated process loads, not the folder that holds it; an
+  owner is a writer.
+
+## 2026-11-30: PCM-GPU-006 follow-up — queueing is now tested against Task Scheduler itself
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740431660](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740431660)):
+  the earlier test only read the setup script's text.
+- **Prevention:** `test_a_change_saved_while_the_helper_runs_is_applied_after_it` (Windows CI)
+  registers a throwaway task with the settings exactly as `gpu_setup.ps1` builds them and a
+  fake helper. It starts the task, saves a new request while it runs, and starts it again. The
+  second run comes after the first and reads the newest request. Its control,
+  `test_the_queue_test_can_tell_a_dropped_start`, uses IgnoreNew and sees only one run, which
+  shows the test can tell the difference.
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (second follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Queue policy only checked as text](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740431660) | Yes, fixed (Windows test with a throwaway task) | PCM-GPU-006 follow-up | `gpu-controls` |
+| [Children of the Python folder can have their own ACLs](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740440326) | Yes, fixed (confirmed on the Office PC) | PCM-GPU-011 | `gpu-controls` |
+
+## 2026-11-30: PCM-READ-007 — an empty task listing counted as "GPU Tweak II has no task"
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740519536](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740519536)).
+- **Symptom:** a listing that exited 0 but held no task rows (empty or unexpected output) gave
+  an empty map, so GPU Tweak II looked absent and the helper could write to the card.
+- **Root cause:** PCM-READ-006 trusted exit code 0 without looking at what came back.
+- **Fix:** `g.task_states` returns None when the output holds no task (Windows always has
+  some); the server and the helper treat that as a failed listing.
+- **Prevention:** unit `test_an_empty_or_unreadable_listing_is_not_proof_of_absence`,
+  integration `test_an_empty_listing_blocks_changes_in_the_server_and_the_helper` (no card
+  writes). The fake listing now always includes a Windows task, as a real one does.
+  Mutation-checked.
+- **Lesson:** a successful exit is not a successful read; check that the answer has the shape
+  a real answer always has.
+
+## 2026-11-30: PCM-GPU-012 — the fan loop could follow a choice whose start then failed
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740534465](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740534465)).
+- **Symptom:** while the server was starting the helper for Performance, the fan loop could
+  read the new request and run the Performance fan curve, even though the start then failed
+  and Silent was put back.
+- **Root cause:** PCM-GPU-009 put the helper's read under the request lock but not the fan
+  loop's (`GpuService.fan_setting`), the other reader of the same file.
+- **Fix:** `fan_setting` reads under the same lock with a 0.2 s wait; while a change is being
+  started it keeps the last setting; if the lock can't be opened at all it returns driver auto.
+- **Prevention:** `test_the_fans_never_follow_a_choice_whose_start_failed`. Mutation-checked.
+- **Lesson:** when a file gets a lock, find every reader of it (family rule: test the family).
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (third follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Empty listing with exit code 0](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740519536) | Yes, fixed | PCM-READ-007 | `read-status` |
+| [Fan loop reads the request without the lock](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740534465) | Yes, fixed | PCM-GPU-012 | `gpu-controls` |
+| [Latest wins accepted; queueing to be checked on Windows](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740533553) | Yes, covered by the Windows queue test in 66f2ad1 | PCM-GPU-006 follow-up | `gpu-controls` |
+
+## 2026-11-30: Correction to PCM-GPU-011 — owners are no longer "repaired"; cache files are never read
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740597106](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740597106)).
+- **What was wrong with the first fix:** giving a person-owned file to Administrators does not
+  undo a change the owner may already have made to it, and `-B` only stops Python writing cache
+  files, not reading them. Other elevated Python runs can also create person-owned cache files
+  after setup.
+- **Fix:** `Repair-AdminOnlyOwners` is removed; setup changes nothing in the Python folder. The
+  helper's Python starts with `-I -S -B -X pycache_prefix=<Program Files\PC Monitor\pycache>`:
+  `pycache_prefix` makes it ignore every `__pycache__` folder next to the code (now or created
+  later), and `-S` keeps site-packages and `.pth` files out. `Test-AdminOnlyTree` therefore
+  skips `__pycache__` folders and `Lib\site-packages` and refuses any other item a
+  non-administrator owns or can write, without changing it.
+- **Prevention:** unit `test_the_helper_python_ignores_planted_cache_files` (a planted
+  unchecked-hash `.pyc` runs under plain `-I -B` and is ignored under setup's flags, which the
+  test reads from `gpu_setup.ps1`; mutation-checked by dropping the prefix),
+  `test_the_helper_starts_with_setups_python_flags`; Windows CI
+  `test_a_person_owned_file_the_helper_loads_is_refused` and
+  `test_cache_folders_and_site_packages_are_not_checked`. Queue test also checks a start after
+  the runs ended ([r4740593469](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740593469)).
+- **Still not covered:** a later elevated run that changes the standard library itself
+  (`Lib\*.py`, `DLLs`). Setup checks once; re-running setup checks again.
+- **Lesson:** don't repair what you can't verify; stop loading it instead.
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (fourth follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Owner repair doesn't establish file integrity; later caches](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740597106) | Yes, fixed (cache files never read) | PCM-GPU-011 correction | `gpu-controls` |
+| [Queue test: a start after the helper exits](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740593469) | Yes, added | PCM-GPU-006 follow-up | `gpu-controls` |
+
+## 2026-11-30: PCM-GPU-013 — the elevated helper used the person's Python installation directly
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740692832](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740692832)).
+- **Symptom:** none seen. Two gaps: a virtual environment's `pythonw.exe` sits in `Scripts`
+  while its standard library lives in the base install, which was not checked; and a check at
+  setup can't keep the installation admin-only later (an elevated run can create a
+  person-owned standard-library file, and its owner can then make it writable).
+- **Root cause:** the task ran the installation it was handed, so its safety depended on that
+  installation staying as it was at setup.
+- **Fix:** setup refuses a virtual environment or a `._pth` file (`Test-PlainPython`), checks
+  the installation, then copies the interpreter and standard library (no caches,
+  site-packages, tests, IDLE, Tk, tools or docs; about 40 MB on the Office PC) to
+  `Program Files\PC Monitor\python`, gives it to Administrators with admin-only permissions
+  (`Copy-PrivatePython`), checks the copy, and registers both tasks on the copy. Changes made
+  to the original afterwards don't reach the task. Checked on the Office PC (non-elevated,
+  temporary folder): the copy runs with `-I -S -B` and its `sys.path` is only inside the copy.
+- **Prevention:** unit `test_the_helper_runs_from_a_checked_private_copy_of_python` (order of
+  checks, copy and registration); Windows CI `test_a_virtual_environment_is_refused` and
+  `test_the_private_copy_is_admin_only_and_runs_the_helper` (copies the CI Python, checks it,
+  loads the helper with nothing on `sys.path` outside the copy). Also, the Queue test now
+  waits for the task to stop before its after-exit start ([r4740675589](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740675589)).
+- **Lesson:** don't depend on something staying safe; give the elevated process its own copy.
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (fifth follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Queue test: third start before the task stopped](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740675589) | Yes, fixed | PCM-GPU-006 follow-up (in PCM-GPU-013) | `gpu-controls` |
+| [Virtual environment base install; later changes to the install](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740692832) | Yes, fixed (private admin-only copy) | PCM-GPU-013 | `gpu-controls` |
+
+## 2026-11-30: PCM-GPU-014 — the admin-only check translated account names, and on CI it couldn't
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, Windows CI on PR #11 (f776d31): six `test_gpu_windows.py` tree
+  tests failed with "...\py is owned by" and no owner name, even on a folder given to
+  Administrators.
+- **Root cause:** `Get-Acl`'s `Owner` is a name, and the check translated names back to SIDs.
+  On the CI runner the owner came back with no name, the translation error didn't stop the
+  check (the test shell didn't use `$ErrorActionPreference = 'Stop'`), and an empty owner read
+  as untrusted. Why the runner gave no name was not found; the Office PC names owners fine.
+- **Fix:** `Test-AdminOnlyItem` reads SIDs straight from the security descriptor
+  (`GetAccessRules(..., [SecurityIdentifier])`, `GetOwner([SecurityIdentifier])`) and reports
+  SIDs. The Windows tests run PowerShell with `$ErrorActionPreference = 'Stop'`. Rechecked on the
+  Office PC (non-elevated): `C:\Python314` passes, a folder in the person's temp folder is refused.
+- **Prevention:** the same Windows tree tests, now that a silent PowerShell error fails them.
+- **Lesson:** compare security identities as SIDs, never as display names; a check run from a
+  script must stop on its first error.
+
+## 2026-11-30: PCM-GPU-015 — files setup wrote under Program Files could belong to the person
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740770209](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740770209))
+  about the cache folder; the same cause applies to the helper files.
+- **Symptom:** none seen. Setup reused `Program Files\PC Monitor\pycache` without checking it,
+  so bytecode left there could be read by the elevated helper. And on Windows client editions a
+  file an elevated run creates belongs to the person who ran it (PCM-GPU-011 showed this on
+  the Office PC), so the copied `gpu_helper.py`, `gpu_control.py` and `gpu_fans.py` could have
+  been owned, and so rewritable, by the person.
+- **Root cause:** only the Python copy was given to Administrators; the rest of what setup
+  wrote kept whatever owner Windows gave it.
+- **Fix:** `New-EmptyFolder` recreates the cache folder empty and refuses a link there;
+  `Protect-AdminOnly` gives the whole `Program Files\PC Monitor` folder to Administrators with
+  admin-only write; `Test-AdminOnlyTree` then checks all of it (and refuses a link at its root)
+  before any task is registered.
+- **Prevention:** Windows CI `test_setup_protects_what_it_wrote_and_empties_the_cache_folder`
+  (a writable helper file and planted bytecode are fixed and cleared; a link as the cache
+  folder is refused and its target left alone); unit order check in
+  `test_the_helper_runs_from_a_checked_private_copy_of_python`.
+- **Lesson:** after writing as an elevated process, set the owner yourself and check the result.
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (sixth follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Cache prefix folder not checked](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740770209) | Yes, fixed (and the helper files too) | PCM-GPU-015 | `gpu-controls` |
+| [Queue test result pending](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740765175) | Waiting on CI, no change needed | PCM-GPU-006 follow-up | `gpu-controls` |
+
+## 2026-11-30: Correction to PCM-GPU-014 — the real cause was Get-Acl failing to load
+- The d904666 Windows run (with `$ErrorActionPreference = 'Stop'` in the tests) showed the
+  actual error: "The 'Get-Acl' command was found in the module 'Microsoft.PowerShell.Security',
+  but the module could not be loaded". On the runner, Windows PowerShell inherits a module path
+  that loads the wrong module version. Before that change the error didn't stop the check, so
+  `$acl` was empty and every item looked "owned by" nobody. The SID change in PCM-GPU-014 is
+  still the better comparison but did not fix this.
+- **Fix:** `Test-AdminOnlyItem` reads the security descriptor with
+  `(Get-Item -LiteralPath $Path -Force).GetAccessControl()`, which needs no module. The same
+  can happen when setup is started from a process that inherits such a module path, so this
+  also protects setup on the Office PC.
+- **Lesson:** a check that reports "not trusted" must fail loudly when it can't read at all;
+  and the earlier entry guessed at a cause before the error was visible: get the error first.
+
+## 2026-11-30: PCM-GPU-016 — the private-copy test counted the helper's own folder as outside
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, Windows CI on 2b4b704 (PR #11), the first run where the ACL tests
+  could read ACLs at all.
+- **Symptom:** `test_the_private_copy_is_admin_only_and_runs_the_helper` failed with the helper
+  imported fine (exit 0) but the repo folder listed as a path outside the copy.
+- **Root cause:** the test put the repo at `sys.path[0]` and then skipped index 0, but
+  `gpu_helper` inserts its own folder at index 0 again, pushing the test's entry to index 1.
+  A test bug: the real task's extra entry is `Program Files\PC Monitor`, which setup checks.
+- **Fix:** the test leaves out every entry equal to the helper's folder, by value not position.
+- **Prevention:** the same test, now passing on Windows CI; it still lists any other entry.
+- **Lesson:** filter lists by what an entry is, not where it was put; code under test can
+  reorder it.
+
+## 2026-11-30: Ledger ids renumbered on PR #11 before it merged
+- PR #10 merged first and took PCM-READ-002, -003, -004 and PCM-ISO-012 for its own entries.
+  This PR's entries with those ids, never on main, are now PCM-READ-005 (timed-out GPU Tweak II
+  check), PCM-READ-006 (task listing that returned an error), PCM-READ-007 (empty task listing)
+  and PCM-ISO-013 (the "no NVIDIA card" test used the real card). Review replies on PR #11
+  written before this use the old ids.
+- **Lesson:** two open branches pick ids from the same counter; check main's ledger for the
+  next free id when merging, not only when writing the entry.
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (seventh follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Leftover cache folder should be hostile in the test](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740840723) | Yes, fixed in the test (person-owned, Users can modify) | PCM-GPU-015 | `gpu-controls` |
+| [Queue test result pending](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740765175) | Resolved: both queue tests passed on Windows CI at a1b8469 | PCM-GPU-006 follow-up | `gpu-controls` |
+
 ## 2026-11-30: PCM-DATA-001 — readings and open issues lived only in memory, so a power cut erased them
 - **Family:** `data-durability` (new: data the person needs after a crash or power cut is kept
   only in memory, or written in a way a power cut can lose)

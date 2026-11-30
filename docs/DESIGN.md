@@ -690,6 +690,185 @@ Not yet covered: Events at the configured limits (see "Not changed").
   error levels are unchanged (GPU over 90 °C, CPU over 95 °C). This replaces the "Not changed"
   paragraph and its "Not yet covered" line above. Tests: unit
   `test_temp_events_use_each_sensors_limit`, `test_temp_events_follow_saved_limits`.
+
+## F20. GPU controls: one-click presets and manual settings (added 2026-11-30)
+The person asked (2026-11-30): "There is an RTX GPU app on my pc. can you connect into that to
+allow for adjustments on GPU?", then chose "Everything, including fans" and added: "if you can
+give me similar ability to one-click for best config for each, and manual controls."
+
+The app on the PC is ASUS GPU Tweak II 2.3.8. It has no API or command line, so PC Monitor
+controls the GPU itself and takes over from GPU Tweak II (whose logon start is turned off only
+with the person's OK). Card: NVIDIA RTX 3090 Ti reference board, driver 621.40.
+
+What can be controlled, and how (checked on the Office PC 2026-11-30, read-only):
+| Setting | Range on this card | Method | Admin? |
+|---|---|---|---|
+| Power limit | 100 to 450 W, default 450 | `nvidia-smi -pl <W>` | yes |
+| GPU clock cap | 210 to 2100 MHz max | `nvidia-smi -lgc 210,<MHz>`, reset `-rgc` | yes |
+| Fans (2 coolers) | 30 to 100 %, or driver auto | NVAPI `ClientFanCoolersSetControl` (0xA58971A5), the call LibreHardwareMonitor uses | reads: no; writes: to be checked on first use |
+Not in scope: clock and memory **offsets** (overclocking, GPU Tweak's "+400 MHz memory"). They
+need undocumented NVAPI P-state calls; can be added later as its own feature.
+
+### Presets (one click)
+| Preset | Power limit | Clock cap | Fans |
+|---|---|---|---|
+| Silent | 300 W | 1700 MHz | Quiet curve: 30 % up to 60 °C, 45 % at 70, 65 % at 80, 100 % at 85 |
+| Gaming | 350 W | none | Driver auto |
+| Performance | 450 W | none | Cool curve: 40 % up to 50 °C, 60 % at 60, 80 % at 70, 100 % at 78 |
+| Default | 450 W (driver default) | none (`-rgc`) | Driver auto |
+Gaming's 350 W is the cap suggested to stop the PSU tripping. Performance shows a warning while
+`power_log.jsonl` holds a hard shut-off from the last 30 days. Presets are a table in
+`gpu_control.py`; every value is checked against the card's own limits at start.
+
+### Manual controls
+Power limit slider (card min to max, 5 W steps), clock cap slider (off, or 1000 MHz to the
+card's max, 5 MHz steps), fans: Auto, Fixed % (30 to 100) or Curve (4 points, temperature
+40 to 90 °C and 30 to 100 %, kept rising). Changing any value turns the preset label into
+"Custom". The page shows what the driver reports back, not what was asked for.
+
+### Safety
+- **Limits in two places.** The server clamps and validates every value, and the elevated
+  helper validates again before running anything. Unknown keys, non-numbers and booleans are
+  refused (400), never guessed.
+- **Fan floor and heat override.** Manual fans never go below 30 %. At 80 °C GPU (176 °F, the
+  app's `TEMP_LIMIT_C`) fans go to 100 % until the GPU is below 75 °C, whatever the setting,
+  and an issue is logged.
+- **Fans go back to auto** when the server stops cleanly, when the fan loop fails three times
+  in a row, and by a watchdog: the helper task runs every minute and, if the server's
+  heartbeat file is older than 15 s while fans are manual, sets them to driver auto.
+- **Power limit and clock cap** reset to driver defaults at reboot; the helper re-applies the
+  saved setting at logon. "Default" restores the driver defaults at once.
+- **One tool in charge.** If GPU Tweak II is running, or its logon task is enabled, the card
+  says so and Apply is disabled until it is off (button: "Turn off GPU Tweak II at startup",
+  done by the helper).
+- Every change goes to `debug.log` with the old and new values.
+
+### Elevation
+Power limit and clock cap need admin. A scheduled task "PC Monitor GPU" (highest privileges,
+created once, which shows one Windows approval prompt) runs `gpu_helper.py`. The server writes a
+request (`gpu_request.json` in the app folder: preset values only) and starts the task with
+`schtasks /Run`; the helper validates it, runs `nvidia-smi` with fixed argument lists, and
+writes `gpu_result.json`. The same task runs at logon (re-apply) and every minute (watchdog).
+
+### API
+- `GET /api/gpu`: `{available, helper_ready, limits:{power_min, power_max, power_default,
+  clock_max}, now:{power_limit, clock_cap, fan_mode, fan_pct[]}, preset, custom,
+  conflict:{gputweak_running, gputweak_autostart}, error}`.
+- `POST /api/gpu`: `{preset}` or `{power_w, clock_cap, fan:{mode, pct | curve}}`; same Origin
+  check as `/api/settings`. The choice is kept in the request file (`gpu_request.json` in
+  `%ProgramData%\PC Monitor`), which the helper re-applies at logon; it is GPU state, not a
+  page preference, so it is not in `settings.json`.
+- `POST /api/gpu/setup`: starts the one-time elevated setup (`gpu_setup.ps1`), which copies
+  `gpu_helper.py` and `gpu_control.py` to `%ProgramFiles%\PC Monitor` (only administrators can
+  change them, so the elevated task never runs a file the user account can edit) and registers
+  the task.
+
+### Build steps (one PR each, under about 400 code lines)
+1. This design, `gpu_control.py` (limits, presets, validation, fan curve maths),
+   `GET/POST /api/gpu`, the helper and setup (power limit and clock cap), and the card with
+   presets, power and clock sliders. Fans show "driver auto" until step 2.
+2. Fans (NVAPI, curve loop, heat override, watchdog).
+3. Switch-over from GPU Tweak II, with the person's OK, and the first real writes on the
+   Office PC.
+
+Tests:
+- Unit `tests/unit/test_gpu_control.py`: validation refuses out-of-range, non-number, boolean
+  and unknown keys; every preset is inside the card's limits (and is refused if a card's limits
+  are narrower); curve interpolation, clamping and rising order; fan floor; heat override with
+  its 5 °C hysteresis; exact `nvidia-smi` argument lists; request-file parsing; GPU Tweak II
+  detection with fake process and task lists; the Performance warning from a fake power log.
+- Integration `tests/integration/test_gpu_api.py`: `/api/gpu` GET shape, POST 403 from another
+  origin, 400 for bad bodies, saved to settings; with a fake helper runner, a preset writes the
+  right request and the result shows in GET. Fan loop with a fake NVAPI: heat override, auto on
+  clean stop, auto after three failures.
+- System `tests/system/test_dashboard.py`: the card renders in every mode; a preset click shows
+  the applied values; manual change shows "Custom"; the GPU Tweak II warning disables Apply;
+  no-NVIDIA state.
+Not yet covered: real `nvidia-smi` and NVAPI writes (CI runners have no NVIDIA GPU); checked by
+hand on the Office PC at switch-over.
+- 2026-11-30 (F20, step 2 built in the same PR, since the drafts queue anyway and rule 8
+  says to fold): **fans.** `gpu_fans.py` wraps the three NVAPI fan calls and runs `FanLoop`
+  in the server: every second it applies `fan_target` (floor 30 %, curve, heat override at
+  80 °C until below 75 °C, 100 % with no temperature) for the saved request's fan setting,
+  writes `fan_heartbeat.json` while fans are manual, and puts them on driver auto when it
+  stops, after three failures in a row (then retries every 30 s), when GPU Tweak II is
+  running, and once at start (an earlier server may have been killed mid-curve). The setup
+  also registers "PC Monitor GPU watchdog" (every minute, `gpu_helper.py watchdog`): fans
+  manual and heartbeat older than 15 s, so driver auto. The card offers Driver auto, Quiet
+  curve (Silent's), Cool curve (Performance's) and Fixed speed (30 to 100 %), and shows each
+  fan's level and rpm and "GPU hot" during the override. A 4-point curve editor is left for
+  later (the API already accepts any valid curve). Whether NVAPI fan writes work from the
+  non-elevated server is checked at switch-over; if not, the card shows the NVAPI error and
+  fans stay on driver auto.
+  Tests: `tests/integration/test_fan_loop.py` (curve and heartbeat, auto written once then only
+  when needed, floor, no temperature, auto on stop, auto after three failures, watchdog rules
+  and the helper's watchdog), system `test_gpu_presets_and_manual_controls` (fan choices) and
+  `test_gpu_card_shows_fan_state_and_heat_override`. Not yet covered: real NVAPI writes.
+
+*Changes 2026-11-30 (F20, PCM-LAYOUT-013):* the GPU controls card loads every 5 s, apart from
+the 1 s update, so it re-runs the card layout itself after it renders. Tested by
+`test_a_card_that_grows_between_updates_never_overlaps_the_next` (system).
+
+*Changes 2026-11-30 (F20, CodeRabbit review of PR #11):* the helper checks for GPU Tweak II
+itself before writing (it also runs at logon); a change whose helper cannot start restores the
+previous saved choice; saves are serialized with their own staging files; a disabled helper task
+or a failed GPU Tweak II check locks the controls with a message; both tasks run `pythonw -I`,
+setup refuses a Python folder that non-administrators can change, and the apply task queues a
+second start instead of dropping it; a failed `/api/gpu` read is shown and logged; preset focus
+survives refreshes; an edit made while a change is sent is kept. Tests: integration
+`test_gpu_api.py` (helper conflict, null/broken request, failed start, disabled task, failed
+check, overlapping saves), unit setup-script checks, system read failure, focus, edit kept,
+check-failed and disabled-task messages. Not yet covered in CI: the ACL check (Windows only,
+run by hand on the Office PC) and Task Scheduler queueing.
+
+*Changes 2026-11-30 (F20, CodeRabbit follow-ups on PR #11):* task states come from one listing
+of every task (`schtasks /Query /FO CSV /NH`); a task is absent only when a listing that worked
+lacks it, and a failed listing blocks changes in both the server and the helper (PCM-READ-006,
+PCM-GPU-008). The server and the helper share a file lock (`gpu_request.lock`, opened read-only
+so either side can open it whoever created it): the server holds it while it publishes, starts
+the task and rolls back a failed start; the helper reads the request only under it (PCM-GPU-009,
+-010). Saved requests are **latest wins**: the request file is what the person wants now, and
+with the apply task queued every save is followed by a run that reads it afterwards, so the
+newest choice is applied last and older ones in between may be skipped (correction to
+PCM-GPU-004). Tests: integration `test_a_listing_that_fails_blocks_changes`,
+`test_the_helper_refuses_when_it_cannot_list_tasks`,
+`test_a_running_helper_never_reads_a_choice_whose_start_failed`; unit
+`test_task_states_reads_the_full_listing` and the two request-lock tests. Not yet covered: the
+lock against the Office PC's real `ProgramData` permissions.
+
+*Changes 2026-11-30 (F20, PCM-GPU-011, PCM-GPU-006 follow-up):* the admin-only check moved to
+`gpu_acl.ps1`. Setup gives anything under the Python folder owned by someone else to
+Administrators, changing only the owner and logging each change. It then refuses unless every
+item (folder, `pythonw.exe`, standard library, DLLs, site-packages) is writable only by
+administrators, and refuses links. Both tasks run `pythonw -I -B`. Tests: Windows-only
+`tests/system/test_gpu_windows.py` (ACL tree cases on throwaway folders; Queue against a
+throwaway scheduled task, with an IgnoreNew control). Not yet covered: person-owned cache files
+created by other elevated Python runs after setup.
+
+*Changes 2026-11-30 (F20, PCM-READ-007, PCM-GPU-012):* a task listing with no tasks in it counts
+as failed. The fan loop reads the saved request under the request lock too; while a change is
+being started it keeps its last setting. Tests: unit empty-listing cases; integration
+`test_an_empty_listing_blocks_changes_in_the_server_and_the_helper` and
+`test_the_fans_never_follow_a_choice_whose_start_failed`.
+
+*Changes 2026-11-30 (F20, PCM-GPU-011 correction):* setup no longer changes owners in the Python
+folder. The helper's Python runs `-I -S -B -X pycache_prefix=<Program Files\PC Monitor\pycache>`,
+so it never reads `__pycache__` folders or site-packages; the admin-only check skips those and
+refuses anything else a non-administrator owns or can write. Tests: unit planted-cache and
+helper-start checks (any OS); Windows CI person-owned file refused, cache folders and
+site-packages skipped, Queue test including a start after the runs ended.
+
+*Changes 2026-11-30 (F20, PCM-GPU-013):* setup refuses a virtual environment or `._pth` file,
+checks the installation, copies the interpreter and standard library to
+`Program Files\PC Monitor\python` (admin-only, owned by Administrators), checks the copy and
+runs both tasks from it. Tests: unit order check; Windows CI venv refusal and a real copy of
+the CI Python that loads the helper with nothing outside the copy on `sys.path`.
+
+*Changes 2026-11-30 (F20, PCM-GPU-015):* setup recreates the cache folder empty, gives the whole
+`Program Files\PC Monitor` folder (helper files, Python copy, cache folder) to Administrators
+with admin-only write, and checks all of it before registering the tasks. Windows CI test:
+`test_setup_protects_what_it_wrote_and_empties_the_cache_folder`.
+
 ## F23. Readings kept on disk through power cuts (added 2026-11-30)
 
 **Why.** The PC has been losing power suddenly (9 times on 2026-11-29, most likely the power
