@@ -145,3 +145,11 @@ def test_drain_logs_each_transfer_once(srv):
     msgs = [e["msg"] for e in srv.power_log]
     assert msgs == ["UPS switched to battery for 0.8 s (mains was 96 V)"]
     assert srv.power_log[0]["sev"] == "warn"
+
+def test_transfer_watch_reset_drops_an_open_switch():
+    """Review PR #16 r4743857541 (PCM-POWER-003)."""
+    w = server.UpsTransferWatch()
+    w.feed(17, 119, 1.0)
+    w.feed(20, 0, 1.25)
+    w.reset()
+    assert w.feed(17, 118, 12.0) is None

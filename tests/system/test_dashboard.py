@@ -1415,3 +1415,24 @@ def test_power_card_shows_ups_battery_and_self_test(open_page, boost):
     text = page.inner_text("#power")
     assert "Battery 27.3 V" in text and "self-test: never run" in text
     assert ("AVR boost on" in text) is boost
+
+
+@pytest.mark.parametrize("volts, level", [(25.8, "warn"), (25.9, "ok")])
+def test_power_card_colours_a_weak_charged_battery(open_page, volts, level):
+    """Review PR #16 r4743857528: same rule as the power_battery_v issue (PCM-POWER-002)."""
+    ups = {"at": 1.0, "input_v": 119, "output_v": 119, "load_pct": 21, "watts": 218,
+           "max_watts": 1000, "nominal_v": 120, "low_v": 100, "high_v": 139, "runtime_s": 2275,
+           "on_mains": True, "discharging": False, "battery_v": volts, "battery_nominal_v": 24.0,
+           "charging": False, "fully_charged": True, "boost": False, "overload": False,
+           "test": 1, "va": 222}
+
+    def alter(route):
+        resp = route.fetch()
+        data = json.loads(resp.text())
+        if data:
+            data["power"]["ups"] = ups
+        route.fulfill(response=resp, body=json.dumps(data))
+
+    page = open_page(setup=lambda p: p.route(BASE + "/api/now", alter))
+    page.wait_for_selector("#power [data-bat]", timeout=10000)
+    assert page.get_attribute("#power [data-bat]", "data-bat") == level

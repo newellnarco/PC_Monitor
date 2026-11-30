@@ -1065,3 +1065,13 @@ sends status changes faster than 0.25 s polling sees them.
   answers (PCM-READ-009). Test: `test_history_row_uses_one_view_of_librehardwaremonitor`;
   `test_history_rows_start_with_every_sensor` now runs isolated, with a fake ACPI zone and
   deadlines instead of sleeps (PCM-ISO-015).
+
+- 2026-11-30 (F21, PR #16 review): a failed UPS read drops any open switch to battery
+  (`UpsTransferWatch.reset`) instead of counting the gap as battery time; full readings feed the
+  same watcher as the status poll; when mains returns after a full reading taken on battery,
+  `input_v` is cleared until the next reading (`input_v_on_mains`); the transfer clock is
+  `server._now` so tests run on a fake clock; the Power card colours a weak charged battery with
+  the same rule as `power_battery_v`. Tests: the new cases in `tests/unit/test_ups_alerts.py`,
+  `tests/integration/test_ups_alerts_loop.py` and
+  `test_power_card_colours_a_weak_charged_battery` (ledger PCM-POWER-002 to 005, PCM-ISO-016,
+  PCM-CICHECK-007).

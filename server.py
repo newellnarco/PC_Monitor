@@ -434,8 +434,9 @@ def ups_read(hid, dev):
             load_pct=rep(0x13)[1], watts=word(rep(0x19)), max_watts=word(rep(0x18)),
             nominal_v=rep(0x0e)[1], low_v=word(rep(0x10), 1), high_v=word(rep(0x10), 3),
             runtime_s=word(rep(0x08), 2), on_mains=bool(status & 1),
-            discharging=bool(status & 4))
+            discharging=bool(status & 4), input_v_on_mains=bool(status & 1))
         ups_state.update(parse_ups_extras(rep))
+        _ups_note_status(status, ups_state["input_v"])
     except Exception:
         try:
             dev.close()
@@ -484,6 +485,11 @@ class UpsTransferWatch:
     def __init__(self):
         self.start, self.before, self.last_v = None, None, None
 
+    def reset(self):
+        """The UPS stopped answering: an open switch can't be confirmed, so drop it rather
+        than count the communication gap as time on battery."""
+        self.start = None
+
     def feed(self, status, input_v, t):
         on_mains = bool(status & 1)
         if not on_mains and self.start is None:
@@ -500,26 +506,36 @@ class UpsTransferWatch:
 
 
 _ups_watch = UpsTransferWatch()
+_now = time.time                    # the transfer clock; tests replace it
+
+
+def _ups_note_status(status, input_v):
+    """Feed one status observation (from a full or a status-only read) to the watcher."""
+    tr = _ups_watch.feed(status, input_v, _now())
+    if tr:
+        ups_transfers.append(tr)
 
 
 def _ups_watch_status(dev, seconds, sleep):
     """Read only the status report until the next full reading is due."""
-    if ups_state.get("on_mains"):
-        _ups_watch.last_v = ups_state.get("input_v")
     for _ in range(max(1, round(seconds / UPS_STATUS_EVERY))):
         sleep(UPS_STATUS_EVERY)
         try:
             status = dev.get_feature_report(0x0b, 8)[1]
         except Exception:
+            _ups_watch.reset()
             try:
                 dev.close()
             except Exception:
                 pass
             raise
-        tr = _ups_watch.feed(status, ups_state.get("input_v"), time.time())
-        if tr:
-            ups_transfers.append(tr)
-        ups_state["on_mains"], ups_state["discharging"] = bool(status & 1), bool(status & 4)
+        on_mains = bool(status & 1)
+        if on_mains and ups_state.get("input_v_on_mains") is False:
+            # the last full reading was taken on battery; its mains voltage is stale until
+            # the next one, so don't judge it (F21 review, PCM-POWER-005)
+            ups_state["input_v"] = None
+        _ups_note_status(status, ups_state.get("input_v"))
+        ups_state["on_mains"], ups_state["discharging"] = on_mains, bool(status & 4)
 
 
 def drain_ups_transfers():
@@ -579,6 +595,7 @@ def ups_loop(load_hid=None, sleep=time.sleep, passes=None):
             sleep(30)
         except Exception as e:
             _ups_error(f"read failed: {type(e).__name__}: {e}")
+            _ups_watch.reset()
             dev = None
             sleep(10)
 

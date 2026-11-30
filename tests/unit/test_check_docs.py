@@ -223,13 +223,36 @@ def test_ci_reruns_on_title_edit_and_ready_for_review():
 def test_ci_never_starts_by_itself():
     """Owner rule 2026-11-30: "no longer use github action minutes for CI. just do your own
     checks and then release." Only a manual start may run the workflow (ledger PCM-CI-001)."""
-    import re
     wf = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
-    m = re.search(r"^on:\s*\n((?:[ \t]+.*\n|\s*\n)*)", wf, re.M)
-    assert m, "workflow has no on: block"
-    triggers = {line.strip().rstrip(":") for line in m.group(1).splitlines()
-                if re.match(r"^  \S", line) and not line.strip().startswith("#")}
-    assert triggers == {"workflow_dispatch"}, triggers
+    assert ci_triggers(wf) == {"workflow_dispatch"}, ci_triggers(wf)
+
+
+def ci_triggers(wf):
+    """Event names under the top-level on: key. Comments and blank lines, indented or not,
+    don't end the block; only the next top-level key does (review PR #16 r4743857589)."""
+    import re
+    lines = wf.splitlines()
+    start = next(i for i, line in enumerate(lines) if re.match(r"^on:\s*(#.*)?$", line))
+    found = set()
+    for line in lines[start + 1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace():
+            break
+        if re.match(r"^  \S", line):
+            found.add(line.strip().split(":")[0])
+    return found
+
+
+@pytest.mark.parametrize("block, want", [
+    ("on:\n  workflow_dispatch:\njobs:\n", {"workflow_dispatch"}),
+    ("on:\n  workflow_dispatch:\n# Automatic events\n  push:\n    branches: [main]\njobs:\n",
+     {"workflow_dispatch", "push"}),
+    ("on:\n  workflow_dispatch:\n\n  # pull_request:\n  pull_request:\njobs:\n",
+     {"workflow_dispatch", "pull_request"}),
+])
+def test_trigger_reader_sees_past_comments(block, want):
+    assert ci_triggers(block) == want
 
 
 def test_title_check_fails_closed_without_coderabbit_config(repo):
