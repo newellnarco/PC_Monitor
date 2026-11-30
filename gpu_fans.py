@@ -160,7 +160,9 @@ class FanLoop:
             if self.api is not None and self.manual:
                 self.api.set_level(None)
                 self._say("fans back on driver auto")
-            self.manual = False
+                self.manual = False
+            # no write made: an unknown state (None) stays unknown, so the next pass that can
+            # read the coolers still puts manual fans back on auto (CodeRabbit PR #14)
         except Exception as e:      # noqa: BLE001 - best effort; the watchdog covers it
             self._say(f"could not put fans back on auto: {e}")
 

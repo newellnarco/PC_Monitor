@@ -1187,6 +1187,50 @@ def test_the_fan_line_shows_the_whole_message(open_page):
     assert page.is_visible("text=status -137)")
 
 
+def test_the_fan_message_fits_a_crowded_layout(crowded_app):
+    """CodeRabbit PR #14: on a small screen with long lists the fan line still shows in full."""
+    page = crowded_app
+    msg = "NVAPI fan control write needs administrator rights (status -137)"
+    state = dict(GPU_READY, fans={"mode": "auto", "pct": None, "hot": False, "error": msg, "coolers": []})
+    _gpu_routes(state, [])(page)
+    page.wait_for_function("document.getElementById('gfans').textContent.includes('status -137')", timeout=15000)
+    page.wait_for_timeout(1500)            # a layout pass after the card grew
+    hidden = page.evaluate("""() => { const e = document.getElementById('gfans'), c = e.closest('.card');
+      const r = e.getBoundingClientRect(), k = c.getBoundingClientRect();
+      return e.scrollWidth > e.clientWidth || r.bottom > k.bottom + 0.5 || r.right > k.right + 0.5; }""")
+    assert not hidden
+
+
+def test_the_power_supply_warning_without_card_limits(open_page):
+    """CodeRabbit PR #14: a failed card read (no limits) with a recent shut-off still shows the
+    warning and its button instead of throwing."""
+    page = open_page(setup=_gpu_routes(dict(GPU_NONE, performance_warning=True), []))
+    page.wait_for_selector("#gPsu", timeout=15000)
+    assert "Full GPU power" in page.text_content("#gmsgs")
+
+
+def test_the_power_supply_button_keeps_focus_and_reports_a_failed_save(open_page):
+    """CodeRabbit PR #14: the card is rebuilt every few seconds, so the button keeps keyboard
+    focus (PCM-LAYOUT-014); a save the server refuses is not reported as done."""
+    def settings(route):
+        if route.request.method == "POST":
+            return route.fulfill(status=400, content_type="application/json", body='{"error": "x"}')
+        return route.continue_()
+
+    def setup(page):
+        _gpu_routes(dict(GPU_READY, performance_warning=True), [])(page)
+        page.route(BASE + "/api/settings", settings)
+    page = open_page(setup=setup)
+    page.wait_for_selector("#gPsu", timeout=15000)
+    page.focus("#gPsu")
+    page.evaluate("loadGpu()")
+    page.wait_for_timeout(500)
+    assert page.evaluate("document.activeElement && document.activeElement.id") == "gPsu"
+    with page.expect_response(lambda r: "/api/settings" in r.url and r.request.method == "POST"):
+        page.click("#gPsu")
+    page.wait_for_function("document.getElementById('toast').textContent.includes('Could not save')", timeout=5000)
+
+
 def test_the_power_supply_button_saves_the_change(open_page):
     """PCM-GPU-019: the shut-off warning offers "I replaced the power supply", which saves the
     time; the real settings are not touched (the POST is answered here)."""

@@ -1923,3 +1923,43 @@ the branch is cut.
 | [Don't judge battery-time voltage as mains](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857565) | Yes, fixed | PCM-POWER-005 | `power-visibility` |
 | [Deterministic clock in the loop test](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857578) | Yes, fixed | PCM-ISO-016 | `test-isolation` |
 | [Trigger test must read past comments](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857589) | Yes, fixed | PCM-CICHECK-007 | `ci-check-accuracy` |
+
+## 2026-12-01: PCM-GPU-020 — a failed recovery marked unknown fans as "auto"
+- **Family:** `gpu-controls`
+- **Discovered:** CodeRabbit on PR #14 ([r4744299871](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299871)).
+- **Symptom:** none seen. Fans left manual by an earlier server, then three failed reads: `restore_auto` wrote nothing (state unknown) but still set the state to auto, so the first read that worked no longer put the fans back on auto.
+- **Root cause:** `manual = False` ran whether or not the auto write happened.
+- **Fix:** the state becomes auto only after the write; unknown stays unknown.
+- **Prevention:** integration `test_fans_left_manual_are_restored_after_reads_recover` (bounded, mutation-checked).
+- **Lesson:** record a state change only when the change was made.
+
+## 2026-12-01: PCM-PAGE-011 — the shut-off warning read card limits that can be missing
+- **Family:** `page-startup`
+- **Discovered:** CodeRabbit on PR #14 ([r4744299889](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889)).
+- **Symptom:** none seen. With the card unreadable (`limits` null) and a recent shut-off, the GPU card's render threw before showing anything.
+- **Fix:** the warning says "Full GPU power" when the limits are unknown and keeps its button.
+- **Prevention:** system `test_the_power_supply_warning_without_card_limits` (mutation-checked).
+- **Lesson:** every field a degraded answer can null needs a guard where it is read.
+
+## 2026-12-01: PCM-LAYOUT-015 — the power supply button lost keyboard focus on each refresh
+- **Family:** `layout-interaction` (same as PCM-LAYOUT-014)
+- **Discovered:** CodeRabbit on PR #14 ([r4744299889](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889), second part).
+- **Fix:** the GPU card puts focus back on `#gPsu` after rebuilding its messages.
+- **Prevention:** system `test_the_power_supply_button_keeps_focus_and_reports_a_failed_save` (mutation-checked).
+- **Lesson:** a new control in a refreshed area needs the same focus rule as its neighbours.
+
+## 2026-12-01: PCM-GPU-021 — the power supply button confirmed a save the server refused
+- **Family:** `gpu-controls`
+- **Discovered:** CodeRabbit on PR #14 ([r4744299904](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299904)).
+- **Fix:** the toast checks the response; a refused or failed save says the warning stays.
+- **Prevention:** the same system test as PCM-LAYOUT-015 (a 400 answer shows "Could not save").
+- **Lesson:** check `response.ok` before telling the person something was saved.
+
+## 2026-12-01: CodeRabbit findings index for PR #14
+| CodeRabbit finding (PR #14) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Keep the fan state unknown when recovery performs no reset](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299871) | Yes, fixed | PCM-GPU-020 | `gpu-controls` |
+| [Handle warnings when GPU limits are unavailable](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889) | Yes, fixed | PCM-PAGE-011 | `page-startup` |
+| [Preserve focus on the replacement button](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889) | Yes, fixed | PCM-LAYOUT-015 | `layout-interaction` |
+| [Check the save response before confirming success](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299904) | Yes, fixed | PCM-GPU-021 | `gpu-controls` |
+| [Add the required crowded-layout case](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299926) | Yes, test added (`test_the_fan_message_fits_a_crowded_layout`); no failure, so no entry | PCM-GPU-018 follow-up | `layout-interaction` |

@@ -887,9 +887,12 @@ function renderGpuCtl() {
   if (g && g.conflict.check_failed) m += gpuMsg('warn', 'Could not check whether ASUS GPU Tweak II starts at logon, so changes are paused. Trying again.');
   if (g && g.available && g.helper_disabled) m += gpuMsg('warn', 'The "PC Monitor GPU" task is turned off in Task Scheduler, so changes cannot be applied. Turn it back on there.');
   else if (g && g.available && !g.helper_ready) m += gpuMsg('', 'Changing the power limit needs administrator rights once: click Enable and approve the Windows prompt.');
-  if (g && g.performance_warning) m += `<div class="gmsg warn">${esc('This PC shut off hard in the last 30 days. Performance (' + g.limits.power_max + ' W) may trip the power supply again.')}<button class="chip" id="gPsu" title="Shut-offs before now stop counting toward this warning">I replaced the power supply</button></div>`;
+  // the card's limits may be unreadable while the warning still stands (CodeRabbit PR #14)
+  if (g && g.performance_warning) m += `<div class="gmsg warn">${esc('This PC shut off hard in the last 30 days. ' + (g.limits ? 'Performance (' + g.limits.power_max + ' W)' : 'Full GPU power') + ' may trip the power supply again.')}<button class="chip" id="gPsu" title="Shut-offs before now stop counting toward this warning">I replaced the power supply</button></div>`;
   if (g && g.result && !g.result.ok && g.result.error) m += gpuMsg('bad', 'Last change failed: ' + g.result.error);
+  const psuFocused = document.activeElement && document.activeElement.id === 'gPsu';
   $('gmsgs').innerHTML = m;
+  if (psuFocused && $('gPsu')) $('gPsu').focus();      // refreshed every few seconds (PCM-LAYOUT-014)
 }
 // the fan choices the manual controls offer: driver auto, the two preset curves, or a fixed %
 function fanChoice(fan, g) {
@@ -935,8 +938,9 @@ $('gSetup').onclick = () => postGpu('/api/gpu/setup');
 // shut-offs before a power supply change say nothing about the new one (PCM-GPU-019)
 $('gmsgs').addEventListener('click', async e => {
   if (!e.target.closest('#gPsu')) return;
-  await postSettings({psu_replaced_at: Date.now() / 1000});
-  toast('Earlier shut-offs no longer count toward the warning');
+  const r = await postSettings({psu_replaced_at: Date.now() / 1000}).catch(() => null);
+  toast(r && r.ok ? 'Earlier shut-offs no longer count toward the warning'
+                  : 'Could not save the power supply change; the warning stays');
   loadGpu();
 });
 const postSettings = body => fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});

@@ -1098,3 +1098,11 @@ sends status changes faster than 0.25 s polling sees them.
   `tests/integration/test_ups_alerts_loop.py` and
   `test_power_card_colours_a_weak_charged_battery` (ledger PCM-POWER-002 to 005, PCM-ISO-016,
   PCM-CICHECK-007).
+
+*Changes 2026-12-01 (F20, CodeRabbit on PR #14):* the fan loop marks the fans "auto" only after
+writing it; the shut-off warning works without card limits; the power supply button keeps
+keyboard focus across refreshes and only confirms a save the server accepted; the fan message is
+checked in the crowded layout too. Tests: `test_fans_left_manual_are_restored_after_reads_recover`,
+`test_the_power_supply_warning_without_card_limits`,
+`test_the_power_supply_button_keeps_focus_and_reports_a_failed_save`,
+`test_the_fan_message_fits_a_crowded_layout`.

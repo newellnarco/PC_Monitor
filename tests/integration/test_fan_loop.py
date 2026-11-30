@@ -12,9 +12,9 @@ CURVE = {"mode": "curve", "curve": [[50, 40], [60, 60], [70, 80], [78, 100]]}
 
 
 class FakeNvapi:
-    def __init__(self, fail_after=None, start_manual=False, writes_fail=False):
+    def __init__(self, fail_after=None, start_manual=False, writes_fail=False, status_fails=0):
         self.levels, self.calls, self.fail_after = [], 0, fail_after
-        self.start_manual, self.writes_fail = start_manual, writes_fail
+        self.start_manual, self.writes_fail, self.status_fails = start_manual, writes_fail, status_fails
 
     def set_level(self, pct):
         self.calls += 1
@@ -25,6 +25,9 @@ class FakeNvapi:
         self.levels.append(pct)
 
     def status(self):
+        if self.status_fails > 0:
+            self.status_fails -= 1
+            raise OSError("NVAPI fan status failed (status -6)")
         last = self.levels[-1] if self.levels else (50 if self.start_manual else None)
         return [{"id": i, "rpm": 0, "level": last or 0, "min": 30, "max": 100,
                  "manual": last is not None} for i in (1, 2)]
@@ -74,6 +77,23 @@ def test_fans_left_manual_are_put_back_on_auto(make):
     loop.step()
     loop.step()
     assert api.levels == [None]
+
+
+def test_fans_left_manual_are_restored_after_reads_recover(make):
+    """CodeRabbit PR #14: three failed reads end in restore_auto, which writes nothing while the
+    fan state is unknown. It must stay unknown, so the first read that works still finds the
+    manual fans and puts them on auto."""
+    api = FakeNvapi(start_manual=True, status_fails=3)
+    loop, _ = make({"mode": "auto"}, iter(lambda: 40, None), api)
+    sleeps = []
+
+    def sleep(s):
+        sleeps.append(s)
+        if api.levels or len(sleeps) > 20:      # bounded, so a regression fails, not hangs
+            loop.stop_event.set()
+    loop.sleep = sleep
+    loop.run()
+    assert 30 in sleeps and api.levels == [None]
 
 
 def test_fixed_level_has_a_floor(make):
