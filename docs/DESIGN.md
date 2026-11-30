@@ -1161,6 +1161,9 @@ What is on the PC (checked 2026-11-30):
   clicks "Use this count", which saves `zone_sizes`. `test_leds` is applied but never saved.
   Too high a count is harmless (the extra data goes nowhere); too low leaves the end dark.
 - Tests point the server at another SDK port with `PC_MONITOR_OPENRGB_PORT`.
+- *Change 2026-11-30:* the connect itself times out after 0.5 s (`CONNECT_TIMEOUT`); reads
+  keep 2 s. Windows waits about 2 s before refusing a closed port, which made the lighting
+  read slow enough to time out on a busy PC (ledger PCM-READ-010).
 - **Card "Lighting"**: effect list (from what the board reports), color picker with a few
   swatches, brightness and speed sliders (shown only when the effect has them), an Off
   button, and "ARGB LEDs on JRAINBOW1" (number, 0 to 200). It shows "OpenRGB isn't running"

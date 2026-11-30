@@ -22,6 +22,10 @@ import time
 HOST = "127.0.0.1"
 PORT = 6742
 TIMEOUT = 2.0
+# Connecting to a closed port on Windows waits about 2 s (it retries the refused SYN), so a
+# missing OpenRGB would hold every lighting read that long. OpenRGB on this PC answers a
+# connect in milliseconds, so give up on the connect much sooner (ledger PCM-READ-010).
+CONNECT_TIMEOUT = 0.5
 CLIENT_NAME = "PC Monitor"
 # Highest SDK protocol version this client parses. OpenRGB answers with the lower of its
 # own version and this one, and then sends controller data in that version's layout.
@@ -208,14 +212,16 @@ def parse_controller(data, version):
 class Client:
     """One connection to OpenRGB. Not thread safe; RgbService serializes calls."""
 
-    def __init__(self, host=HOST, port=PORT, timeout=TIMEOUT):
+    def __init__(self, host=HOST, port=PORT, timeout=TIMEOUT, connect_timeout=CONNECT_TIMEOUT):
         self.host, self.port, self.timeout = host, port, timeout
+        self.connect_timeout = min(connect_timeout, timeout)
         self.sock = None
         self.version = 0
 
     def connect(self):
         try:
-            self.sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+            self.sock = socket.create_connection((self.host, self.port),
+                                                 timeout=self.connect_timeout)
         except OSError as exc:
             raise OpenRGBError("OpenRGB is not running (%s)" % exc) from None
         self.sock.settimeout(self.timeout)

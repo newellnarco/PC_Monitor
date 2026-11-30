@@ -2061,3 +2061,25 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-INPUT-006 | A refused POST was answered without reading its body |
+
+## 2026-11-30: PCM-READ-010 — the lighting read waited 2 s or more when OpenRGB was missing
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, full suite on the Office PC for PR #15 after merging main:
+  `test_lighting_card_says_when_openrgb_is_not_running` saw "Could not read the lighting
+  (no answer)" and the page logged `Lighting read failed: no answer`.
+- **Symptom:** with nothing on the OpenRGB port, `/api/rgb` took 2 s per connect on Windows,
+  and a read queued behind the 30 s watcher's own attempt took 4 s or more. On a busy PC that
+  passed the page's 8 s limit, so the card said the read failed instead of "OpenRGB isn't
+  running". Linux refuses a closed port at once, so the sandbox run passed.
+- **Root cause:** the connect used the 2 s read timeout; Windows retries a refused SYN on
+  localhost for about 2 s before giving up.
+- **Fix:** `CONNECT_TIMEOUT = 0.5` for the connect only (OpenRGB on this PC answers in
+  milliseconds); reads keep 2 s.
+- **Prevention:** `test_connect_gives_up_fast_when_openrgb_is_missing` checks the timeout the
+  connect is given, so it fails on any OS. Mutation-checked: with the old connect it fails.
+- **Lesson:** a probe of a local service that may be absent needs its own short connect
+  timeout; Windows doesn't fail fast on a closed port.
+
+| Id | Entry |
+|---|---|
+| PCM-READ-010 | The lighting read waited 2 s or more when OpenRGB was missing |

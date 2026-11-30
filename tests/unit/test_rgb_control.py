@@ -151,3 +151,18 @@ def test_count_aid_lights_only_the_first_n_argb_leds():
 def test_count_aid_refuses_bad_counts(n):
     with pytest.raises(ValueError):
         r.validate({"test_leds": n}, board())
+
+
+def test_connect_gives_up_fast_when_openrgb_is_missing(monkeypatch):
+    """PCM-READ-010: on Windows a connect to a closed port waits ~2 s before failing, which
+    held every lighting read (and the page's read timed out on a busy PC). The connect
+    itself must use the short CONNECT_TIMEOUT, whatever the read timeout is."""
+    seen = []
+
+    def fake_connect(addr, timeout=None):
+        seen.append(timeout)
+        raise TimeoutError("timed out")
+    monkeypatch.setattr(r.socket, "create_connection", fake_connect)
+    for svc in (r.RgbService(None), r.RgbService(None, timeout=5.0)):
+        assert not svc.status()["available"]
+    assert seen and all(t <= 0.5 for t in seen), seen
