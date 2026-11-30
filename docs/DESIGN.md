@@ -835,3 +835,12 @@ PCM-GPU-004). Tests: integration `test_a_listing_that_fails_blocks_changes`,
 `test_a_running_helper_never_reads_a_choice_whose_start_failed`; unit
 `test_task_states_reads_the_full_listing` and the two request-lock tests. Not yet covered: the
 lock against the Office PC's real `ProgramData` permissions.
+
+*Changes 2026-11-30 (F20, PCM-GPU-011, PCM-GPU-006 follow-up):* the admin-only check moved to
+`gpu_acl.ps1`. Setup gives anything under the Python folder owned by someone else to
+Administrators, changing only the owner and logging each change. It then refuses unless every
+item (folder, `pythonw.exe`, standard library, DLLs, site-packages) is writable only by
+administrators, and refuses links. Both tasks run `pythonw -I -B`. Tests: Windows-only
+`tests/system/test_gpu_windows.py` (ACL tree cases on throwaway folders; Queue against a
+throwaway scheduled task, with an IgnoreNew control). Not yet covered: person-owned cache files
+created by other elevated Python runs after setup.

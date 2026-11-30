@@ -3646,3 +3646,7 @@ change what it checks (`edited`, `ready_for_review`).
   "could not ask", use a different query.
 - A lock that protects a file read by another process is a file lock both processes take.
 - A file shared by an elevated and a non-elevated process is opened with the least access that works.
+- Check everything an elevated process loads (each file, owner and write rules), not only the
+  folder that holds it; an owner can always make itself a writer (PCM-GPU-011).
+- A scheduler setting is tested against the scheduler, with a control run that shows the test
+  can tell the wrong setting apart (PCM-GPU-006 follow-up).

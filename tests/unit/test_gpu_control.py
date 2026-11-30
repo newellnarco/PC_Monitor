@@ -124,8 +124,9 @@ def test_the_elevated_helper_runs_isolated_from_admin_only_python():
     (-I), and setup refuses a Python folder that non-administrators can change. The ACL
     check itself was run on the Office PC (C:\\Python314 passes, per-user Pythons fail)."""
     s = _setup_script()
-    assert s.count("-Argument ('-I \"{0}\"") == 2          # apply and watchdog
-    check, register = s.index("Test-AdminOnlyFolder (Split-Path $Pythonw)"), s.index("Register-ScheduledTask")
+    assert s.count("-Argument ('-I -B \"{0}\"") == 2       # apply and watchdog; -B: no new .pyc
+    assert s.index("Repair-AdminOnlyOwners (Split-Path $Pythonw)") < s.index("Test-AdminOnlyTree (Split")
+    check, register = s.index("Test-AdminOnlyTree (Split-Path $Pythonw)"), s.index("Register-ScheduledTask")
     assert check < register, "the folder check must run before any task is registered"
 
 

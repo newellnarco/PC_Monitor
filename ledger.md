@@ -1281,3 +1281,44 @@ the branch is cut.
 | [Task query: block when absence isn't confirmed (helper)](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740404056) | Yes, fixed | PCM-GPU-008 | `gpu-controls` |
 | [Each helper doesn't read its own request](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395975) | Partly: the claim in PCM-GPU-004 was wrong and is corrected; per-request delivery is not wanted (latest wins) | PCM-GPU-004 correction | `gpu-controls` |
 | [Active helper reads during a failed dispatch](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740416556) | Yes, fixed | PCM-GPU-009 | `gpu-controls` |
+
+## 2026-11-30: PCM-GPU-011 — the admin-only check looked at the Python folder, not what is in it
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740440326](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740440326)),
+  then confirmed on the Office PC: 17 `.pyc` files under `C:\Python314\Lib` (5,092 items) are
+  owned by the person. An owner can always change a file's permissions, so a program running
+  as the person could have replaced cached standard-library code that the elevated helper loads.
+- **Symptom:** setup would have accepted `C:\Python314` because the folder itself is admin-only.
+- **Root cause:** a child can carry its own ACL or owner, and `-I` doesn't stop system
+  site-packages, `.pth` files or `.pyc` caches being used. Windows makes the creator of a file its
+  owner, so an elevated Python run writes person-owned `.pyc` files.
+- **Fix:** `gpu_acl.ps1`. `Test-AdminOnlyTree` checks every item under the folder (owner and
+  write rules) and refuses links. Setup first runs `Repair-AdminOnlyOwners`, which gives items
+  owned by someone else to Administrators. It changes only the owner and logs each one. Both
+  tasks run `pythonw -I -B` so the helper never writes new cache files.
+- **Prevention:** Windows CI `tests/system/test_gpu_windows.py`: an admin-only tree passes; a
+  writable `pythonw.exe`, folder or file under it is refused (with a control showing the old
+  folder-only check passes it); a person-owned `.pyc` is repaired and then passes; repair
+  leaves a writable item refused; a link is refused. Unit: setup repairs before it checks, and
+  both tasks use `-I -B`. Checked on the Office PC (read-only, not elevated): after the 17
+  owners, nothing else fails and there are no links; the scan takes about 4 s.
+- **Not covered:** another elevated Python run after setup can create new person-owned cache
+  files. The helper doesn't re-check the tree at each run.
+- **Lesson:** check everything the elevated process loads, not the folder that holds it; an
+  owner is a writer.
+
+## 2026-11-30: PCM-GPU-006 follow-up — queueing is now tested against Task Scheduler itself
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740431660](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740431660)):
+  the earlier test only read the setup script's text.
+- **Prevention:** `test_a_change_saved_while_the_helper_runs_is_applied_after_it` (Windows CI)
+  registers a throwaway task with the settings exactly as `gpu_setup.ps1` builds them and a
+  fake helper. It starts the task, saves a new request while it runs, and starts it again. The
+  second run comes after the first and reads the newest request. Its control,
+  `test_the_queue_test_can_tell_a_dropped_start`, uses IgnoreNew and sees only one run, which
+  shows the test can tell the difference.
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (second follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Queue policy only checked as text](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740431660) | Yes, fixed (Windows test with a throwaway task) | PCM-GPU-006 follow-up | `gpu-controls` |
+| [Children of the Python folder can have their own ACLs](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740440326) | Yes, fixed (confirmed on the Office PC) | PCM-GPU-011 | `gpu-controls` |
