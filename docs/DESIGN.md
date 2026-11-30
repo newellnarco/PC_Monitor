@@ -962,3 +962,28 @@ Kernel-Power 41 query itself (F7, injected in tests).
   reason come from one copy of the UPS state. Tests: the PR #10 review tests in
   `tests/unit/test_readings_log.py` (ledger PCM-DATA-003, PCM-READ-003/004, PCM-ISO-012).
   Not yet covered: the write-through rename under a real power cut.
+- 2026-11-30 (F18): **all three temperature cards start at the same moment.** The person:
+  "not all card buffers are staying the same", with a screenshot taken a few minutes after the
+  app restarted: the GPU line started first, the CPU line about 13 s later, and the
+  Motherboard line started at about 82 °F and jumped to about 100 °F a minute later. Cause
+  (ledger PCM-READ-008): the GPU reading comes from nvidia-smi straight away, but the
+  CPU and the board's own "System" sensor come from LibreHardwareMonitor, which answers a few
+  seconds after the server starts (longer after a reboot). Until then the CPU series was empty
+  and the Motherboard series was filled from the Windows ACPI thermal zone, a different and
+  often frozen sensor, so its line stepped when the real sensor arrived. Design:
+  - The server doesn't add rows to the temperature history until LibreHardwareMonitor has
+    answered once, or 30 s after start (`LHM_WAIT`) if it never does. So all three series
+    start in the same row.
+  - Once the board's own sensor has been seen, the Motherboard temperature never falls back
+    to the ACPI zone: while LibreHardwareMonitor is down it shows as a gap, not as readings
+    from another sensor. Before the board sensor is seen (a PC without it), ACPI is used as
+    before. Issue detection still checks whichever motherboard reading there is.
+  - History lost on a restart is a separate matter, handled by the readings log (PR #10).
+  Tests: unit `test_motherboard_reading_never_mixes_sensors`,
+  `test_history_waits_for_librehardwaremonitor`; integration
+  `test_history_rows_start_with_every_sensor` (LibreHardwareMonitor answers 3 s late).
+- 2026-11-30 (F18, CodeRabbit review of PR #12): the sampler takes one copy of
+  LibreHardwareMonitor's state per pass, so a row can't mix readings from before and after it
+  answers (PCM-READ-009). Test: `test_history_row_uses_one_view_of_librehardwaremonitor`;
+  `test_history_rows_start_with_every_sensor` now runs isolated, with a fake ACPI zone and
+  deadlines instead of sleeps (PCM-ISO-015).

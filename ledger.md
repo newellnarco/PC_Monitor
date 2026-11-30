@@ -1677,3 +1677,80 @@ the branch is cut.
 | PCM-READ-003 | A failed Kernel-Power query read as "no power loss" |
 | PCM-READ-004 | UPS reading and its reason came from two reads |
 | PCM-ISO-012 | Test checks that could pass without the behaviour |
+
+## 2026-11-30: PCM-READ-008 — temperature cards started at different times, Motherboard line stepped
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, the person: "not all card buffers are staying the same", with a
+  screenshot taken a few minutes after the app restarted.
+- **Symptom:** the GPU line started first; the CPU line about 13 s later; the Motherboard line
+  started at about 82 °F and jumped to about 100 °F. (First filed as PCM-READ-003; renumbered on rebase
+  because PR #10 took that id.)
+- **Root cause:** the server added history rows from its first second. The GPU reading
+  (nvidia-smi) is there at once, but the CPU and board readings come from
+  LibreHardwareMonitor, which answers a few seconds later. Until then the CPU was empty and
+  the Motherboard series was filled from the ACPI thermal zone, a different sensor, so one
+  series showed two sensors with a step between them. The cards' buffers are the same; the
+  readings in them were not.
+- **Fix:** history rows start once LibreHardwareMonitor has answered (or after 30 s), so all
+  three series start in the same row. Once the board's own sensor has been seen, a missing
+  board reading is a gap, never the ACPI zone. The over-limit alert still uses any reading.
+- **Prevention:** unit `test_motherboard_reading_never_mixes_sensors`,
+  `test_history_waits_for_librehardwaremonitor`; integration
+  `test_history_rows_start_with_every_sensor` (LibreHardwareMonitor answers 3 s late, then
+  drops out). Mutation-checked: making `pick_board_temp` fall back to ACPI, or
+  `history_ready` always true, fails them.
+- **Lesson:** one series must come from one sensor; when a source substitutes for another,
+  say so (a gap) instead of splicing them.
+
+| Id | Entry |
+|---|---|
+| PCM-READ-008 | Temperature cards started at different times, Motherboard line stepped |
+
+## 2026-11-30: PCM-READ-009 — a history row could mix two views of LibreHardwareMonitor
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #12
+  ([r4743378509](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378509)).
+- **Symptom:** possible, not seen: if LibreHardwareMonitor answered after the sampler had read
+  the CPU and board values but before the history gate read its timestamp, the first row
+  would have no CPU and the ACPI zone as the board, which is what PCM-READ-008 set out to
+  prevent.
+- **Root cause:** the sampler read the shared `lhm_state` several times in one pass while the
+  LibreHardwareMonitor thread could update it in between.
+- **Fix:** the sampler copies `lhm_state` once per pass and uses only that copy.
+- **Prevention:** integration `test_history_row_uses_one_view_of_librehardwaremonitor`
+  simulates the in-between state (the "ok" read is stale while "at" is new). Before the fix
+  it wrote `[45.0, None, 27.0]` rows; after, every row has all three.
+- **Lesson:** a loop that reads state another thread writes takes one snapshot per pass.
+
+## 2026-11-30: PCM-ISO-015 — the new sampler test used the checkout, kept saved limits, and slept
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #12
+  ([r4743378527](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378527),
+  [r4743378536](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378536),
+  [r4743378549](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378549)).
+- **Symptom:** `test_history_rows_start_with_every_sensor` imported `server` from the checkout
+  (so `ACTIVE_FILE` and the readings folder pointed there), kept the developer's saved
+  `temp_targets` and `fan_ranges`, waited with fixed sleeps, and could pass without seeing
+  the dropout (a run of 38.0 rows met its check), or without telling a gap from the ACPI
+  fallback on a PC with no thermal zone.
+- **Root cause:** written before PR #9 and #10 added those settings and files, and copied an
+  older child-process pattern.
+- **Fix:** the child runs from its own copy of the app (and checks it imported that copy),
+  points every runtime file there, loads `FACTORY_SETTINGS`, fakes one ACPI zone at 27.0 °C so
+  a fallback is visible, and waits for each phase with a deadline: two passes before
+  LibreHardwareMonitor answers, three rows after, then a row with a gap.
+- **Prevention:** the rewritten test, mutation-checked: with `pick_board_temp` falling back
+  to ACPI it fails ("timed out waiting for a row after the dropout").
+- **Lesson:** new child-process tests start from the newest fixture (`CHILD`), not an old copy.
+
+| CodeRabbit finding (PR #12) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Read LibreHardwareMonitor state once per pass](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378509) | Yes, fixed | PCM-READ-009 | `read-status` |
+| [Import the child server from an isolated app copy](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378527) | Yes, fixed | PCM-ISO-015 | `test-isolation` |
+| [Reset all child settings from FACTORY_SETTINGS](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378536) | Yes, fixed | PCM-ISO-015 | `test-isolation` |
+| [Wait for sampler outcomes instead of fixed delays](https://github.com/newellnarco/PC_Monitor/pull/12#discussion_r4743378549) | Yes, fixed | PCM-ISO-015 | `test-isolation` |
+
+| Id | Entry |
+|---|---|
+| PCM-READ-009 | A history row could mix two views of LibreHardwareMonitor |
+| PCM-ISO-015 | The new sampler test used the checkout, kept saved limits, and slept |

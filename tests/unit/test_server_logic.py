@@ -316,3 +316,21 @@ def test_fixture_starts_from_factory_defaults_not_saved_settings(srv):
     assert srv.settings == FACTORY_SETTINGS
     assert srv.SETTINGS_FILE != srv.os.path.join(srv.HERE, "settings.json")
     assert srv.POWER_LOG_FILE != srv.os.path.join(srv.HERE, "power_log.jsonl")
+
+
+# ---- DESIGN.md F18 (2026-11-30): all three temperature series start together (PCM-READ-008)
+def test_motherboard_reading_never_mixes_sensors(srv):
+    pick = srv.pick_board_temp
+    assert pick(acpi=27.9, board=None, board_seen=False) == 27.9     # no board sensor: ACPI as before
+    assert pick(acpi=27.9, board=38.0, board_seen=False) == 38.0     # the board's own sensor wins
+    assert pick(acpi=27.9, board=38.0, board_seen=True) == 38.0
+    assert pick(acpi=27.9, board=None, board_seen=True) is None      # board seen before: a gap, not ACPI
+    assert pick(acpi=None, board=None, board_seen=False) is None
+
+
+def test_history_waits_for_librehardwaremonitor(srv):
+    ready = srv.history_ready
+    assert not ready(now=100.0, started=95.0, lhm_at=0.0)            # LHM hasn't answered yet
+    assert ready(now=100.0, started=95.0, lhm_at=99.5)               # it has
+    assert not ready(now=100.0, started=100.0 - srv.LHM_WAIT + 1, lhm_at=0.0)
+    assert ready(now=100.0, started=100.0 - srv.LHM_WAIT, lhm_at=0.0)   # gave up waiting
