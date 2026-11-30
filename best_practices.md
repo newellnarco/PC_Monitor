@@ -3593,7 +3593,7 @@ change what it checks (`edited`, `ready_for_review`).
 - A card is never smaller than its content: width at least `CARD_W`, a chosen height is a
   minimum, and only the graph card has a fixed height (at least `TEMP_MIN_H`).
 
-### `process` (addition, 2026-11-30, PCM-PROC-003)
+### `process` (addition, 2026-11-30, PCM-PROC-004)
 - In a folder another session may share, read `git diff` for hunks you didn't write before
   staging; parallel work belongs in its own worktree.
 

@@ -321,6 +321,30 @@ isn't checked against the fleet's copy automatically (CI here can't read the oth
 - 2026-11-29: F12: `PC_MONITOR_DEBUG_PORT` (environment, unset normally) turns on WebView2's
   DevTools port through pywebview's `REMOTE_DEBUGGING_PORT` setting, for the real-window tests
   (ledger PCM-ISO-004).
+- 2026-11-30: **F11 change: a moved card stays where it is dropped.** Why: after PR #4 the
+  person reported that dragging a card "starts to move it or not let me at all and then it
+  snaps back" (ledger PCM-LAYOUT-004). Two rules caused it: after every move, and on every
+  1-second update, each card slid up and left until it met a neighbour, so a card dropped in
+  open space slid back; and a move that would make the cards wider than the screen, or taller
+  while they still fit, was undone outright. New design for the manual layout:
+  - Cards stay exactly where they are put (snapped to 10 px). The only thing that moves other
+    cards is overlap: a card that would overlap another is pushed straight down below it,
+    keeping the gap. Nothing slides up or left by itself.
+  - A move or resize is never refused. It is clamped instead: a card can't go past the left
+    or top edge or past the right edge of the screen, and a card can't be made wider than the
+    space to the screen's right edge. Moving lower is allowed; if the cards get taller than
+    the screen, the window scrolls.
+  Tests (real window and browser stand-in): `test_real_window_dropped_card_stays_put`,
+  `test_card_dropped_in_open_space_stays_put`, `test_card_dragged_past_the_edge_stops_at_it`.
+- 2026-11-30: F10 Fans card: each row shows the fan's name only (the "· motherboard" /
+  "· video card" suffix is gone; the name says what the fan is). Test:
+  `test_fan_rows_show_the_name_only` (ledger PCM-LAYOUT-005).
+- 2026-11-30: F10 Video card: the VRAM tile moves to the first slot of the second row and
+  shows used/total, e.g. "5.0/24.0" (the total in smaller, dimmer type). That row's columns are
+  1.5 : 1 : 1 : 1 so the widest value, "24.0/24.0", fits without being cut off or running
+  into Hot spot. The footer line "VRAM x of y GB · fan duty n%" is removed: VRAM is in the
+  tile and fan speed is in the Fan tile and on the Fans card. The VRAM bar stays. Test:
+  `test_video_card_vram_tile` with the widest values (24.0/24.0 GB, 212 °F, 3500 RPM).
 
 ## F17. Motherboard card (added 2026-11-30)
 

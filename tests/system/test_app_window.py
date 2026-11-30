@@ -117,6 +117,17 @@ def page(app_window):
         yield pg
         b.close()
 
+# Counts the page's completed updates (each one rewrites the status line), so a test can wait
+# for real layout passes instead of a timer (CodeRabbit PR #6).
+COUNT_UPDATES = """() => { window.__updates = 0;
+  new MutationObserver(() => window.__updates++).observe(document.getElementById('status'),
+    {childList: true, characterData: true, subtree: true}); }"""
+
+
+def wait_updates(page, n=2, timeout=10000):
+    page.wait_for_function(f"window.__updates >= {n}", timeout=timeout)
+
+
 
 def _drag(page, box, dx, dy, release=True):
     x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
@@ -171,5 +182,22 @@ def test_real_window_resizes_and_cards_move(page):
                 time.sleep(0.1)
             changes.append((g0["width"], g1["width"]))
         assert any(a != b for a, b in changes), f"window width never changed: {changes}"
+    finally:
+        page.click("#bEdit")
+
+
+def test_real_window_dropped_card_stays_put(page):
+    """PCM-LAYOUT-004: a card dropped in open space slid back ("snaps back")."""
+    page.click("#bEdit")
+    try:
+        page.evaluate("window.scrollTo(0, 0)")
+        card = page.locator('[data-card="power"]')
+        start = card.bounding_box()
+        page.evaluate(COUNT_UPDATES)
+        _drag(page, page.locator('[data-card="power"] h2 .t').bounding_box(), 0, 250)
+        # two 1-second updates re-run the layout; the card must still be where it was dropped
+        wait_updates(page)            # two completed 1-second updates after the drop
+        end = card.bounding_box()
+        assert abs(end["y"] - (start["y"] + 250)) <= 15, f"card snapped back: {start} -> {end}"
     finally:
         page.click("#bEdit")

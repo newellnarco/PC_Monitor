@@ -123,6 +123,9 @@
   /* equal fixed-fraction columns: a value changing width can't push its neighbours */
   .stats { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:8px; }
   .stat .lbl { color:var(--dim); font-size:11px; white-space:nowrap; }
+  /* Video card second row: VRAM (used/total) gets the wider first column, so "24.0/24.0" fits */
+  .stats.vramrow { grid-auto-flow:row; grid-template-columns:1.5fr 1fr 1fr 1fr; }
+  .big small.of { font-size:14px; font-weight:400; color:var(--dim); }
   .sub { color:var(--dim); font-size:12px; margin-top:6px; white-space:nowrap; overflow:hidden;
          text-overflow:ellipsis; }
   .pill { display:flex; align-items:center; gap:8px; font-size:17px; white-space:nowrap; font-weight:600; }
@@ -334,14 +337,13 @@ function render(d) {
          ${stat('Clock', n(g.clock), 'MHz')}
          ${stat('Power', n(g.power), 'W')}
        </div>
-       <div class="stats" style="margin-top:8px">
+       <div class="stats vramrow" style="margin-top:8px">
+         ${stat('VRAM', `${(g.mem_used/1024).toFixed(1)}<small class="of">/${(g.mem_total/1024).toFixed(1)}</small>`, 'GB')}
          ${stat('Hot spot', hot == null ? '–' : n(hot), '°F', hot == null ? '' : tempColor(hot))}
          ${stat('Memory', mj == null ? '–' : n(mj), '°F', mj == null ? '' : tempColor(mj))}
          ${stat('Fan', rpm == null ? '–' : n(rpm), 'RPM')}
-         ${stat('VRAM', (g.mem_used/1024).toFixed(1), 'GB')}
        </div>
-       <div class="bar"><i style="width:${g.mem_total ? g.mem_used/g.mem_total*100 : 0}%;background:var(--gpu)"></i></div>
-       <div class="sub">VRAM ${(g.mem_used/1024).toFixed(1)} of ${(g.mem_total/1024).toFixed(1)} GB · fan duty ${n(g.fan_pct)}%</div>`;
+       <div class="bar"><i style="width:${g.mem_total ? g.mem_used/g.mem_total*100 : 0}%;background:var(--gpu)"></i></div>`;
   } else {
     $('gpu').innerHTML = `<div class="sub">No reading from nvidia-smi.</div>`;
   }
@@ -370,7 +372,7 @@ function render(d) {
   const fanRows = d.fans.filter(x => x.rpm > 0 || x.pct != null || /pump|cpu fan/i.test(x.name));
   const unused = d.fans.length - fanRows.length;
   let f = fanRows.length ? `<table>${fanRows.map(x =>
-      `<tr><td>${esc(x.name)}<span style="color:var(--dim)"> · ${esc(/nvidia|geforce/i.test(x.hw) ? 'video card' : 'motherboard')}</span></td>
+      `<tr><td>${esc(x.name)}</td>
        <td class="r">${[x.rpm != null ? n(x.rpm) + ' RPM' : null, x.pct != null ? n(x.pct) + ' %' : null].filter(Boolean).join(' · ')}${(x.rpm ?? x.pct) === 0 ? ' (stopped)' : ''}</td></tr>`).join('')}</table>` : '';
   if (unused) f += `<div class="note">${unused} motherboard fan header${unused > 1 ? 's' : ''} reporting 0 RPM (nothing connected, or no speed signal).</div>`;
   if (d.lhm && !d.fans.some(x => !/nvidia|radeon|geforce/i.test(x.hw)))
@@ -662,10 +664,10 @@ function layout() {
     items.push({c, id: c.dataset.card, x: r.x, y: r.y, w: r.w});
   }
   for (const it of items) it.h = it.c.offsetHeight;
-  // 2) manual layout: cards never overlap and always sit exactly GAP apart. They are
+  // 2) manual layout: cards stay where the person put them and never overlap. They are
   //    settled top to bottom (the one being dragged first, left where the pointer has it):
-  //    a card that would land on another drops below it, then every card slides up and
-  //    left until it meets the board edge or a neighbour, leaving the same buffer everywhere.
+  //    a card that would land on another is pushed straight down below it, GAP apart.
+  //    Nothing slides up or left by itself (that made a dropped card snap back, PCM-LAYOUT-004).
   if (manual) {
     items.sort((a, b) => (b.id === draggingId) - (a.id === draggingId) || a.y - b.y || a.x - b.x);
     const done = [];
@@ -675,10 +677,6 @@ function layout() {
       for (let moved = true; moved; ) {
         moved = false;
         for (const p of done) if (xHit(it, p) && yHit(it, p)) { it.y = p.y + p.h + GAP; moved = true; }
-      }
-      if (it.id !== draggingId) {
-        it.y = Math.max(0, ...done.filter(p => xHit(it, p) && p.y + p.h <= it.y).map(p => p.y + p.h + GAP));
-        it.x = Math.max(0, ...done.filter(p => yHit(it, p) && p.x + p.w <= it.x).map(p => p.x + p.w + GAP));
       }
       done.push(it);
     }
@@ -716,24 +714,24 @@ function dragger(handle, card, onMove) {
   });
   handle.addEventListener('pointermove', e => {
     if (!st) return;
-    const r = prefs.layout[card.dataset.card], before = {...r};
-    // how far the cards stick out past the screen, across and down
-    const over = () => APP ? [Math.max(0, $('board').offsetWidth + 2*PAD - screen.availWidth),
-                              Math.max(0, $('board').offsetHeight - roomH())] : [0, 0];
-    const was = over();
+    const r = prefs.layout[card.dataset.card];
     onMove(r, st, e.clientX - st.px, e.clientY - st.py);
+    // Never refuse a move or resize: keep it inside the screen's width instead. Lower is
+    // fine; if the cards get taller than the screen, the window scrolls.
+    // A resize stops at the screen's right edge (the card stays put); a move stops the whole
+    // card at the edge.
+    const right = APP ? screen.availWidth - 2*PAD : Infinity;
+    if (handle.classList.contains('rs')) r.w = Math.max(CARD_W, Math.min(r.w, right - r.x));
+    else r.x = Math.max(0, Math.min(r.x, right - r.w));
     layout();
-    // The cards may not grow wider than the screen, nor taller than it while they fit; once
-    // they are taller than the screen the window scrolls, so height is no longer the limit.
-    // A layout that is already too wide may still be rearranged, if it gets no wider.
-    const now = over();
-    if (now[0] > was[0] || (now[1] > was[1] && was[1] === 0)) { Object.assign(r, before); layout(); }
   });
   const end = () => {
     if (!st) return;
-    st = null; draggingId = null;
-    // keep what is on screen: cards that were nudged out of the way stay where they ended up
-    layout();                                  // settle the released card too
+    st = null;
+    // keep what is on screen: the dropped card keeps its spot (it still has priority here),
+    // and cards that were pushed out of its way stay where they ended up
+    layout();
+    draggingId = null;
     for (const c of cards) if (!isHidden(c) && prefs.layout[c.dataset.card]) {
       prefs.layout[c.dataset.card].x = c.offsetLeft; prefs.layout[c.dataset.card].y = c.offsetTop;
     }
