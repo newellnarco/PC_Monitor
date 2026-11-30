@@ -23,7 +23,7 @@ APP_FILES = sorted(n for n in os.listdir(ROOT) if n.endswith((".py", ".ps1")) or
 PORT = int(os.environ.get("PC_MONITOR_PORT", 8765))   # set to test beside a running install
 BASE = f"http://127.0.0.1:{PORT}"
 TEMP_CARDS = ("temp_gpu", "temp_cpu", "temp_board")     # DESIGN.md F18 (was one "temps" card)
-CARDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo") + TEMP_CARDS
+CARDS = ("issues", "power", "net", "cpu", "gpu", "gpuctl", "mem", "fans", "mobo") + TEMP_CARDS
 
 FAKE_PYWEBVIEW = """
 window.__calls = [];
@@ -987,3 +987,74 @@ def test_old_temps_layout_shows_three_cards_without_overlap(server, browser, res
     finally:
         ctx.close()
     assert not errors, errors
+
+
+# ------------------------------------------------ GPU controls card (DESIGN.md F20)
+GPU_READY = {
+    "available": True, "error": None, "helper_ready": True,
+    "limits": {"power_min": 100.0, "power_max": 450.0, "power_default": 450.0, "clock_max": 2100.0},
+    "now": {"power_limit": 180.0},
+    "conflict": {"gputweak_running": False, "gputweak_autostart": False},
+    "presets": {
+        "silent": {"power_w": 300, "clock_cap": 1700, "fan": {"mode": "curve", "curve": [[60, 30], [85, 100]]}},
+        "gaming": {"power_w": 350, "clock_cap": None, "fan": {"mode": "auto"}},
+        "performance": {"power_w": 450, "clock_cap": None, "fan": {"mode": "curve", "curve": [[50, 40], [78, 100]]}},
+        "default": {"power_w": "default", "clock_cap": None, "fan": {"mode": "auto"}}},
+    "request": {"preset": "silent"}, "result": {"ok": True}, "performance_warning": False}
+
+
+def _gpu_routes(state, posts):
+    """Serve /api/gpu from `state` and record the page's POSTs (the real card is never touched)."""
+    def handle(route):
+        req = route.request
+        if req.method == "POST":
+            posts.append((req.url.split("/api/")[1], json.loads(req.post_data or "{}")))
+            return route.fulfill(status=200, content_type="application/json", body='{"request": {}}')
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(state))
+    return lambda page: page.route(BASE + "/api/gpu**", handle)
+
+
+def test_gpu_card_without_an_nvidia_card_says_so(open_page):
+    page = open_page()
+    page.wait_for_function("!document.querySelector('#gpuctl .sub').textContent.startsWith('Reading')", timeout=15000)
+    assert "NVIDIA" in page.text_content("#gpuctl .sub")
+    assert page.locator("#gpresets button").count() == 0
+    assert page.locator("#gPower").is_disabled() and page.locator("#gApply").is_disabled()
+
+
+def test_gpu_presets_and_manual_controls(open_page):
+    posts = []
+    page = open_page(setup=_gpu_routes(GPU_READY, posts))
+    page.wait_for_selector('#gpresets [data-preset="gaming"]:not([disabled])', timeout=15000)
+    assert page.text_content("#gpupreset") == "Silent"
+    assert page.locator('#gpresets .on').get_attribute("data-preset") == "silent"
+    assert page.input_value("#gPower") == "300" and page.text_content("#gClockV") == "1700 MHz"
+    assert "180 W" in page.text_content("#gpuctl .sub")
+    page.click('#gpresets [data-preset="gaming"]')
+    page.wait_for_function("document.querySelectorAll('.toast, #toast').length >= 0")
+    page.wait_for_timeout(300)
+    assert posts[-1] == ("gpu", {"preset": "gaming"})
+    page.fill("#gPower", "320")               # range inputs accept fill and fire input
+    page.locator("#gPower").dispatch_event("input")
+    assert page.text_content("#gpupreset") == "Custom" and page.is_enabled("#gApply")
+    page.click("#gApply")
+    page.wait_for_timeout(300)
+    assert posts[-1] == ("gpu", {"power_w": 320, "clock_cap": 1700, "fan": {"mode": "auto"}})
+
+
+def test_gpu_tweak_conflict_and_setup_states(open_page):
+    posts = []
+    state = dict(GPU_READY, conflict={"gputweak_running": False, "gputweak_autostart": True})
+    page = open_page(setup=_gpu_routes(state, posts))
+    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
+    assert "GPU Tweak II" in page.text_content("#gmsgs")
+    assert page.locator('#gpresets [data-preset="gaming"]').is_disabled()
+    assert page.locator("#gPower").is_disabled()
+    page.context.close()
+    state = dict(GPU_READY, helper_ready=False, performance_warning=True)
+    page = open_page(setup=_gpu_routes(state, posts))
+    page.wait_for_selector("#gSetup:visible", timeout=15000)
+    assert "administrator" in page.text_content("#gmsgs") and "shut off hard" in page.text_content("#gmsgs")
+    page.click("#gSetup")
+    page.wait_for_timeout(300)
+    assert posts[-1] == ("gpu/setup", {})

@@ -575,3 +575,99 @@ Not yet covered: the orphan clean-up against a real `nvidia-smi` (CI runners hav
   with; another interval, format or extra argument is left alone. Tests that run the app from a
   folder copy every root module (`APP_FILES`), and the child-process test runs from such a copy
   with factory settings (ledger PCM-INST-004, PCM-ISO-008).
+
+## F20. GPU controls: one-click presets and manual settings (added 2026-11-30)
+The person asked (2026-11-30): "There is an RTX GPU app on my pc. can you connect into that to
+allow for adjustments on GPU?", then chose "Everything, including fans" and added: "if you can
+give me similar ability to one-click for best config for each, and manual controls."
+
+The app on the PC is ASUS GPU Tweak II 2.3.8. It has no API or command line, so PC Monitor
+controls the GPU itself and takes over from GPU Tweak II (whose logon start is turned off only
+with the person's OK). Card: NVIDIA RTX 3090 Ti reference board, driver 621.40.
+
+What can be controlled, and how (checked on the Office PC 2026-11-30, read-only):
+| Setting | Range on this card | Method | Admin? |
+|---|---|---|---|
+| Power limit | 100 to 450 W, default 450 | `nvidia-smi -pl <W>` | yes |
+| GPU clock cap | 210 to 2100 MHz max | `nvidia-smi -lgc 210,<MHz>`, reset `-rgc` | yes |
+| Fans (2 coolers) | 30 to 100 %, or driver auto | NVAPI `ClientFanCoolersSetControl` (0xA58971A5), the call LibreHardwareMonitor uses | reads: no; writes: to be checked on first use |
+Not in scope: clock and memory **offsets** (overclocking, GPU Tweak's "+400 MHz memory"). They
+need undocumented NVAPI P-state calls; can be added later as its own feature.
+
+### Presets (one click)
+| Preset | Power limit | Clock cap | Fans |
+|---|---|---|---|
+| Silent | 300 W | 1700 MHz | Quiet curve: 30 % up to 60 °C, 45 % at 70, 65 % at 80, 100 % at 85 |
+| Gaming | 350 W | none | Driver auto |
+| Performance | 450 W | none | Cool curve: 40 % up to 50 °C, 60 % at 60, 80 % at 70, 100 % at 78 |
+| Default | 450 W (driver default) | none (`-rgc`) | Driver auto |
+Gaming's 350 W is the cap suggested to stop the PSU tripping. Performance shows a warning while
+`power_log.jsonl` holds a hard shut-off from the last 30 days. Presets are a table in
+`gpu_control.py`; every value is checked against the card's own limits at start.
+
+### Manual controls
+Power limit slider (card min to max, 5 W steps), clock cap slider (off, or 1000 MHz to the
+card's max, 5 MHz steps), fans: Auto, Fixed % (30 to 100) or Curve (4 points, temperature
+40 to 90 °C and 30 to 100 %, kept rising). Changing any value turns the preset label into
+"Custom". The page shows what the driver reports back, not what was asked for.
+
+### Safety
+- **Limits in two places.** The server clamps and validates every value, and the elevated
+  helper validates again before running anything. Unknown keys, non-numbers and booleans are
+  refused (400), never guessed.
+- **Fan floor and heat override.** Manual fans never go below 30 %. At 80 °C GPU (176 °F, the
+  app's `TEMP_LIMIT_C`) fans go to 100 % until the GPU is below 75 °C, whatever the setting,
+  and an issue is logged.
+- **Fans go back to auto** when the server stops cleanly, when the fan loop fails three times
+  in a row, and by a watchdog: the helper task runs every minute and, if the server's
+  heartbeat file is older than 15 s while fans are manual, sets them to driver auto.
+- **Power limit and clock cap** reset to driver defaults at reboot; the helper re-applies the
+  saved setting at logon. "Default" restores the driver defaults at once.
+- **One tool in charge.** If GPU Tweak II is running, or its logon task is enabled, the card
+  says so and Apply is disabled until it is off (button: "Turn off GPU Tweak II at startup",
+  done by the helper).
+- Every change goes to `debug.log` with the old and new values.
+
+### Elevation
+Power limit and clock cap need admin. A scheduled task "PC Monitor GPU" (highest privileges,
+created once, which shows one Windows approval prompt) runs `gpu_helper.py`. The server writes a
+request (`gpu_request.json` in the app folder: preset values only) and starts the task with
+`schtasks /Run`; the helper validates it, runs `nvidia-smi` with fixed argument lists, and
+writes `gpu_result.json`. The same task runs at logon (re-apply) and every minute (watchdog).
+
+### API
+- `GET /api/gpu`: `{available, helper_ready, limits:{power_min, power_max, power_default,
+  clock_max}, now:{power_limit, clock_cap, fan_mode, fan_pct[]}, preset, custom,
+  conflict:{gputweak_running, gputweak_autostart}, error}`.
+- `POST /api/gpu`: `{preset}` or `{power_w, clock_cap, fan:{mode, pct | curve}}`; same Origin
+  check as `/api/settings`. The choice is kept in the request file (`gpu_request.json` in
+  `%ProgramData%\PC Monitor`), which the helper re-applies at logon; it is GPU state, not a
+  page preference, so it is not in `settings.json`.
+- `POST /api/gpu/setup`: starts the one-time elevated setup (`gpu_setup.ps1`), which copies
+  `gpu_helper.py` and `gpu_control.py` to `%ProgramFiles%\PC Monitor` (only administrators can
+  change them, so the elevated task never runs a file the user account can edit) and registers
+  the task.
+
+### Build steps (one PR each, under about 400 code lines)
+1. This design, `gpu_control.py` (limits, presets, validation, fan curve maths),
+   `GET/POST /api/gpu`, the helper and setup (power limit and clock cap), and the card with
+   presets, power and clock sliders. Fans show "driver auto" until step 2.
+2. Fans (NVAPI, curve loop, heat override, watchdog).
+3. Switch-over from GPU Tweak II, with the person's OK, and the first real writes on the
+   Office PC.
+
+Tests:
+- Unit `tests/unit/test_gpu_control.py`: validation refuses out-of-range, non-number, boolean
+  and unknown keys; every preset is inside the card's limits (and is refused if a card's limits
+  are narrower); curve interpolation, clamping and rising order; fan floor; heat override with
+  its 5 °C hysteresis; exact `nvidia-smi` argument lists; request-file parsing; GPU Tweak II
+  detection with fake process and task lists; the Performance warning from a fake power log.
+- Integration `tests/integration/test_gpu_api.py`: `/api/gpu` GET shape, POST 403 from another
+  origin, 400 for bad bodies, saved to settings; with a fake helper runner, a preset writes the
+  right request and the result shows in GET. Fan loop with a fake NVAPI: heat override, auto on
+  clean stop, auto after three failures.
+- System `tests/system/test_dashboard.py`: the card renders in every mode; a preset click shows
+  the applied values; manual change shows "Custom"; the GPU Tweak II warning disables Apply;
+  no-NVIDIA state.
+Not yet covered: real `nvidia-smi` and NVAPI writes (CI runners have no NVIDIA GPU); checked by
+hand on the Office PC at switch-over.
