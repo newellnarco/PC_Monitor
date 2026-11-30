@@ -34,6 +34,14 @@ class _CheckedPopen(subprocess.Popen):
 
 subprocess.Popen = _CheckedPopen      # for the whole run, before any fixture starts a server
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:                                  # browser tests: guard every route handler (PCM-ISO-019)
+    import route_guard  # noqa: E402
+except ImportError:                   # no Playwright here: there are no browser tests to guard
+    route_guard = None
+if route_guard:
+    route_guard.install()
+
 # Factory defaults, written out rather than copied from server.settings: importing
 # server.py loads the developer's own settings.json, which must not leak into tests.
 FACTORY_SETTINGS = {"interval": 1, "hidden": [], "window": None, "layout": None,

@@ -2142,3 +2142,22 @@ the branch is cut.
 | [Check the environment passed to each server process](https://github.com/newellnarco/PC_Monitor/pull/18#discussion_r4744965664) | Yes, fixed: the family test now counts `"PC_MONITOR_SPEEDTEST": "0"` against the number of `server.py` launches in each file (mutation-checked: a value of "1" fails it) | PCM-ISO-018 follow-up | `test-isolation` |
 | [Check each launch's real environment, not the source text](https://github.com/newellnarco/PC_Monitor/pull/18#discussion_r4745006249) (CodeRabbit follow-up on the row above) | Yes, fixed: `tests/conftest.py` wraps `subprocess.Popen` for the whole run and stops any `server.py` launch whose environment lacks `PC_MONITOR_SPEEDTEST=0`; the family test now drives that guard with `{}`, `"1"` and an inherited `"1"` (mutation-checked: removing the guard fails it) | PCM-ISO-018 follow-up | `test-isolation` (CodeRabbit suggested `ci-check-accuracy`; the check guards test isolation) |
 | [The guard misses `env` passed by position](https://github.com/newellnarco/PC_Monitor/pull/18#discussion_r4745053354) (second follow-up) | Yes, fixed: the guard binds the call to `Popen`'s signature, so `env` is found by keyword or position; the family test adds a positional `"1"` with the parent at `"0"` (mutation-checked: reading only the keyword fails it) | PCM-ISO-018 follow-up | `test-isolation` |
+
+## 2026-12-01: PCM-ISO-019 — a page route still running at teardown failed a passing test
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, Office PC full run of PR #18 at 1ea406d: 560 passed, 1 error at teardown of `test_cards_and_window_can_be_dragged_and_resized_when_cards_overflow` with `APIResponse.text: Response has been disposed`.
+- **Symptom:** a test whose checks all passed was reported as an error, on some runs only.
+- **Root cause:** a Playwright route handler (`_many_events`) was still fetching the real response when the test ended and the page closed, so the handler raised after the test was over.
+- **Fix:** `tests/route_guard.py` wraps every handler given to `Page.route` and `BrowserContext.route` (installed once from `tests/conftest.py`). An error that only says the page, context or response is closed or disposed is dropped; any other error still raises. The wrapper keeps the handler's signature, because Playwright picks `(route)` or `(route, request)` from it.
+- **Prevention:** `tests/system/test_route_handlers.py`: a cut-off handler is quiet, other handler errors still raise, and every page and context `route` is wrapped. Mutation-checked: re-raising in the guard fails 2 tests; not installing it fails the wrapped test.
+- **Lesson:** a route that runs during the test can outlive it; the guard belongs on every route, not on the one that failed.
+
+## 2026-12-01: note — history reload test failed intermittently (cause not found)
+- **Family:** `test-isolation` (suspected; not confirmed)
+- **What was seen:** `test_saved_readings_are_on_the_chart_when_the_page_goes_live` failed about 4 times in 37 runs of PR #18's branch on the Office PC (0 in 16 on main), with the chart holding only about 10 new points instead of the saved hour. The failures clustered while the PC was heavily loaded.
+- **What was checked:** with request logging on, 14 runs in a row passed; in passing runs `/api/settings` and `/api/history` answered 200 quickly. No root cause found, and no fix is claimed.
+- **Next step if it returns:** log the page's history fetch result in the failing run; a possible fix is retrying the history load when the startup fetch fails.
+
+| Id | Entry |
+|---|---|
+| PCM-ISO-019 | A page route still running at teardown failed a passing test |
