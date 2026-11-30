@@ -19,7 +19,8 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PORT = int(os.environ.get("PC_MONITOR_PORT", 8765))   # set to test beside a running install
 BASE = f"http://127.0.0.1:{PORT}"
-CARDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo", "temps")
+TEMP_CARDS = ("temp_gpu", "temp_cpu", "temp_board")     # DESIGN.md F18 (was one "temps" card)
+CARDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo") + TEMP_CARDS
 
 FAKE_PYWEBVIEW = """
 window.__calls = [];
@@ -168,8 +169,9 @@ def test_page_goes_live_and_renders_every_card(open_page, mode):
     for cid in ("cpu", "mem", "net"):
         assert any(ch.isdigit() for ch in page.inner_text(f"#{cid}")), f"{cid} card has no numbers"
     # the temperature graph collects samples
-    page.wait_for_function("parseInt(document.getElementById('span').textContent) >= 2",
-                           timeout=10000)
+    # (2026-11-30) each of the three cards says how much time it shows (DESIGN.md F18)
+    page.wait_for_function("hist.t.length >= 2 && [...document.querySelectorAll('.card.graph .win')]"
+                           ".filter(e => /last \\d/.test(e.textContent)).length === 3", timeout=10000)
     assert page.evaluate("window.__pmStarted === true")
 
 
@@ -275,14 +277,15 @@ def test_status_turns_red_when_server_stops_answering(open_page):
 
 def test_dropdowns_save_settings(open_page, restore_settings):
     page = open_page()
-    for sel, val in (("#interval", "5"), ("#topprocs", "10"), ("#evshown", "3")):
+    for sel, val in (("[data-card=temp_gpu] .interval", "5"), ("#topprocs", "10"), ("#evshown", "3")):
         with saving(page) as resp:
             page.select_option(sel, val)
         assert resp.value.ok
     s = _get("/api/settings")
     assert (s["interval"], s["top_procs"], s["events_shown"]) == (5, 10, 3)
     page.reload()
-    page.wait_for_function("document.getElementById('interval').value === '5'", timeout=10000)
+    page.wait_for_function("[...document.querySelectorAll('.interval')].every(s => s.value === '5')",
+                           timeout=10000)
     assert page.input_value("#topprocs") == "10" and page.input_value("#evshown") == "3"
 
 
@@ -402,11 +405,11 @@ def test_cards_and_window_can_be_dragged_and_resized_when_cards_overflow(crowded
     before = cpu.bounding_box()
     # (2026-11-29, follow-up) cards can no longer be made smaller than their content, so the
     # resize checked here is the graph card's height, which may shrink down to TEMP_MIN_H
-    temps = page.locator('[data-card="temps"]')
+    temps = page.locator('[data-card="temp_cpu"]')      # (2026-11-30) one of the three graph cards
     t0 = temps.bounding_box()
-    page.locator('[data-card="temps"] .rs').scroll_into_view_if_needed()     # the window scrolls here
+    page.locator('[data-card="temp_cpu"] .rs').scroll_into_view_if_needed()     # the window scrolls here
     t0 = temps.bounding_box()
-    _drag(page, page.locator('[data-card="temps"] .rs').bounding_box(), 0, 60)
+    _drag(page, page.locator('[data-card="temp_cpu"] .rs').bounding_box(), 0, 60)
     t1 = temps.bounding_box()
     assert t1["height"] > t0["height"], f"graph card resize was refused: {t0} -> {t1}"
     assert cpu.bounding_box()["width"] >= before["width"]
@@ -460,10 +463,10 @@ def test_saved_layout_wider_than_the_screen_is_replaced(server, browser, restore
         assert width <= avail, f"saved layout kept: cards are {width}px wide on a {avail}px screen"
         assert page.evaluate("prefs.layout") is None
         # the person couldn't resize the temperature card: its corner was off the right edge
-        corner = page.locator('[data-card="temps"] .rs')
         page.click("#bEdit")
-        box = corner.bounding_box()
-        assert box["x"] + box["width"] <= page.evaluate("innerWidth"), f"graph resize corner off screen: {box}"
+        for cid in TEMP_CARDS:          # (2026-11-30) the old "temps" entry became three cards
+            box = page.locator(f'[data-card="{cid}"] .rs').bounding_box()
+            assert box["x"] + box["width"] <= page.evaluate("innerWidth"), f"{cid} resize corner off screen: {box}"
         page.click("#bEdit")
         page.evaluate("window.__calls = []")
         _drag(page, page.locator("#gripC").bounding_box(), -80, 0)
@@ -494,19 +497,22 @@ NO_OVERFLOW = """() => {
 }"""
 TINY = {cid: {"x": i * 160, "y": 0, "w": 150, "h": 40} for i, cid in enumerate(
     ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo"))}
-TINY["temps"] = {"x": 0, "y": 400, "w": 150, "h": 60}
+for i, cid in enumerate(("temp_gpu", "temp_cpu", "temp_board")):     # was one "temps" card
+    TINY[cid] = {"x": i * 160, "y": 400, "w": 150, "h": 60}
 
 
 def test_cards_never_get_smaller_than_their_content(open_page, restore_settings):
     page = open_page(app=True)
     page.click("#bEdit")
     for cid in CARDS:
+        page.locator(f'[data-card="{cid}"] .rs').scroll_into_view_if_needed()
         _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), -250, -250)
     page.wait_for_function(NO_OVERFLOW.replace('return bad;', 'return bad.length === 0;'), timeout=10000)
     assert page.evaluate(NO_OVERFLOW) == []
     widths = page.evaluate("[...document.querySelectorAll('[data-card]')].map(c => c.offsetWidth)")
     assert min(widths) >= 300, widths
-    assert page.locator('[data-card="temps"]').bounding_box()["height"] >= 240
+    for cid in TEMP_CARDS:
+        assert page.locator(f'[data-card="{cid}"]').bounding_box()["height"] >= 240, cid
 
 
 def test_saved_layout_with_tiny_cards_is_shown_in_full(server, browser, restore_settings):
@@ -531,17 +537,24 @@ def test_saved_layout_with_tiny_cards_is_shown_in_full(server, browser, restore_
     assert not errors, errors
 
 
-def test_graph_card_resizes(open_page, restore_settings):
-    """The person couldn't resize the temperature card: its resize corner was under the graph."""
+@pytest.mark.parametrize("cid", TEMP_CARDS)
+def test_graph_card_resizes(open_page, restore_settings, cid):
+    """The person couldn't resize the temperature card: its resize corner was under the graph.
+    (2026-11-30) Checked for each of the three temperature cards."""
     page = open_page(app=True)
     page.click("#bEdit")
-    corner = page.locator('[data-card="temps"] .rs').bounding_box()
+    page.locator(f'[data-card="{cid}"] .rs').scroll_into_view_if_needed()
+    corner = page.locator(f'[data-card="{cid}"] .rs').bounding_box()
     hit = page.evaluate("([x, y]) => document.elementFromPoint(x, y).className", [corner["x"] + 8, corner["y"] + 8])
     assert hit == "rs", f"the resize corner is covered by {hit!r}"
-    t0 = page.locator('[data-card="temps"]').bounding_box()
-    _drag(page, corner, 0, -60)
-    t1 = page.locator('[data-card="temps"]').bounding_box()
-    assert t1["height"] < t0["height"], f"{t0} -> {t1}"
+    t0 = page.locator(f'[data-card="{cid}"]').bounding_box()
+    _drag(page, corner, 0, 60)
+    t1 = page.locator(f'[data-card="{cid}"]').bounding_box()
+    assert t1["height"] > t0["height"], f"{t0} -> {t1}"
+    page.locator(f'[data-card="{cid}"] .rs').scroll_into_view_if_needed()
+    _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), 0, -40)
+    t2 = page.locator(f'[data-card="{cid}"]').bounding_box()
+    assert t2["height"] < t1["height"], f"{t1} -> {t2}"
 
 
 # ---- family layout-interaction: moves land where they are dropped (PCM-LAYOUT-004)
@@ -635,7 +648,7 @@ def test_card_resized_past_the_edge_keeps_its_place(open_page, restore_settings)
     page = open_page(app=True)
     page.click("#bEdit")
     cid = page.evaluate("""[...document.querySelectorAll('[data-card]')].filter(c => c.offsetParent &&
-        c.dataset.card !== 'temps').sort((a, b) => b.offsetLeft - a.offsetLeft)[0].dataset.card""")
+        !c.classList.contains('graph')).sort((a, b) => b.offsetLeft - a.offsetLeft)[0].dataset.card""")
     x0 = page.evaluate(f"document.querySelector('[data-card={cid}]').offsetLeft")
     _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), 2000, 0)
     x1, w, avail = page.evaluate(f"""[document.querySelector('[data-card={cid}]').offsetLeft,
@@ -739,3 +752,235 @@ def test_board_card_partial_result_shows_what_was_read(open_page):
                            timeout=10000)
     text = page.locator('[data-card="mobo"]').inner_text()
     assert "MS-7D19" in text and "Win32_BIOS" in text
+# ---- DESIGN.md F18: three temperature cards, each with its own scale and the same red band
+def _c(f):
+    return (f - 32) * 5 / 9
+
+
+# readings in °F the fake sensors report: GPU warm, CPU mid, motherboard cool
+FAKE_F = {"gpu": (146, 154), "cpu": (112, 128), "zone": (88, 92)}
+
+
+def _fake_temps(t):
+    """Temperatures (°C, as the server sends them) that wander inside FAKE_F."""
+    import math
+    out = {}
+    for k, (lo, hi) in FAKE_F.items():
+        out[k] = _c(lo + (hi - lo) * (0.5 + 0.5 * math.sin(t / 37 + len(k))))
+    return out
+
+
+def _fake_history(route):
+    now = time.time()
+    ts = [int(now) - 1800 + i * 5 for i in range(360)]           # half an hour, every 5 s
+    h = {"t": ts, "gpu": [], "cpu": [], "zone": []}
+    for t in ts:
+        for k, v in _fake_temps(t).items():
+            h[k].append(v)
+    route.fulfill(status=200, content_type="application/json", body=json.dumps(h))
+
+
+def _fake_now(route):
+    try:                           # the page may close while this request is in flight
+        resp = route.fetch()
+        data = json.loads(resp.text())
+        if data:
+            data["temps"] = _fake_temps(data["temps_t"])
+        route.fulfill(response=resp, body=json.dumps(data))
+    except Exception:
+        pass
+
+
+BIG_SCREEN = {"width": 1900, "height": 1150}     # room to drag a temperature card wider
+
+
+@pytest.fixture
+def fake_temps_page(server, browser, restore_settings):
+    """App window on a large screen, with sensors reading FAKE_F and half an hour of history."""
+    _post("/api/settings", {"layout": None, "hidden": []})
+    ctx = browser.new_context(viewport=BIG_SCREEN, screen=BIG_SCREEN)
+    ctx.add_init_script(FAKE_PYWEBVIEW)
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    # CodeRabbit PR #7 (PCM-PAGE-009): errors tick() catches are only seen via console.error
+    page.on("console", lambda m: m.type == "error" and not m.text.startswith(
+        "Failed to load resource") and errors.append("console.error: " + m.text))
+    page.route(BASE + "/api/history", _fake_history)
+    page.route(BASE + "/api/now", _fake_now)
+    page.goto(BASE + "/?app=1")
+    wait_live(page, errors)
+    page.wait_for_function("charts.every(c => c.drawn && c.drawn.n > 100)", timeout=10000)
+    yield page
+    page.unroute(BASE + "/api/now")
+    ctx.close()
+    assert not errors, f"script errors on the page: {errors}"
+
+
+def test_each_temperature_card_has_its_own_scale(fake_temps_page):
+    drawn = fake_temps_page.evaluate("Object.fromEntries(charts.map(c => [c.key, c.drawn]))")
+    for key, (lo, hi) in FAKE_F.items():
+        d = drawn[key]
+        assert d["lo"] <= lo and d["hi"] >= hi, f"{key} readings {lo}-{hi} not inside its scale {d}"
+        assert d["hi"] - d["lo"] <= 40, f"{key} scale is not fitted to its readings: {d}"
+    # the motherboard axis is not stretched up to the 176 °F limit
+    assert drawn["zone"]["hi"] < 120 and not drawn["zone"]["limitOnScale"], drawn["zone"]
+    assert len({(d["lo"], d["hi"]) for d in drawn.values()}) == 3, f"scales are shared: {drawn}"
+    # the scale helper on its own: near the limit, the limit is on the scale
+    near = fake_temps_page.evaluate("tempScale([160, 171])")
+    assert near["limitOnScale"] and near["hi"] > 176, near
+    # CodeRabbit PR #7 (PCM-LAYOUT-010): "within 10 °F" is measured from the reading itself,
+    # not from the padded and rounded top of the scale (164 °F pads up to 170 °F)
+    far = fake_temps_page.evaluate("[tempScale([150, 164]), tempScale([150, 166])]")
+    assert not far[0]["limitOnScale"] and far[0]["hi"] < 176, far[0]
+    assert far[1]["limitOnScale"], far[1]
+
+
+def test_red_band_stays_inside_the_plot_above_the_limit(fake_temps_page):
+    """CodeRabbit PR #7 (PCM-LAYOUT-011): readings of 190-200 °F put the 176 °F line below the
+    plot; the band must then fill the plot, not paint over the time labels."""
+    d = fake_temps_page.evaluate("""() => {
+        const c = charts[0], keep = hist[c.key].slice();
+        hist[c.key] = hist[c.key].map((v, i) => 190 + (i % 11));
+        drawChart(c);
+        const d = c.drawn;
+        hist[c.key] = keep;
+        return d;
+    }""")
+    assert d["limitOnScale"] and d["lo"] > 176, d
+    assert d["bandTop"] <= d["yLim"] <= d["plotBottom"], d
+
+
+def test_red_band_on_every_temperature_card(fake_temps_page):
+    """Each card shades 'above recommended' in the same red, at the top of its plot."""
+    pixels = fake_temps_page.evaluate("""() => charts.map(c => {
+        const k = c.cv.width / c.cv.clientWidth, d = c.drawn;
+        const p = c.ctx.getImageData(Math.round((d.L + 4) * k), Math.round((d.bandTop + 3) * k), 1, 1).data;
+        return [c.key, [...p], d.band];
+    })""")
+    for key, (r, g, b, a), band in pixels:
+        assert band, f"{key}: no red band drawn"
+        assert r > g + 15 and r > b + 15, f"{key}: top of the plot is not red: {(r, g, b, a)}"
+    labels = fake_temps_page.evaluate("charts.map(c => c.drawn.bandLabel)")
+    assert all("176" in t for t in labels), labels
+
+
+def test_no_stochastic_on_the_temperature_cards(fake_temps_page):
+    """The person (2026-11-30): "remove stochastic from temp cards" (DESIGN.md F18 change)."""
+    page = fake_temps_page
+    assert page.evaluate("typeof stochastic === 'undefined' && typeof STOCH_N === 'undefined'")
+    assert page.evaluate("charts.map(c => c.drawn.overlays)") == [0, 0, 0]
+    assert "Stochastic" not in page.content()
+
+
+def test_time_shown_follows_the_card_width(fake_temps_page):
+    """The person (2026-11-30): "show as much time as resized to for all temps gauges"."""
+    page = fake_temps_page
+    spp = page.evaluate("SECS_PER_PX")
+    assert spp == 6
+    for c in page.evaluate("charts.map(c => c.drawn)"):
+        assert abs(c["window"] - c["pw"] * spp) <= spp, c
+    page.click("#bEdit")
+    cid = "temp_gpu"
+    before = page.evaluate("charts[0].drawn")
+    title0 = page.inner_text(f'[data-card="{cid}"] h2 .win')
+    page.locator(f'[data-card="{cid}"] .rs').scroll_into_view_if_needed()
+    assert before["pw"] > 450, before            # three cards share the big screen's width
+    # narrower: less time shown (dragging wider is limited by the screen, which this tests elsewhere)
+    _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), -200, 0, release=False)
+    after = page.evaluate("charts[0].drawn")       # checked mid-drag: it follows live
+    page.mouse.up()
+    assert after["pw"] < before["pw"] and after["window"] < before["window"], (before, after)
+    assert abs(after["window"] - after["pw"] * spp) <= spp, after
+    title1 = page.inner_text(f'[data-card="{cid}"] h2 .win')
+    assert title1 != title0 and "LAST" in title1.upper(), (title0, title1)
+    page.click("#bEdit")
+
+
+def test_temperature_card_controls_fit_at_the_smallest_size(open_page, restore_settings):
+    """Seen in the real window (2026-11-30): at 300 px the "read every" selector was cut off
+    and the reading row wrapped over the chart. At the smallest size every control must show
+    whole, on one row each."""
+    page = open_page(app=True)
+    page.click("#bEdit")
+    for cid in TEMP_CARDS:
+        page.locator(f'[data-card="{cid}"] .rs').scroll_into_view_if_needed()
+        _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), -600, -600)
+    page.click("#bEdit")
+    bad = page.evaluate("""() => [...document.querySelectorAll('.card.graph')].flatMap(c => {
+        const box = c.getBoundingClientRect(), out = [], id = c.dataset.card;
+        if (box.width > 301 || box.height > 241) out.push(id + ' not at its smallest: ' + box.width + 'x' + box.height);
+        for (const e of [c.querySelector('.interval'), c.querySelector('.win'), c.querySelector('.lv b')]) {
+          const r = e.getBoundingClientRect();
+          if (r.width < 5 || r.left < box.left || r.right > box.right + 0.5 || e.scrollWidth > e.clientWidth + 1)
+            out.push(id + ': ' + e.className + ' cut off');
+        }
+        const lg = c.querySelector('.legend'), cw = c.querySelector('.chartwrap');
+        if (lg.offsetHeight > 36) out.push(id + ': reading row wraps (' + lg.offsetHeight + 'px)');
+        if (lg.scrollHeight > lg.clientHeight + 1) out.push(id + ': reading row squeezed (' + lg.clientHeight + 'px)');
+        if (cw.getBoundingClientRect().top < lg.getBoundingClientRect().bottom - 0.5) out.push(id + ': chart overlaps the reading row');
+        return out;
+    })""")
+    assert bad == [], bad
+
+
+def test_history_kept_covers_the_widest_card(open_page):
+    page = open_page()
+    keep, spp = page.evaluate("[HIST_KEEP, SECS_PER_PX]")
+    assert keep == _get("/api/settings")["history_seconds"]
+    assert keep >= 3840 * spp, "a full-width card on a 4K screen would run out of history"
+
+
+def test_read_every_selector_is_shared_by_the_temperature_cards(open_page, restore_settings):
+    page = open_page()
+    assert page.locator(".interval").count() == 3
+    with saving(page) as resp:
+        page.select_option("[data-card=temp_board] .interval", "10")
+    assert resp.value.ok and _get("/api/settings")["interval"] == 10
+    assert page.evaluate("[...document.querySelectorAll('.interval')].map(s => s.value)") == ["10"] * 3
+
+
+def test_each_temperature_card_hides_on_its_own(open_page, restore_settings):
+    page = open_page(app=True)
+    page.click("#bEdit")
+    page.locator('[data-card="temp_board"] .hidebtn').click()
+    assert not page.locator('[data-card="temp_board"]').is_visible()
+    assert page.locator('[data-card="temp_gpu"]').is_visible() and page.locator('[data-card="temp_cpu"]').is_visible()
+    assert "Motherboard temperature" in page.inner_text("#hiddenlist")
+    page.click('#hiddenlist [data-id="temp_board"]')
+    assert page.locator('[data-card="temp_board"]').is_visible()
+
+
+# a layout saved before the split, that fits the screen: the one "temps" card was 924 px wide
+OLD_LAYOUT = {cid: {"x": i * 308, "y": 0, "w": 300, "h": None} for i, cid in enumerate(
+    ("issues", "power", "net"))}
+OLD_LAYOUT.update({"cpu": {"x": 0, "y": 400, "w": 300, "h": None}, "gpu": {"x": 308, "y": 400, "w": 300, "h": None},
+                   "mem": {"x": 616, "y": 400, "w": 300, "h": None}, "fans": {"x": 924, "y": 0, "w": 300, "h": None},
+                   "temps": {"x": 0, "y": 800, "w": 924, "h": 300}})
+NO_OVERLAP = """() => {
+  const r = [...document.querySelectorAll('[data-card]')].filter(c => c.offsetParent).map(c => [c.dataset.card, c.getBoundingClientRect()]);
+  const bad = [];
+  for (const [a, p] of r) for (const [b, q] of r)
+    if (a < b && p.left < q.right && q.left < p.right && p.top < q.bottom && q.top < p.bottom) bad.push(a + '/' + b);
+  return bad;
+}"""
+
+
+def test_old_temps_layout_shows_three_cards_without_overlap(server, browser, restore_settings):
+    _post("/api/settings", {"layout": OLD_LAYOUT, "hidden": []})
+    assert "temps" not in _get("/api/settings")["layout"]
+    ctx = browser.new_context(viewport={"width": 1400, "height": 1000})
+    ctx.add_init_script(FAKE_PYWEBVIEW)
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(BASE + "/?app=1")
+        wait_live(page, errors)
+        for cid in TEMP_CARDS:
+            box = page.locator(f'[data-card="{cid}"]').bounding_box()
+            assert page.locator(f'[data-card="{cid}"]').is_visible() and box["width"] >= 300 and box["height"] >= 240, (cid, box)
+        assert page.evaluate(NO_OVERLAP) == []
+    finally:
+        ctx.close()
+    assert not errors, errors
