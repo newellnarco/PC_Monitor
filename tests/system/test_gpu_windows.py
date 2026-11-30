@@ -141,6 +141,10 @@ def test_setup_protects_what_it_wrote_and_empties_the_cache_folder(tmp_path):
     (dest / "pycache" / "gpu_control.cpython-314.pyc").write_bytes(b"planted")
     subprocess.run(["icacls", str(dest / "gpu_helper.py"), "/grant", "*S-1-5-32-545:(M)"],
                    check=True, capture_output=True)
+    # The leftover cache folder itself is writable by Users and owned by the person.
+    subprocess.run(["icacls", str(dest / "pycache"), "/grant", "*S-1-5-32-545:(OI)(CI)M"],
+                   check=True, capture_output=True)
+    _owned_by_me(dest / "pycache")
     assert "can change" in _tree_check(dest) or "owned by" in _tree_check(dest)
     _ps(f". '{acl}'; New-EmptyFolder '{dest / 'pycache'}'; Protect-AdminOnly '{dest}'")
     assert list((dest / "pycache").iterdir()) == []
