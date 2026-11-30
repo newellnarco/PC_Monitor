@@ -2161,3 +2161,16 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-ISO-019 | A page route still running at teardown failed a passing test |
+
+## 2026-12-01: PCM-PAGE-012 — the last part of a reply was lost on the Office PC
+- **Family:** `page-startup`
+- **Discovered:** 2026-11-30, Office PC full run of PR #18 at b1436dd: `test_index_page_served` timed out reading the body. Re-run 20 times it failed 14 times; on main it failed 3 of 10.
+- **Symptom:** the client gets the headers and nearly all of the body, then waits for the last 0.1 to 1 KB until it times out. In the app this means the page or its saved history may never finish loading.
+- **Root cause:** on this PC, closing the connection right after the last write sometimes loses the end of the reply in the network stack. A plain Python server with no PC Monitor code shows it (300 KB reply: 13 to 25 of 40 fetches stalled). A 0.2 s pause before closing stopped it, and so did waiting for the client to close first (0 of 40, twice); shutting down the send side and then waiting did not (19 and 22 of 40). Norton Firewall and Norton Antivirus run on this PC and filter local traffic; that they cause it is likely but not proven.
+- **Fix:** `Handler.finish` waits up to `CLOSE_WAIT` (2 s) for the client to close before the server closes. Browsers and `http.client` close as soon as they have the whole body.
+- **Prevention:** integration `test_the_server_waits_for_the_client_to_close_after_a_reply` (mutation-checked: without the wait it fails) and `test_a_client_that_never_closes_frees_the_server_thread`.
+- **Lesson:** an intermittent short read on loopback can be the machine, not the code; reproduce it with the smallest plain program before changing the app, then make the app robust to it. This is the likely cause of the history-reload failures noted above.
+
+| Id | Entry |
+|---|---|
+| PCM-PAGE-012 | The last part of a reply was lost on the Office PC |

@@ -1589,8 +1589,24 @@ def _sampler():
 
 # ------------------------------------------------------------------ HTTP server
 class Handler(BaseHTTPRequestHandler):
+    CLOSE_WAIT = 2.0          # seconds to wait for the client to close first (PCM-PAGE-012)
+
     def log_message(self, *a):
         pass
+
+    def finish(self):
+        """Let the client close the connection first. On the Office PC a filter on local
+        traffic sometimes drops the last part of a reply when the server closes right after
+        sending it, so the page or history never finishes loading (PCM-PAGE-012). The client
+        closes once it has the whole body (HTTP/1.0 with Content-Length); wait for that, up to
+        CLOSE_WAIT, then let socketserver shut the socket down as usual."""
+        super().finish()
+        try:
+            self.connection.settimeout(self.CLOSE_WAIT)
+            while self.connection.recv(65536):
+                pass
+        except OSError:
+            pass
 
     def log_error(self, fmt, *args):
         log.warning("http: " + fmt, *args)
