@@ -690,3 +690,96 @@ Not yet covered: Events at the configured limits (see "Not changed").
   error levels are unchanged (GPU over 90 °C, CPU over 95 °C). This replaces the "Not changed"
   paragraph and its "Not yet covered" line above. Tests: unit
   `test_temp_events_use_each_sensors_limit`, `test_temp_events_follow_saved_limits`.
+## F23. Readings kept on disk through power cuts (added 2026-11-30)
+
+**Why.** The PC has been losing power suddenly (9 times on 2026-11-29, most likely the power
+supply tripping). PC Monitor kept its readings only in memory, so every reset wiped the data
+from just before it, which is the data that would show the cause. The shutdown investigation
+also found that PC Monitor could not read the UPS for part of the day without saying so
+anywhere, and that a problem still in progress (a stopped pump, a high temperature) was only
+written to the Events list once it ended, so one that was still going when the power died was
+never saved. Asked for (via the project coordinator, 2026-11-30): persist readings
+continuously so they survive a hard power cut, reload recent history at start so the charts
+aren't empty, mark a gap when the previous run did not end cleanly, log UPS read failures,
+and save events as soon as they start.
+
+**Readings log.** `server.py` writes one JSON line per sampler pass (every 1 s) to
+`readings/readings-YYYY-MM-DD.jsonl` in the app folder (local date, so a day's file matches
+the person's day). Each line is written, flushed and `os.fsync`ed before the next pass, so at
+most the line being written when power drops is lost; a torn last line is skipped on read.
+The file stays open between writes (one `open` per day, not per line) to keep writes cheap.
+A line holds, with short keys and rounded values:
+`t` (Unix time), `cpu_t` / `gpu_t` / `board_t` (live °C), `cpu_pct`, `cpu_mhz`, `gpu_pct`,
+`gpu_w`, `gpu_mhz`, `fans` (`{name: rpm}`), `ups` (`{"in_v", "out_v", "load", "w",
+"on_bat", "rt"}` or null) and `ups_err` (why there is no UPS reading, or null). About
+300 bytes a line, roughly 25 MB a day.
+- **Rotation and retention.** A new file starts when the local date changes. Files whose date
+  is more than `READINGS_KEEP_DAYS` (7) days old are deleted at start and at each rotation.
+  Only names matching `readings-YYYY-MM-DD.jsonl` are ever deleted.
+- **Failures never stop sampling.** A failed open, write or fsync is logged once through
+  `log_failure("readings log", …)` and retried on the next pass.
+- **Run markers.** Lines with an `ev` field mark the run: `{"ev": "start", "t", "pid"}` when
+  the server starts, `{"ev": "stop", "t"}` on a clean exit (Ctrl+C, `atexit`, SIGTERM /
+  SIGBREAK). At start, if the last line in the newest file is not a `stop`, the previous run
+  ended without a clean shutdown, and a `{"ev": "gap", "from": last t, "to": now,
+  "rebooted": bool}` line is written. Once the F7 check confirms a Kernel-Power 41 event, a
+  `{"ev": "power_loss", "t": now, "last": last t}` line follows. (Under `pythonw`, a normal
+  Windows shutdown also ends the server without a `stop`, so `gap` alone means "ended
+  uncleanly"; `power_loss` is the confirmed case.)
+
+**History reload.** At start, before the sampler runs, the readings from the last
+`HISTORY_SECONDS` are loaded into `history` as `(t, gpu_t, cpu_t, board_t)`, thinned to the
+saved temperature interval, so `/api/history` and the charts show the time before a restart
+at once. The page already breaks its lines where samples are further apart than a few
+intervals, so the time the PC was off shows as a gap, not a straight line across it.
+
+**Last readings for F7.** The hard shut-off check now takes the newer of `last_sample.json`
+and the last sample line in the readings log, since the log is fsynced and the black-box
+file is not.
+
+**UPS read failures (F9).** `ups_loop` now records why it has no reading in
+`ups_state["err"]` and logs it once per change to debug.log: `hidapi not installed`,
+`no CyberPower UPS found on USB` (previously a silent 30 s wait), or the read error. When
+readings come back it logs `ups reading again` and clears `err`. The snapshot's
+`power.ups_err` and the readings line's `ups_err` carry it, and a reading more than 10 s old
+with no error is reported as `no UPS reading for N s`. "No UPS" and "could not read the UPS"
+stay apart (ledger family `read-status`).
+
+**Events saved as they start (F4).** Whenever the set of active issues changes (one starts
+or one clears), `server.py` rewrites `active_issues.json` (written to a temp file, fsynced,
+then swapped in). At start it reads that file before the sampler runs. Each issue left in it
+was still open when the previous run ended, and is closed into the Events list (power issues
+into `power_log.jsonl`, the rest into `event_log.jsonl`) with its end set to the last saved
+reading's time and a note on why it ended: "interrupted by power loss" when the F7 check
+finds a Kernel-Power 41 event, "interrupted by a Windows restart" when the PC rebooted
+without one, and "interrupted when the monitor stopped" otherwise. The file is then cleared.
+
+Tests:
+- Unit `tests/unit/test_readings_log.py`: one line per write with flush and fsync each time;
+  file named by local date; rotation at midnight; retention deletes only old matching names;
+  load skips a torn last line and bad lines, spans two days, filters by time; last record;
+  start/stop/gap markers (no file, clean stop, unclean end, rebooted flag); a failing folder
+  is logged once and never raises; the row builder carries every field; history reload
+  thins to the interval and keeps the window; UPS step: hidapi missing, no device, read
+  error, recovery (each logged once); active issues saved on start and on clear, and closed
+  with the right reason at start (power loss, restart, monitor stopped); F7 takes the newer
+  last reading.
+- Integration `tests/integration/test_readings_persist.py`: the real `server.py` in a temp
+  folder writes readings lines every second; killed and started again, `/api/history`
+  answers with the earlier readings straight away, and the log holds a `gap` line.
+- System `tests/system/test_history_reload.py`: a server started on a folder seeded with an
+  hour of readings shows them on the temperature chart as soon as the page goes live.
+Not yet covered: a real power cut (fsync's guarantee is the operating system's), and the
+Kernel-Power 41 query itself (F7, injected in tests).
+- 2026-11-30 (F23, PR #10 review): **every step durable.** A failed save of the open issues
+  is retried each pass until it works. The swap is written through to disk on Windows
+  (`MoveFileExW` with `MOVEFILE_WRITE_THROUGH`). At start, the previous run's open issues go to
+  `active_issues.json.pending` and stay there until each closure is written, so a second
+  power cut during recovery can't lose them. `stop` is written and the log closed under one
+  lock. A gap that couldn't be written is logged, not reported. `begin_run` runs before the
+  shut-off check (`start_persistence`), so the gap starts at the previous run's last record.
+  Retention counts calendar days (today minus 7), not 7 x 24 h. The Kernel-Power query
+  reports a failed query as unknown, never as "no power loss". The UPS reading and its
+  reason come from one copy of the UPS state. Tests: the PR #10 review tests in
+  `tests/unit/test_readings_log.py` (ledger PCM-DATA-003, PCM-READ-003/004, PCM-ISO-012).
+  Not yet covered: the write-through rename under a real power cut.
