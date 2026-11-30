@@ -18,7 +18,7 @@ CHILD = textwrap.dedent("""
     import copy, psutil, server
     sys.path.insert(0, os.path.join({root!r}, "tests"))
     from conftest import FACTORY_SETTINGS
-    for name in ("SETTINGS_FILE", "LAST_FILE", "ISSUE_LOG_FILE", "POWER_LOG_FILE"):
+    for name in ("SETTINGS_FILE", "LAST_FILE", "ISSUE_LOG_FILE", "POWER_LOG_FILE", "ACTIVE_FILE"):
         setattr(server, name, os.path.join({tmp!r}, name.lower()))
     # importing server loaded the developer's settings.json: replace all of it with the
     # factory defaults (CodeRabbit PR #9, PCM-ISO-010: saved temp_targets changed the limits)
@@ -35,8 +35,17 @@ CHILD = textwrap.dedent("""
                {{"name": "System", "hw": "Board", "value": 33.0, "cpu": False}}],
         fans=[{{"name": "CPU Fan", "hw": "Board", "rpm": 1100.0}}])
     server.net_state.update(online=False, latency_ms=None, at=far)
+    server.readings = server.ReadingsLog(os.path.join({tmp!r}, "readings"))
     threading.Thread(target=server.sampler, daemon=True).start()
-    time.sleep(7.5)
+    # wait for the slowest condition (net_offline holds 5 s) with a deadline, not a fixed
+    # time: a fixed 7.5 s failed under load (ledger PCM-ISO-006)
+    end = time.time() + 30
+    while time.time() < end:
+        with server.lock:
+            ids = {{i["id"] for i in server.latest.get("issues", {{}}).get("active", [])}}
+            if "net_offline" in ids and len(server.history) >= 5:
+                break
+        time.sleep(0.2)
     with server.lock:
         print(json.dumps({{"latest": server.latest, "history": len(server.history)}}))
 """)
@@ -74,3 +83,18 @@ def test_sampler_snapshot_and_issues(tmp_path):
     with open(tmp_path / "last_file", encoding="utf-8") as f:
         black_box = json.load(f)
     assert black_box["cpu"] == 85.0 and black_box["gpu"] == 95.0
+
+    # F23: every pass also went to the fsynced readings log, with the live readings
+    rows = []
+    for name in os.listdir(tmp_path / "readings"):
+        with open(tmp_path / "readings" / name, encoding="utf-8") as f:
+            rows += [json.loads(x) for x in f]
+    assert len(rows) >= 5
+    last = rows[-1]
+    assert (last["cpu_t"], last["gpu_t"], last["board_t"]) == (85.0, 95.0, 33.0)
+    assert last["gpu_w"] == 120.0 and last["gpu_mhz"] == 1500 and last["fans"] == {"CPU Fan": 1100}
+    assert last["ups"] is None and last["ups_err"]      # no UPS here: says why
+    assert d["power"]["ups_err"] == last["ups_err"]
+    # F23: issues are on disk the moment they start
+    with open(tmp_path / "active_file", encoding="utf-8") as f:
+        assert "power_battery" in json.load(f)

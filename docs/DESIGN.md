@@ -690,7 +690,7 @@ Not yet covered: Events at the configured limits (see "Not changed").
   error levels are unchanged (GPU over 90 °C, CPU over 95 °C). This replaces the "Not changed"
   paragraph and its "Not yet covered" line above. Tests: unit
   `test_temp_events_use_each_sensors_limit`, `test_temp_events_follow_saved_limits`.
-## F19. Readings kept on disk through power cuts (added 2026-11-30)
+## F23. Readings kept on disk through power cuts (added 2026-11-30)
 
 **Why.** The PC has been losing power suddenly (9 times on 2026-11-29, most likely the power
 supply tripping). PC Monitor kept its readings only in memory, so every reset wiped the data
