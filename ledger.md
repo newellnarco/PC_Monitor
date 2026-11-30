@@ -1862,3 +1862,32 @@ the branch is cut.
 | [Don't judge battery-time voltage as mains](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857565) | Yes, fixed | PCM-POWER-005 | `power-visibility` |
 | [Deterministic clock in the loop test](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857578) | Yes, fixed | PCM-ISO-016 | `test-isolation` |
 | [Trigger test must read past comments](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857589) | Yes, fixed | PCM-CICHECK-007 | `ci-check-accuracy` |
+
+## 2026-11-30: PCM-CI-002 — automatic CI moves to Muther's local runner (owner rule 16 amended)
+- **Family:** `process`
+- **Discovered:** 2026-11-30. The PCM-CI-001 pause said the triggers come back "when the local
+  runner is in place"; Muther registered `muther-pc-monitor-linux` (labels `self-hosted, linux,
+  mother`) at 19:04Z. She has no Windows runner for PC Monitor yet ("needs the runner broker,
+  slice C2").
+- **Symptom:** with CI only by hand, nothing checked a PR automatically; the owner's rule was
+  still "no GitHub Actions minutes".
+- **Root cause:** not a failure; the rule's condition ("until the local runner is in place")
+  was met for Linux only.
+- **Fix:** `pull_request` and `push` to main are back. Linux jobs use the fleet's local-first
+  `runs-on` (hosted only with `vars.HOSTED_OK`, or for a fork's PR). The Windows `tests` job
+  runs only by hand, with `HOSTED_OK`, or on `vars.WINDOWS_RUNNER`; otherwise it is skipped and
+  "CI passed" logs "Windows tests not run automatically: run them locally before release
+  (owner rule 16)". `lint` falls back to the runner's `python3` in a venv if `setup-python`
+  fails, and gets Node from `setup-node` (Muther's image has none).
+- **Prevention:** `test_ci_never_starts_by_itself_on_github_minutes` evaluates each job's
+  `if:` and `runs-on:` for every automatic event and fails on any GitHub-hosted runner; it
+  replaces `test_ci_never_starts_by_itself` (PCM-CI-001), which would now fail by design.
+  `test_ci_fork_prs_never_reach_the_owners_pc`, `test_ci_passed_skips_windows_tests_only_when_they_were_off`,
+  `test_ci_passed_script`. Mutation-checked: the guard fails on the hosted `ci.yml` from before
+  rule 16 (b1176be), on #16's dispatch-only `ci.yml` (no automatic triggers), with `lint` on
+  `ubuntu-latest`, and with the `tests` condition loosened; the fork test fails without the
+  fork gate; `test_ci_passed_script` fails when any `tests` skip is accepted. These now run on
+  every automatic run in `lint` (`pytest --noconftest tests/unit/test_check_docs.py`).
+- **Lesson:** a rule with an "until" names its end condition; when it's met, amend the rule
+  with a date instead of deleting it, and test the new limit (no hosted minutes by itself)
+  rather than the old mechanism (no triggers).

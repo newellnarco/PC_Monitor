@@ -8,15 +8,23 @@ name: CI
 
 # Owner rule 2026-11-30: "no longer use github action minutes for CI. just do your own checks
 # and then release. Muther will be setting you up with a local runner for CI."
-# So CI runs only when started by hand. When the local runner is in place, put these
-# automatic triggers back under on: (and set runs-on to the runner's label):
-#   pull_request:
-#     types: [opened, synchronize, reopened, edited, ready_for_review]
-#   push:
-#     branches: [main]
-# (edited / ready_for_review re-run the title check when a title changes or a draft
-# becomes ready; ledger PCM-CICHECK-003.)
+# Amended 2026-11-30 (owner rule 16, ledger PCM-CI-002): Muther registered the local runner
+# (muther-pc-monitor-linux; labels self-hosted, linux, mother), so the automatic triggers are
+# back and every Linux job uses the fleet's local-first runs-on (AlienInterface
+# docs/ACTIONS_RULES.md rule 1): Muther's runner unless vars.RUNNER names another,
+# GitHub-hosted only with vars.HOSTED_OK == 'true' (set by Muther or the owner) or for a
+# fork's PR, which must never run on the owner's PC.
+# Muther has no Windows runner for PC Monitor yet ("needs the runner broker, slice C2"), so the
+# Windows tests run on windows-latest only when started by hand or with HOSTED_OK, on a
+# self-hosted Windows runner once vars.WINDOWS_RUNNER names one (a JSON label list), and
+# otherwise not at all: run them locally before release (rule 16).
 on:
+  pull_request:
+    # edited / ready_for_review re-run the title check when a title changes or a draft
+    # becomes ready; ledger PCM-CICHECK-003.
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -29,7 +37,7 @@ permissions:
 jobs:
   changes:
     name: Classify change
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.RUNNER && fromJSON(vars.RUNNER) || vars.HOSTED_OK == 'true' && 'ubuntu-latest' || fromJSON('["self-hosted","linux","mother"]')) || 'ubuntu-latest' }}
     timeout-minutes: 3
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
@@ -63,7 +71,7 @@ jobs:
   docs:
     name: Docs check
     needs: changes
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.RUNNER && fromJSON(vars.RUNNER) || vars.HOSTED_OK == 'true' && 'ubuntu-latest' || fromJSON('["self-hosted","linux","mother"]')) || 'ubuntu-latest' }}
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -82,21 +90,40 @@ jobs:
     name: Lint and syntax
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.RUNNER && fromJSON(vars.RUNNER) || vars.HOSTED_OK == 'true' && 'ubuntu-latest' || fromJSON('["self-hosted","linux","mother"]')) || 'ubuntu-latest' }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      # Muther's runner (Ubuntu 24.04 golden image) keeps a tool cache per repo, so setup-python
+      # can put 3.14 there. If it can't, the job goes on with the image's own python3 in a venv
+      # (the image carries python3 and python3-venv; ledger PCM-CI-002) and says so.
+      - id: py
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        continue-on-error: true
         with:
           python-version: "3.14"
-      - name: Install ruff
-        run: pip install ruff
+      - name: Fall back to the runner's own python3
+        if: steps.py.outcome != 'success'
+        run: |
+          echo "::warning::setup-python could not install 3.14 here; using $(python3 --version) in a venv"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      # Mother's runners carry no Node of their own (same step as newellnarco/Alice).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install ruff and pytest
+        run: python -m pip install ruff pytest
       - name: Python syntax
         run: python -m py_compile app.py server.py ci/check_page_js.py ci/check_docs.py
       - name: Ruff (syntax errors and pyflakes, e.g. undefined names)
         run: ruff check --select E9,F --output-format=github app.py server.py ci tests
+      # The workflow and docs checks (the no-hosted-minutes guard among them) need only git and
+      # Python, so they run here too; --noconftest keeps server.py (Windows readers) out.
+      - name: CI and docs check tests
+        run: python -m pytest --noconftest tests/unit/test_check_docs.py -q
       - name: Install ESLint
         run: npm install --no-save --no-package-lock eslint@9.39.1 globals@16.5.0
       - name: Page script syntax and lint (index.html)
@@ -105,8 +132,11 @@ jobs:
   tests:
     name: Unit, integration and system tests (Windows)
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
-    runs-on: windows-latest
+    # Never on GitHub's minutes by itself (owner rule 16): hosted Windows only when started by
+    # hand or with HOSTED_OK; a self-hosted Windows runner once vars.WINDOWS_RUNNER names one
+    # (not for a fork's PR). Otherwise skipped, and "CI passed" says to run them locally.
+    if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || vars.HOSTED_OK == 'true' || vars.WINDOWS_RUNNER != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.WINDOWS_RUNNER && fromJSON(vars.WINDOWS_RUNNER) || 'windows-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -128,25 +158,34 @@ jobs:
     name: CI passed
     needs: [changes, docs, lint, tests]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.RUNNER && fromJSON(vars.RUNNER) || vars.HOSTED_OK == 'true' && 'ubuntu-latest' || fromJSON('["self-hosted","linux","mother"]')) || 'ubuntu-latest' }}
     timeout-minutes: 2
     steps:
-      - name: Every job succeeded (or was skipped for a docs-only change)
+      - name: Every job succeeded (or was skipped for a docs-only change, or Windows tests left to the local run)
         env:
           RESULTS: ${{ toJSON(needs) }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          # The tests job's if:, without its docs-only part (a unit test keeps the two equal).
+          WINDOWS_TESTS_ON: ${{ github.event_name == 'workflow_dispatch' || vars.HOSTED_OK == 'true' || vars.WINDOWS_RUNNER != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         run: |
           echo "$RESULTS"
           python3 - <<'PY'
           import json, os, sys
           needs = json.loads(os.environ["RESULTS"])
           docs_only = os.environ["DOCS_ONLY"] == "true"
+          windows_on = os.environ["WINDOWS_TESTS_ON"] == "true"
           bad = []
           for job, r in needs.items():
               ok = r["result"] == "success" or (
-                  r["result"] == "skipped" and docs_only and job in ("lint", "tests"))
+                  r["result"] == "skipped" and docs_only and job in ("lint", "tests")) or (
+                  r["result"] == "skipped" and job == "tests" and not windows_on)
               if not ok:
                   bad.append(f"{job}: {r['result']}")
           print("docs-only change" if docs_only else "full suite")
+          if not docs_only and not windows_on and needs["tests"]["result"] == "skipped":
+              msg = ("Windows tests not run automatically: run them locally before release "
+                     "(owner rule 16)")
+              print(msg)
+              print("::warning::" + msg)
           sys.exit("Failed: " + ", ".join(bad) if bad else 0)
           PY
