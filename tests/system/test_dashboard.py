@@ -148,7 +148,7 @@ def restore_settings(server):
     before = _get("/api/settings")
     yield
     _post("/api/settings", {k: before[k] for k in
-                            ("interval", "hidden", "layout", "top_procs", "events_shown")})
+                            ("interval", "hidden", "layout", "top_procs", "events_shown", "fan_ranges", "temp_targets")})
 
 
 # ------------------------------------------------------------------ tests
@@ -614,6 +614,88 @@ def test_fan_rows_show_the_name_only(open_page):
 
 
 
+# ---- F21: pump and CPU fan speeds colored against their expected ranges
+def test_fan_level_helper(open_page):
+    page = open_page()
+    r = page.evaluate("""() => {
+        const pump = [2000, 2600, 4200, 6000], cpu = [1, 400, 2200, 2800];
+        return {kind: ['Pump Fan', 'CPU Fan', 'cpu fan', 'System Fan #1', 'GPU Fan 1'].map(fanKind),
+                pump: [0, 1600, 1999, 2000, 2599, 2600, 3270, 4200, 4201, 6000, 6001, null].map(v => fanLevel(v, pump)),
+                cpu: [0, 1, 399, 400, 1580, 2200, 2201, 2800, 2801, 3200].map(v => fanLevel(v, cpu))};
+    }""")
+    assert r["kind"] == ["pump", "cpu_fan", "cpu_fan", None, None]
+    assert r["pump"] == ["bad", "bad", "bad", "warn", "warn", "ok", "ok", "ok", "warn", "warn", "bad", None]
+    assert r["cpu"] == ["bad", "warn", "warn", "ok", "ok", "ok", "warn", "warn", "bad", "bad"]
+
+
+def _fans_route(fans, ranges=None):
+    def alter(route):
+        try:
+            resp = route.fetch()
+        except Exception:          # the page closed while this request was in flight
+            return
+        data = json.loads(resp.text())
+        if data:
+            if route.request.url.endswith("/api/settings"):
+                if ranges is not None:
+                    data["fan_ranges"] = ranges
+            else:
+                data["fans"] = fans
+        route.fulfill(response=resp, body=json.dumps(data))
+
+    def setup(page):
+        page.route(BASE + "/api/now", alter)
+        page.route(BASE + "/api/settings", alter)
+    return setup
+
+
+def _fan_colors(page):
+    return page.evaluate("""Object.fromEntries([...document.querySelectorAll('#fans tr')].map(tr =>
+        [tr.cells[0].textContent.trim(), tr.dataset.level || null]))""")
+
+
+MB = "MSI MS-7D19"
+GPU_FAN = {"name": "GPU Fan 1", "hw": "NVIDIA GeForce RTX 3090 Ti", "rpm": 1200, "pct": 40}
+
+
+@pytest.mark.parametrize("pump, cpu, want, swapped", [
+    (1600, 3200, {"Pump Fan": "bad", "CPU Fan": "bad"}, True),     # the cables on each other's headers
+    (3270, 1580, {"Pump Fan": "ok", "CPU Fan": "ok"}, False),      # after the person fixed them
+    (0, 1580, {"Pump Fan": "bad", "CPU Fan": "ok"}, False),        # stalled pump
+    (2300, 1580, {"Pump Fan": "warn", "CPU Fan": "ok"}, False),    # slow pump
+    (3270, 0, {"Pump Fan": "ok", "CPU Fan": "bad"}, False),        # stopped CPU fan
+    (0, 3200, {"Pump Fan": "bad", "CPU Fan": "bad"}, False),       # stopped pump: its own event, not "swapped"
+])
+def test_fan_colors(open_page, pump, cpu, want, swapped):
+    """The person: red, yellow and green for the CPU and pump fan numbers "would have told me
+    right away" that the pump and radiator fan cables were swapped."""
+    fans = [{"name": "CPU Fan", "hw": MB, "rpm": cpu, "pct": None},
+            {"name": "Pump Fan", "hw": MB, "rpm": pump, "pct": None}, GPU_FAN]
+    page = open_page(app=True, setup=_fans_route(fans))
+    page.wait_for_function("document.querySelectorAll('#fans tr').length >= 3", timeout=10000)
+    assert _fan_colors(page) == {**want, "GPU Fan 1": None}
+    colors = page.evaluate("""Object.fromEntries([...document.querySelectorAll('#fans tr[data-level]')].map(tr =>
+        [tr.dataset.level, getComputedStyle(tr.cells[1]).color]))""")
+    expect = {"ok": "rgb(63, 185, 80)", "warn": "rgb(210, 153, 34)", "bad": "rgb(248, 81, 73)"}
+    for level, color in colors.items():
+        assert color == expect[level], f"{level} value shown in {color}"
+    tip = page.get_attribute('#fans tr[data-level] td.r', 'title')
+    assert tip and tip.startswith("expected "), tip
+    assert (page.locator("#fanswap").count() == 1) == swapped
+    if swapped:
+        assert "CPU_FAN" in page.inner_text("#fanswap") and "PUMP_FAN" in page.inner_text("#fanswap")
+
+
+def test_fan_colors_follow_saved_ranges(open_page):
+    fans = [{"name": "CPU Fan", "hw": MB, "rpm": 1580, "pct": None},
+            {"name": "Pump Fan", "hw": MB, "rpm": 3270, "pct": None}]
+    ranges = {"pump": [3500, 4000, 5000, 6000], "cpu_fan": [1, 400, 1500, 2800]}
+    page = open_page(setup=_fans_route(fans, ranges))
+    page.wait_for_function("document.querySelectorAll('#fans tr[data-level]').length === 2", timeout=10000)
+    assert _fan_colors(page) == {"CPU Fan": "warn", "Pump Fan": "bad"}
+    assert page.get_attribute('#fans tr[data-level=bad] td.r', 'title') == "expected 4,000 to 5,000 RPM"
+
+
 def test_video_card_vram_tile(open_page):
     """The person: VRAM first in the second row as used/total, room for "24.0/24.0", and no
     duplicate footer line. Checked with the widest values."""
@@ -864,8 +946,9 @@ def test_red_band_on_every_temperature_card(fake_temps_page):
     for key, (r, g, b, a), band in pixels:
         assert band, f"{key}: no red band drawn"
         assert r > g + 15 and r > b + 15, f"{key}: top of the plot is not red: {(r, g, b, a)}"
-    labels = fake_temps_page.evaluate("charts.map(c => c.drawn.bandLabel)")
-    assert all("176" in t for t in labels), labels
+    labels = fake_temps_page.evaluate("Object.fromEntries(charts.map(c => [c.key, c.drawn.bandLabel]))")
+    # (2026-11-30, DESIGN.md F22) each band names its own sensor's limit
+    assert "176" in labels["gpu"] and "176" in labels["cpu"] and "131" in labels["zone"], labels
 
 
 def test_no_stochastic_on_the_temperature_cards(fake_temps_page):
@@ -1003,7 +1086,7 @@ GPU_READY = {
         "default": {"power_w": "default", "clock_cap": None, "fan": {"mode": "auto"}}},
     "request": {"preset": "silent"}, "result": {"ok": True}, "performance_warning": False}
 # what the server says on a PC without NVIDIA tools (served, so the tests don't depend on the
-# machine they run on: on an NVIDIA PC the real answer has controls, PCM-ISO-009)
+# machine they run on: on an NVIDIA PC the real answer has controls, PCM-ISO-012)
 GPU_NONE = {"available": False, "error": "no NVIDIA GPU tools on this PC", "limits": None,
             "now": None, "helper_ready": False, "helper_disabled": False,
             "conflict": {"gputweak_running": False, "gputweak_autostart": False, "check_failed": False},
@@ -1032,7 +1115,7 @@ def _answer(route):
 
 
 def _post_gpu(page, action):
-    """Run `action` (a click) and wait for the GPU POST it sends to be answered (PCM-ISO-010)."""
+    """Run `action` (a click) and wait for the GPU POST it sends to be answered (PCM-ISO-013)."""
     with page.expect_response(lambda r: "/api/gpu" in r.url and r.request.method == "POST"):
         action()
 
@@ -1096,7 +1179,7 @@ def test_gpu_tweak_conflict_and_setup_states(open_page):
 
 
 def test_a_card_that_grows_between_updates_never_overlaps_the_next(server, browser, restore_settings):
-    """PCM-LAYOUT-012: content that arrives on its own timer (the GPU controls load every 5 s,
+    """PCM-LAYOUT-013: content that arrives on its own timer (the GPU controls load every 5 s,
     not with the 1 s update) must re-run the layout, or a manual layout shows the grown card
     on top of the card below it until the next update."""
     _post("/api/settings", {"layout": OLD_LAYOUT, "hidden": []})
@@ -1150,7 +1233,7 @@ def test_gpu_read_failure_is_shown_and_logged_then_retried(open_page):
 
 
 def test_preset_focus_survives_the_refresh(open_page):
-    """PCM-LAYOUT-013: the presets are re-rendered every 5 s; keyboard focus must stay."""
+    """PCM-LAYOUT-014: the presets are re-rendered every 5 s; keyboard focus must stay."""
     page = open_page(setup=_gpu_routes(GPU_READY, []))
     page.wait_for_selector('#gpresets [data-preset="gaming"]:not([disabled])', timeout=15000)
     page.focus('#gpresets [data-preset="gaming"]')
@@ -1194,3 +1277,118 @@ def test_gpu_card_explains_a_failed_check_and_a_disabled_task(open_page):
     page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
     assert "turned off in Task Scheduler" in page.text_content("#gmsgs")
     assert not page.is_visible("#gSetup") and page.locator("#gPower").is_disabled()
+# ---- F22: target temperatures, green at or below target, yellow to the limit, red above
+def test_temp_level_helper(open_page):
+    page = open_page()
+    r = page.evaluate("""() => ({
+        gpu: [null, 100, 167, 167.1, 176, 176.1].map(v => tempLevel(v, 'gpu')),
+        cpu: [157, 158, 159, 176, 177].map(v => tempLevel(v, 'cpu')),
+        zone: [90, 113, 114, 131, 132].map(v => tempLevel(v, 'zone'))})""")
+    assert r["gpu"] == [None, "ok", "ok", "warn", "warn", "bad"]
+    assert r["cpu"] == ["ok", "ok", "warn", "warn", "bad"]
+    assert r["zone"] == ["ok", "ok", "warn", "warn", "bad"]
+
+
+def _temps_f(gpu, cpu, zone, targets=None):
+    """Routes: the latest readings (°F) and the history all at these values; optional targets."""
+    vals = {"gpu": _c(gpu), "cpu": _c(cpu), "zone": _c(zone)}
+
+    def now(route):
+        try:
+            resp = route.fetch()
+            data = json.loads(resp.text())
+            if data:
+                data["temps"] = dict(vals)
+                if data.get("gpu"):
+                    data["gpu"]["temp"] = vals["gpu"]
+            route.fulfill(response=resp, body=json.dumps(data))
+        except Exception:
+            pass
+
+    def history(route):
+        ts = [int(time.time()) - 600 + i * 5 for i in range(120)]
+        route.fulfill(status=200, content_type="application/json",
+                      body=json.dumps({"t": ts, **{k: [v] * len(ts) for k, v in vals.items()}}))
+
+    def settings(route):
+        try:
+            resp = route.fetch()
+            data = json.loads(resp.text())
+            if targets is not None:
+                data["temp_targets"] = targets
+            route.fulfill(response=resp, body=json.dumps(data))
+        except Exception:
+            pass
+
+    def setup(page):
+        page.route(BASE + "/api/now", now)
+        page.route(BASE + "/api/history", history)
+        page.route(BASE + "/api/settings", settings)
+    return setup
+
+
+GREEN, YELLOW, RED = "rgb(63, 185, 80)", "rgb(210, 153, 34)", "rgb(248, 81, 73)"
+
+
+def _legend_colors(page):
+    return page.evaluate("""Object.fromEntries(charts.map(c => {
+        const b = c.legend.querySelector('.lv b');
+        return [c.key, [getComputedStyle(b).color, b.title]];
+    }))""")
+
+
+def test_temperature_colors_follow_targets(open_page):
+    """The person: red, yellow and green "with target temp for GPU and for motherboard"."""
+    page = open_page(app=True, setup=_temps_f(160, 170, 140))
+    page.wait_for_function("charts.every(c => c.drawn && c.drawn.n > 10)", timeout=10000)
+    legend = _legend_colors(page)
+    assert legend["gpu"][0] == GREEN and legend["cpu"][0] == YELLOW and legend["zone"][0] == RED, legend
+    assert legend["gpu"][1] == "target 167 °F, limit 176 °F", legend
+    assert legend["zone"][1] == "target 113 °F, limit 131 °F", legend
+    cpu_temp = page.evaluate("""(() => { const s = [...document.querySelectorAll('#cpu .stat')]
+        .find(e => e.querySelector('.lbl').textContent.startsWith('Temp')).querySelector('.big');
+        return [getComputedStyle(s).color, s.title]; })()""")
+    assert cpu_temp == [YELLOW, "target 158 °F, limit 176 °F"], cpu_temp
+    if page.evaluate("!!document.querySelector('#gpu .stat')"):        # no GPU on the CI runner
+        gpu_temp = page.evaluate("""getComputedStyle([...document.querySelectorAll('#gpu .stat')]
+            .find(e => e.querySelector('.lbl').textContent.startsWith('Temp')).querySelector('.big')).color""")
+        assert gpu_temp == GREEN, gpu_temp
+
+
+def test_band_and_target_line_follow_each_sensor(open_page):
+    page = open_page(app=True, setup=_temps_f(170, 150, 125))
+    page.wait_for_function("charts.every(c => c.drawn && c.drawn.n > 10)", timeout=10000)
+    drawn = page.evaluate("Object.fromEntries(charts.map(c => [c.key, c.drawn]))")
+    assert [drawn[k]["limit"] for k in ("gpu", "cpu", "zone")] == [176, 176, 131], drawn
+    # GPU at 170 and board at 125 are within 10 °F of their limits: the limit is on the scale
+    assert drawn["gpu"]["limitOnScale"] and drawn["zone"]["limitOnScale"], drawn
+    assert drawn["zone"]["hi"] > 131 and drawn["zone"]["hi"] < 176, drawn["zone"]
+    # the target line is drawn only where the target is inside the scale
+    for k, d in drawn.items():
+        on = d["lo"] <= d["target"] <= d["hi"]
+        assert (d["targetY"] is not None) == on, (k, d)
+        if on:
+            assert d["bandTop"] <= d["targetY"] <= d["plotBottom"], (k, d)
+    # GPU 170: target 167 is on its 165-185 scale. Board 125: its scale starts at 120, above 113.
+    assert drawn["gpu"]["targetY"] is not None and drawn["zone"]["targetY"] is None, drawn
+
+
+def test_temp_targets_from_settings(open_page):
+    targets = {"gpu": [150, 165], "cpu": [140, 150], "zone": [130, 150]}
+    page = open_page(setup=_temps_f(160, 170, 140, targets))
+    page.wait_for_function("charts.every(c => c.drawn && c.drawn.n > 10)", timeout=10000)
+    legend = _legend_colors(page)
+    assert legend["gpu"][0] == YELLOW and legend["cpu"][0] == RED and legend["zone"][0] == YELLOW, legend
+    assert page.evaluate("charts.map(c => c.drawn.limit)") == [165, 150, 150]
+
+
+def test_target_line_stays_visible_on_a_grid_row(open_page):
+    """CodeRabbit PR #9 (PCM-LAYOUT-012): a CPU at 154 °F gives a 150-160 scale with a grid row
+    at 158 °F, the CPU target. The grid was drawn after the target line and covered it."""
+    page = open_page(app=True, setup=_temps_f(150, 154, 100))
+    page.wait_for_function("charts.every(c => c.drawn && c.drawn.n > 10)", timeout=10000)
+    d = page.evaluate("charts.find(c => c.key === 'cpu').drawn")
+    assert (d["lo"], d["hi"], d["target"]) == (150, 160, 158), d
+    r, g, b, a = page.evaluate("""(() => { const c = charts.find(c => c.key === 'cpu'), k = c.cv.width / c.cv.clientWidth;
+        return [...c.ctx.getImageData(Math.round((c.drawn.L + 2) * k), Math.floor(c.drawn.targetY * k), 1, 1).data]; })()""")
+    assert g > r + 40 and g > b + 40, f"target line not visible on its grid row: {(r, g, b, a)}"

@@ -3,7 +3,7 @@ and the exact nvidia-smi commands. Pure logic, no GPU access, so it is unit-test
 shared by server.py (not elevated) and gpu_helper.py (elevated), which both validate."""
 
 FAN_FLOOR = 30          # % : never lower in manual modes (the card's own minimum level)
-HEAT_ON_C = 80          # GPU at or above this: fans 100 % (TEMP_LIMIT_C, 176 F)
+HEAT_ON_C = 80          # GPU at or above this: fans 100 % (the default GPU temperature limit, 176 F)
 HEAT_OFF_C = 75         # ...until it is below this
 CURVE_T = (40, 90)      # allowed curve temperatures, C
 POWER_STEP = 5          # W

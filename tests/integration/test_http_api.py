@@ -59,12 +59,37 @@ def test_settings_get_includes_choices(api, srv):
     assert s["intervals"] == [1, 2, 5, 10, 30, 60] and s["list_max"] == 20
     assert s["history_seconds"] == srv.HISTORY_SECONDS
     assert s["interval"] == 1 and s["top_procs"] == 5
+    assert s["fan_ranges"] == {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
+    assert s["temp_targets"] == {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}
+
+
+def test_settings_post_temp_targets(api, srv):
+    hdr = {"Content-Type": "application/json", "Origin": f"http://{srv.HOST}:{srv.PORT}"}
+    body = json.dumps({"temp_targets": {"zone": [104, 122], "gpu": [180, 170]}})
+    status, _, data = api("POST", "/api/settings", body, hdr)
+    assert status == 200
+    want = {"gpu": [167, 176], "cpu": [158, 176], "zone": [104, 122]}
+    assert json.loads(data)["temp_targets"] == want
+    with open(srv.SETTINGS_FILE, encoding="utf-8") as f:
+        assert json.load(f)["temp_targets"] == want
+
+
+def test_settings_post_fan_ranges(api, srv):
+    hdr = {"Content-Type": "application/json", "Origin": f"http://{srv.HOST}:{srv.PORT}"}
+    body = json.dumps({"fan_ranges": {"pump": [1500, 2500, 4000, 5000], "cpu_fan": [1, 2, 3]}})
+    status, _, data = api("POST", "/api/settings", body, hdr)
+    assert status == 200
+    want = {"pump": [1500, 2500, 4000, 5000], "cpu_fan": [1, 400, 2200, 2800]}
+    assert json.loads(data)["fan_ranges"] == want
+    assert json.loads(api("GET", "/api/settings")[2])["fan_ranges"] == want
+    with open(srv.SETTINGS_FILE, encoding="utf-8") as f:
+        assert json.load(f)["fan_ranges"] == want
 
 
 def test_settings_post_validates_and_persists(api, srv):
     body = json.dumps({"interval": 5, "top_procs": 99, "hidden": ["gpu"]})
     status, _, data = api("POST", "/api/settings", body, {"Content-Type": "application/json",
-                                                          "Origin": "http://127.0.0.1:8765"})
+                                                          "Origin": f"http://{srv.HOST}:{srv.PORT}"})
     assert status == 200
     saved = json.loads(data)
     assert saved["interval"] == 5 and saved["top_procs"] == 5 and saved["hidden"] == ["gpu"]
@@ -85,7 +110,7 @@ def test_post_from_other_origin_is_forbidden(api, srv):
 
 
 def test_speedtest_post_triggers_a_run(api, srv):
-    assert api("POST", "/api/speedtest", "", {"Origin": "http://localhost:8765"})[0] == 200
+    assert api("POST", "/api/speedtest", "", {"Origin": f"http://localhost:{srv.PORT}"})[0] == 200
     assert srv.speed_now.is_set()
 
 

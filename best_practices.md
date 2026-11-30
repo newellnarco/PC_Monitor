@@ -3622,6 +3622,11 @@ change what it checks (`edited`, `ready_for_review`).
 ### `layout-interaction` (addition, 2026-11-30, PCM-LAYOUT-008)
 - A control that re-renders itself (Show/Hide) keeps keyboard focus on its replacement.
 
+### `sensor-sanity` (added 2026-11-30, PCM-SENSE-001)
+- A sensor the page shows (fan, pump, temperature, voltage) gets an expected range with a
+  green / yellow / red level, not only a "stopped" or "missing" check. Defaults live in one
+  place in `server.py` (`FAN_RANGES`, `TEMP_TARGETS`), can be overridden in `settings.json`
+  with validation, and the page and the server's Events use the same rule.
 ### `gpu-controls` (added 2026-11-30, PCM-GPU-001 to -007)
 - Every path that writes to the video card (server request, helper at logon) checks for other
   tuning programs itself and refuses when the check fails or cannot run.
@@ -3631,7 +3636,7 @@ change what it checks (`edited`, `ready_for_review`).
 - A scheduled task started on demand queues instead of dropping a second start.
 - A server answer only clears page state that existed when the request was sent.
 
-### `layout-interaction` (addition, 2026-11-30, PCM-LAYOUT-012/013)
+### `layout-interaction` (addition, 2026-11-30, PCM-LAYOUT-014/014)
 - A card whose content arrives outside the 1 s update re-runs the layout itself.
 - Every control rebuilt by a refresh keeps keyboard focus on its replacement (not only the one
   that was fixed first).
