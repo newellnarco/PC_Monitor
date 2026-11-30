@@ -884,3 +884,24 @@ the branch is cut.
 |---|---|---|---|
 | [Match the production polling arguments before killing a reader](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856249) | Yes, fixed | PCM-INST-004 | `instance-control` |
 | [Run the parent from an isolated server copy](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856264) | Yes, fixed (and the same gap in the other app copies) | PCM-ISO-008 | `test-isolation` |
+
+## 2026-11-30: PCM-LAYOUT-012 — GPU controls card grew over the card below it
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, Windows CI on PR #11
+  (`test_old_temps_layout_shows_three_cards_without_overlap`: `['gpuctl/mobo']`). It passed in
+  the Linux sandbox, where the timing happened to differ.
+- **Symptom:** with a saved (manual) layout, the GPU controls card could cover the top of the
+  Motherboard card below it for up to a second after its controls appeared.
+- **Root cause:** the layout re-runs after each 1 s update, but the GPU controls load on their
+  own 5 s timer. When they arrived between updates the card grew taller in place and nothing
+  pushed the next card down until the following update.
+- **Fix:** `loadGpu()` re-runs `layout()` and `fit()` after rendering, and editing a control
+  re-runs `layout()` (the fan row shows and hides).
+- **Prevention:** `test_a_card_that_grows_between_updates_never_overlaps_the_next` loads the
+  GPU controls and checks for overlap in the same step, before any update could hide it.
+  Mutation-checked: without the fix it fails with `['gpuctl/mobo']`, the CI failure exactly.
+- **Lesson:** any card whose content arrives outside the 1 s update must lay out again itself.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-012 | GPU controls card grew over the card below it |

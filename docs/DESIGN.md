@@ -689,3 +689,7 @@ hand on the Office PC at switch-over.
   when needed, floor, no temperature, auto on stop, auto after three failures, watchdog rules
   and the helper's watchdog), system `test_gpu_presets_and_manual_controls` (fan choices) and
   `test_gpu_card_shows_fan_state_and_heat_override`. Not yet covered: real NVAPI writes.
+
+*Changes 2026-11-30 (F20, PCM-LAYOUT-012):* the GPU controls card loads every 5 s, apart from
+the 1 s update, so it re-runs the card layout itself after it renders. Tested by
+`test_a_card_that_grows_between_updates_never_overlaps_the_next` (system).

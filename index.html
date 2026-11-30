@@ -864,7 +864,8 @@ async function loadGpu() {
   try {
     gpu = await (await fetch('/api/gpu', {cache:'no-store', signal:AbortSignal.timeout(8000)})).json();
   } catch (e) { gpu = null; }
-  renderGpuCtl();
+  // loads on its own timer, not with the 1 s update, so it makes room itself (PCM-LAYOUT-012)
+  renderGpuCtl(); layout(); fit();
 }
 async function postGpu(path, body) {
   const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {})});
@@ -873,7 +874,7 @@ async function postGpu(path, body) {
   gpuEdited = false; setTimeout(loadGpu, 1500);
 }
 $('gpresets').onclick = e => { const b = e.target.closest('[data-preset]'); if (b && !b.disabled) postGpu('/api/gpu', {preset: b.dataset.preset}); };
-for (const el of [$('gPower'), $('gClock'), $('gFanMode'), $('gFan')]) el.oninput = () => { gpuEdited = true; renderGpuCtl(); };
+for (const el of [$('gPower'), $('gClock'), $('gFanMode'), $('gFan')]) el.oninput = () => { gpuEdited = true; renderGpuCtl(); layout(); };
 $('gApply').onclick = () => postGpu('/api/gpu', {power_w: +$('gPower').value,
   clock_cap: +$('gClock').value >= 1000 ? +$('gClock').value : null, fan: fanFromControls(gpu)});
 $('gSetup').onclick = () => postGpu('/api/gpu/setup');

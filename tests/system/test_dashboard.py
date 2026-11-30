@@ -1075,3 +1075,35 @@ def test_gpu_tweak_conflict_and_setup_states(open_page):
     page.click("#gSetup")
     page.wait_for_timeout(300)
     assert posts[-1] == ("gpu/setup", {})
+
+
+def test_a_card_that_grows_between_updates_never_overlaps_the_next(server, browser, restore_settings):
+    """PCM-LAYOUT-012: content that arrives on its own timer (the GPU controls load every 5 s,
+    not with the 1 s update) must re-run the layout, or a manual layout shows the grown card
+    on top of the card below it until the next update."""
+    _post("/api/settings", {"layout": OLD_LAYOUT, "hidden": []})
+    ctx = browser.new_context(viewport={"width": 1400, "height": 1000})
+    ctx.add_init_script(FAKE_PYWEBVIEW)
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    served = {"state": None}            # None: the real server's answer (no NVIDIA card here)
+    page.route(BASE + "/api/gpu**", lambda r: r.continue_() if served["state"] is None else r.fulfill(
+        status=200, content_type="application/json", body=json.dumps(served["state"])))
+    try:
+        page.goto(BASE + "/?app=1")
+        wait_live(page, errors)
+        page.wait_for_function("!document.querySelector('#gpuctl .sub').textContent.startsWith('Reading')")
+        assert page.evaluate(NO_OVERLAP) == []
+        served["state"] = GPU_READY
+        # load and check in one go, before the next 1 s update could re-run the layout
+        grown, overlap = page.evaluate("""async (check) => {
+          const h = document.querySelector('[data-card=gpuctl]').offsetHeight;
+          await loadGpu();
+          return [document.querySelector('[data-card=gpuctl]').offsetHeight - h, eval(check)()];
+        }""", NO_OVERLAP)
+        assert grown > 50, "the GPU card should have grown with the controls"
+        assert overlap == []
+    finally:
+        ctx.close()
+    assert not errors, errors
