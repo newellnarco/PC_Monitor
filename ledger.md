@@ -1055,3 +1055,106 @@ the branch is cut.
 | PCM-DATA-001 | Readings and open issues lived only in memory |
 | PCM-READ-002 | "No UPS found" and "hidapi missing" were silent |
 | PCM-DATA-002 | Retention on a clock near 1970 made every write fail |
+
+
+## 2026-11-30: PCM-DATA-003 — F23's own writes could still be lost or misread (PR #10 review)
+- **Family:** `data-durability`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #10.
+- **Symptom / root cause, one per finding:**
+  1. A failed `save_active` was never retried while the set of open issues stayed the same
+     ([r4740416486](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416486)).
+  2. The swap of `active_issues.json` used `os.replace`, which on Windows does not force the
+     rename itself to disk ([r4740416468](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416468)).
+  3. At start the open issues were cleared from disk before their closures were written, so
+     a second power cut in that window lost them
+     ([r4740416516](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416516)).
+  4. A sampler line could land between the `stop` marker and closing the log
+     ([r4740416460](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416460)).
+  5. `begin_run` returned a gap it had failed to write
+     ([r4740416453](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416453)).
+  6. The shut-off check (which can write `power_loss`) started before `begin_run` read the
+     last record, so the gap could start at the wrong record
+     ([r4740416527](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416527)).
+  7. Retention subtracted 7 x 86400 s, so the spring daylight-saving change moved the cutoff
+     a calendar day ([r4740416437](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416437)).
+- **Fix:** (1) `save_active` returns success and `track_issues` retries until it is saved;
+  (2) `_durable_replace` uses `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`
+  on Windows and fsyncs the folder elsewhere; (3) the previous run's issues move to
+  `active_issues.json.pending`, which `read_active` also reads, and is removed only after
+  every closure is written; (4) `end_run` writes `stop` and closes under one lock
+  (`write(..., close_after=True)`); (5) an unwritten gap is logged and not returned;
+  (6) `start_persistence` runs `begin_run` before the shut-off check; (7) the cutoff is today's
+  local date minus 7 calendar days.
+- **Prevention:** `test_active_save_is_retried_until_it_succeeds`,
+  `test_open_issues_stay_on_disk_until_closed`, `test_stop_is_written_and_the_log_closed_in_one_step`,
+  `test_unwritten_gap_is_not_reported_as_saved`,
+  `test_gap_is_anchored_to_the_last_record_before_recovery_writes`,
+  `test_retention_counts_calendar_days_not_24_hour_blocks`. All failed before the fix. The
+  retention test can only fail in a time zone with daylight saving (it fails on this PC,
+  Pacific; CI runs in UTC). The write-through rename has no test that could fail: a power
+  cut can't be simulated, so it is checked only for replacing the file.
+- **Lesson:** a durability feature has to be durable at every step, including its own
+  startup and shutdown, and its retries.
+
+## 2026-11-30: PCM-READ-003 — a failed Kernel-Power query read as "no power loss" (PR #10 review)
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #10
+  ([r4740416507](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416507)).
+- **Symptom:** `-ErrorAction SilentlyContinue` hid any `Get-WinEvent` failure, so a failed
+  query printed 0 and was taken as "Windows restarted normally".
+- **Fix:** the query uses `-ErrorAction Stop`; "no matching events" prints 0, any other error
+  prints `ERR:` and exits 1; Python accepts only a digits-only answer with exit 0, otherwise
+  `None` ("cause unknown"). Checked against the real event log on this PC: True for the last
+  hour (6:23 AM event), False for a future start time.
+- **Prevention:** `test_kernel_power_query_failure_is_not_zero_matches` (5 cases).
+- **Lesson:** the PCM-READ-001 class again, in PowerShell: never silence errors around a
+  query whose answer is used.
+
+## 2026-11-30: PCM-READ-004 — UPS reading and its reason came from two reads (PR #10 review)
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #10
+  ([r4740416500](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416500)).
+- **Symptom:** the sampler copied `ups_state` once for the reading and read it again for the
+  reason, so a UPS thread update in between could give a reading and a reason together, or
+  neither.
+- **Fix:** `ups_reading(now)` takes one copy and derives both from it.
+- **Prevention:** `test_ups_reading_and_reason_come_from_one_snapshot`; integration check that
+  every readings line has exactly one of `ups` and `ups_err`.
+
+## 2026-11-30: PCM-ISO-012 — test checks that could pass without the behaviour (PR #10 review)
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #10
+  ([r4740416588](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416588),
+  [r4740416559](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416559),
+  [r4740416578](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416578)).
+- **Fix:** the fsync spy reads the file at the moment of fsync (the row must already be
+  flushed); the sampler child also waits for five rows on disk before exiting; the history
+  system test waits for every chart to have drawn over 100 saved points, not only for the
+  array to hold them.
+
+## 2026-11-30: CodeRabbit findings index for PR #10
+| CodeRabbit finding (PR #10) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Retention in calendar days](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416437) | Yes, fixed | PCM-DATA-003 | `data-durability` |
+| [Don't report an unwritten gap](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416453) | Yes, fixed | PCM-DATA-003 | `data-durability` |
+| [`stop` must be the last record](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416460) | Yes, fixed | PCM-DATA-003 | `data-durability` |
+| [Durable swap of the active-issues file](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416468) | Yes, fixed | PCM-DATA-003 | `data-durability` |
+| [Use the recovery end time for power events](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416477) | Not changed: every power-log entry is stamped with when the problem started and says how long it lasted (F4, `track_issues`); interrupted ones follow the same rule and the message says why it ended | — | — |
+| [Retry failed active-issue saves](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416486) | Yes, fixed | PCM-DATA-003 | `data-durability` |
+| [UPS reading and reason from one state](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416500) | Yes, fixed | PCM-READ-004 | `read-status` |
+| [Failed Windows query is not zero matches](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416507) | Yes, fixed | PCM-READ-003 | `read-status` |
+| [Keep previous-run issues until closed](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416516) | Yes, fixed (a closure written just before a second power cut can be written again next time; a duplicate Events line is the accepted cost) | PCM-DATA-003 | `data-durability` |
+| [Anchor the gap before recovery writes](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416527) | Yes, fixed | PCM-DATA-003 | `data-durability` |
+| [Restart test without live host probes](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416539) | Not changed: the test checks what the real `server.py` writes and reloads, which needs its real startup; the probes don't affect any assertion, as in the other real-server tests (`test_single_server_and_log.py`) | — | — |
+| [Sampler test: import from the temp copy](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416552) | Not changed here: that setup is the existing test's (PR #9); data files are already redirected to the temp folder | — | — |
+| [Sampler test: wait for five rows on disk](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416559) | Yes, fixed | PCM-ISO-012 | `test-isolation` |
+| [History test without live host probes](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416572) | Not changed: same reason as the restart test | — | — |
+| [History test: chart draws the saved points](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416578) | Yes, fixed | PCM-ISO-012 | `test-isolation` |
+| [Row flushed before fsync](https://github.com/newellnarco/PC_Monitor/pull/10#discussion_r4740416588) | Yes, fixed | PCM-ISO-012 | `test-isolation` |
+
+| Id | Entry |
+|---|---|
+| PCM-DATA-003 | F23's own writes could still be lost or misread |
+| PCM-READ-003 | A failed Kernel-Power query read as "no power loss" |
+| PCM-READ-004 | UPS reading and its reason came from two reads |
+| PCM-ISO-012 | Test checks that could pass without the behaviour |

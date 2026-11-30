@@ -66,6 +66,8 @@ def test_saved_readings_are_on_the_chart_when_the_page_goes_live(seeded_server):
             page.goto(BASE + "/")
             page.wait_for_function(
                 "document.getElementById('status').textContent.startsWith('live')", timeout=20000)
+            # the charts actually plot the saved points, not only hold them (PR #10 review)
+            page.wait_for_function("charts.every(c => c.drawn && c.drawn.n > 100)", timeout=10000)
             got = page.evaluate("({n: hist.t.length, first: hist.t[0],"
                                 " cpu: hist.cpu.filter(v => v != null).length})")
         finally:

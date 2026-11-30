@@ -14,6 +14,7 @@ Sources
 """
 import atexit
 import ctypes
+import datetime
 import http.client
 import json
 import logging
@@ -444,15 +445,22 @@ def ups_loop(load_hid=None, sleep=time.sleep, passes=None):
             sleep(10)
 
 
-def ups_problem(now):
+def ups_problem(now, state=None):
     """Why the snapshot has no UPS reading, or None when it has a fresh one."""
-    if now - ups_state["at"] < 10:
+    state = ups_state if state is None else state
+    if now - state["at"] < 10:
         return None
-    if ups_state.get("err"):
-        return ups_state["err"]
-    if ups_state["at"]:
-        return f"no UPS reading for {now - ups_state['at']:.0f} s"
+    if state.get("err"):
+        return state["err"]
+    if state["at"]:
+        return f"no UPS reading for {now - state['at']:.0f} s"
     return "no UPS reading yet"
+
+
+def ups_reading(now, state=None):
+    """(reading, reason): from ONE copy of the UPS state, so the two never disagree."""
+    snap = dict(ups_state if state is None else state)
+    return (snap if now - snap["at"] < 10 else None), ups_problem(now, snap)
 
 
 # ------------------------------------------------------- internet speed test
@@ -734,35 +742,46 @@ class ReadingsLog:
             raise
         return f
 
-    def write(self, rec):
+    def write(self, rec, close_after=False):
         with self._lock:
             if self._closed:
                 return False
-            try:
-                day = time.strftime("%Y-%m-%d", time.localtime(self.clock()))
-                if day != self._day:
-                    if self._f:
-                        self._f.close()
-                    self._f, self._day = None, None
-                    self._f, self._day = self._open(day), day
-                    self.prune()
-                self._f.write(json.dumps(rec, separators=(",", ":")).encode() + b"\n")
-                self._f.flush()
-                self.fsync(self._f.fileno())
-                return True
-            except (OSError, ValueError) as e:
-                log_failure("readings log", e)
+            if close_after:            # last record: nothing may land after it
+                ok = self._write(rec)
+                self._close()
+                return ok
+            return self._write(rec)
+
+    def _write(self, rec):
+        try:
+            day = time.strftime("%Y-%m-%d", time.localtime(self.clock()))
+            if day != self._day:
                 if self._f:
-                    try:
-                        self._f.close()
-                    except OSError:
-                        pass
+                    self._f.close()
                 self._f, self._day = None, None
-                return False
+                self._f, self._day = self._open(day), day
+                self.prune()
+            self._f.write(json.dumps(rec, separators=(",", ":")).encode() + b"\n")
+            self._f.flush()
+            self.fsync(self._f.fileno())
+            return True
+        except (OSError, ValueError) as e:
+            log_failure("readings log", e)
+            if self._f:
+                try:
+                    self._f.close()
+                except OSError:
+                    pass
+            self._f, self._day = None, None
+            return False
 
     def prune(self):
         """Delete readings files more than keep_days days old (only names we write)."""
-        cutoff = _local_day(self.clock() - self.keep_days * 86400, "0000-00-00")
+        try:          # calendar days, so a daylight-saving change can't shift the cutoff
+            cutoff = str(datetime.date.fromtimestamp(self.clock())
+                         - datetime.timedelta(days=self.keep_days))
+        except (OSError, OverflowError, ValueError):
+            cutoff = "0000-00-00"
         gone = []
         try:
             names = os.listdir(self.folder)
@@ -780,13 +799,16 @@ class ReadingsLog:
 
     def close(self):
         with self._lock:
-            self._closed = True
-            if self._f:
-                try:
-                    self._f.close()
-                except OSError:
-                    pass
-            self._f = None
+            self._close()
+
+    def _close(self):
+        self._closed = True
+        if self._f:
+            try:
+                self._f.close()
+            except OSError:
+                pass
+        self._f = None
 
 
 def _readings_files(folder):
@@ -852,14 +874,15 @@ def begin_run(rlog, boot_time, now=None):
     if prev is not None and prev.get("ev") != "stop":
         last_t = _rec_t(prev)
         gap = {"ev": "gap", "from": last_t, "to": now, "rebooted": last_t < boot_time}
-        rlog.write(gap)
+        if not rlog.write(gap):
+            log.warning("could not record the gap after the previous run (%s)", gap)
+            gap = None
     rlog.write({"ev": "start", "t": now, "pid": os.getpid()})
     return gap
 
 
 def end_run(rlog):
-    rlog.write({"ev": "stop", "t": rlog.clock()})
-    rlog.close()
+    rlog.write({"ev": "stop", "t": rlog.clock()}, close_after=True)
 
 
 def _r(v, nd=1):
@@ -895,22 +918,45 @@ def load_history(folder, now, window, interval):
 ACTIVE_FILE = os.path.join(HERE, "active_issues.json")
 
 
+def _durable_replace(src, dst):
+    """os.replace, but on Windows the rename itself is written through to disk
+    (MoveFileEx with MOVEFILE_WRITE_THROUGH), so a power cut can't undo it."""
+    if os.name == "nt":
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        if not k32.MoveFileExW(ctypes.c_wchar_p(src), ctypes.c_wchar_p(dst), 0x1 | 0x8):
+            raise ctypes.WinError(ctypes.get_last_error())
+    else:
+        os.replace(src, dst)
+        fd = os.open(os.path.dirname(dst) or ".", os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _write_json_durably(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    _durable_replace(tmp, path)
+
+
 def save_active(active):
-    """Write the open issues: temp file, fsync, then swap in, so it is never half written."""
-    tmp = ACTIVE_FILE + ".tmp"
+    """Write the open issues: temp file, fsync, then a written-through swap, so it is never
+    half written. True if saved (the caller retries until it is)."""
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(active, f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, ACTIVE_FILE)
+        _write_json_durably(ACTIVE_FILE, active)
+        return True
     except OSError as e:
         log_failure("active issues file", e)
+        return False
 
 
-def read_active():
+def _read_issues(path):
     try:
-        with open(ACTIVE_FILE, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             d = json.load(f)
     except (OSError, ValueError):
         return {}
@@ -918,6 +964,11 @@ def read_active():
         return {}
     return {k: v for k, v in d.items() if isinstance(v, dict) and isinstance(v.get("msg"), str)
             and isinstance(v.get("since"), (int, float)) and v.get("sev") in ("error", "warn", "info")}
+
+
+def read_active():
+    """Open issues not yet closed: the sampler's file plus any a restart is still closing."""
+    return {**_read_issues(ACTIVE_FILE), **_read_issues(ACTIVE_FILE + ".pending")}
 
 
 def _span(seconds):
@@ -968,6 +1019,9 @@ def _record_cleared(done, now, why=""):
             pass
 
 
+_active_saved = True
+
+
 def track_issues(now, found):
     """found: {id: (category, severity, message, hold_seconds)} true right now."""
     before = set(_active)
@@ -981,8 +1035,11 @@ def track_issues(now, found):
             cur.update(cat=cat, sev=sev, msg=msg)
     for key in [k for k in _active if k not in found]:
         _record_cleared(_active.pop(key), now)
+    global _active_saved
     if set(_active) != before:         # on disk the moment one starts or ends (F23)
-        save_active(_active)
+        _active_saved = False
+    if not _active_saved:              # a failed save is retried on the next pass
+        _active_saved = save_active(_active)
     order = {"error": 0, "warn": 1, "info": 2}
     return sorted(_active.values(), key=lambda i: (order[i["sev"]], i["since"]))
 
@@ -1233,8 +1290,7 @@ def _sampler():
             power.update(plugged=bat.power_plugged, percent=bat.percent,
                          secs_left=secs)
 
-        ups = dict(ups_state) if now - ups_state["at"] < 10 else None
-        ups_err = ups_problem(now)
+        ups, ups_err = ups_reading(now)
         power["ups"] = ups
         power["ups_err"] = ups_err
 
@@ -1436,18 +1492,25 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
 
-def kernel_power_41_since(t):
+# Get-WinEvent throws when nothing matches; that one error means 0, any other is a failure.
+KP41_PS = ("try {{ @(Get-WinEvent -FilterHashtable @{{LogName='System';"
+           "ProviderName='Microsoft-Windows-Kernel-Power';Id=41;StartTime=[datetime]'{since}'}}"
+           " -ErrorAction Stop).Count }} catch {{ if ($_.FullyQualifiedErrorId -like"
+           " 'NoMatchingEventsFound*') {{ 0 }} else {{ 'ERR: ' + $_.Exception.Message; exit 1 }} }}")
+
+
+def kernel_power_41_since(t, run=subprocess.run):
     """True if Windows logged an unexpected power loss (Kernel-Power 41) since about t,
-    False if not, None if the event log could not be read."""
+    False if the query worked and found none, None if the event log could not be read."""
     try:
         since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t - 60))
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-             "@(Get-WinEvent -FilterHashtable @{LogName='System';"
-             "ProviderName='Microsoft-Windows-Kernel-Power';Id=41;"
-             f"StartTime=[datetime]'{since}'}} -ErrorAction SilentlyContinue).Count"],
-            capture_output=True, text=True, timeout=40, creationflags=NO_WINDOW)
-        return int(out.stdout.strip() or 0) >= 1
+        out = run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                   KP41_PS.format(since=since)],
+                  capture_output=True, text=True, timeout=40, creationflags=NO_WINDOW)
+        text = (out.stdout or "").strip()
+        if out.returncode != 0 or not text.isdigit():
+            raise RuntimeError(f"exit {out.returncode}: {text[:200]}")
+        return int(text) >= 1
     except Exception as e:
         log_failure("kernel-power query", e)
         return None
@@ -1476,14 +1539,27 @@ def check_last_shutdown(rlog=None, boot_time=None, kp41=kernel_power_41_since, t
     and Windows says it was not a clean shutdown, record a hard shut-off with those final
     readings. Issues that were still open then are closed with the reason (F23)."""
     open_issues = read_active()          # read before the sampler saves its own
+    pending = ACTIVE_FILE + ".pending"   # kept until every closure is written (PR #10 review)
     if open_issues:
-        save_active({})
+        try:
+            _write_json_durably(pending, open_issues)
+            save_active({})
+        except OSError as e:
+            log_failure("pending issues file", e)
+
+    def done():
+        if open_issues:
+            try:
+                os.remove(pending)
+            except OSError:
+                pass
     d = _last_readings(rlog)
     boot = psutil.boot_time() if boot_time is None else boot_time
     if d is None or d["t"] >= boot - 5:  # same Windows session: only the monitor restarted
         end = d["t"] if d else time.time()
         for issue in open_issues.values():
             _record_cleared(issue, max(end, issue["since"]), " — interrupted when the monitor stopped")
+        done()
         return
     t = d["t"]
 
@@ -1494,6 +1570,7 @@ def check_last_shutdown(rlog=None, boot_time=None, kp41=kernel_power_41_since, t
                None: " — interrupted when the PC went down (cause unknown)"}[lost]
         for issue in open_issues.values():
             _record_cleared(issue, max(t, issue["since"]), why)
+        done()
         if not lost:
             return
         if rlog is not None:
@@ -1510,6 +1587,14 @@ def check_last_shutdown(rlog=None, boot_time=None, kp41=kernel_power_41_since, t
         threading.Thread(target=worker, daemon=True).start()
     else:
         worker()
+
+
+def start_persistence(rlog, boot_time, kp41=kernel_power_41_since, threaded=True):
+    """Startup order matters: the gap is taken from the previous run's last record BEFORE
+    the shut-off check (which may write a power_loss marker) starts. Returns the gap."""
+    gap = begin_run(rlog, boot_time)
+    check_last_shutdown(rlog, boot_time, kp41=kp41, threaded=threaded)
+    return gap
 
 
 def _stop_cleanly(*_):
@@ -1532,8 +1617,7 @@ if __name__ == "__main__":
         log_failure("orphan cleanup", e)
     readings = ReadingsLog(READINGS_DIR)
     readings.prune()
-    check_last_shutdown(readings)        # reads the last readings before this run adds any
-    if begin_run(readings, psutil.boot_time()):
+    if start_persistence(readings, psutil.boot_time()):
         log.warning("previous run ended without a clean stop (power cut, crash or kill)")
     history.extend(load_history(READINGS_DIR, time.time(), HISTORY_SECONDS, settings["interval"]))
     log.info("reloaded %d saved temperature readings", len(history))

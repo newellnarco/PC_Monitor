@@ -23,33 +23,29 @@ class Clock:
         return self.t
 
 
-@pytest.fixture
-def fsyncs(monkeypatch):
-    calls = []
-    real = os.fsync
-
-    def spy(fd):
-        calls.append(fd)
-        real(fd)
-    return calls, spy
-
-
 def lines(path):
     with open(path, encoding="utf-8") as f:
         return [json.loads(x) for x in f if x.strip()]
 
 
 # ------------------------------------------------------------------ the log itself
-def test_each_write_is_one_line_flushed_and_fsynced(srv, tmp_path, fsyncs):
-    calls, spy = fsyncs
+def test_each_write_is_one_line_flushed_and_fsynced(srv, tmp_path):
+    path = tmp_path / "r" / "readings-2026-11-30.jsonl"
+    seen_at_fsync = []
+    real = os.fsync
+
+    def spy(fd):
+        # what another reader sees at the moment of fsync: the row must already be
+        # flushed out of Python's buffer (CodeRabbit PR #10, r4740416588)
+        seen_at_fsync.append(len(lines(path)))
+        real(fd)
     clock = Clock(day_t(2026, 11, 30, 10))
     rlog = srv.ReadingsLog(str(tmp_path / "r"), fsync=spy, clock=clock)
     for i in range(3):
         clock.t += 1
         assert rlog.write({"t": clock.t, "cpu_t": 40 + i}) is True
-        # readable by another reader straight away: flushed, not sitting in a buffer
-        assert len(lines(tmp_path / "r" / "readings-2026-11-30.jsonl")) == i + 1
-    assert len(calls) == 3
+        assert len(lines(path)) == i + 1
+    assert seen_at_fsync == [1, 2, 3]
     rlog.close()
 
 
@@ -399,3 +395,109 @@ def test_shutdown_check_uses_the_newer_readings_log(srv, tmp_path):
     assert seen == [1003.0]
     hard = [p for p in srv.power_log if "hard shut off" in p["msg"]][0]
     assert "CPU 190 °F" in hard["msg"] and "mains 118 V" in hard["msg"] and hard["end"] == 1003
+
+
+# ------------------------------------------------------------------ PR #10 review findings
+def test_retention_counts_calendar_days_not_24_hour_blocks(srv, tmp_path):
+    """r4740416437: across a daylight-saving change, 7 x 86400 s is not 7 calendar days."""
+    import datetime
+    for when in (day_t(2026, 11, 8, 0, 30), day_t(2026, 3, 15, 0, 30), day_t(2026, 6, 1, 12)):
+        folder = tmp_path / str(int(when))
+        folder.mkdir()
+        today = datetime.date.fromtimestamp(when)
+        for back in range(5, 11):
+            (folder / f"readings-{today - datetime.timedelta(days=back)}.jsonl").write_text("{}\n")
+        rlog = srv.ReadingsLog(str(folder), keep_days=7, clock=Clock(when))
+        gone = sorted(rlog.prune())
+        assert gone == sorted(f"readings-{today - datetime.timedelta(days=b)}.jsonl" for b in (8, 9, 10))
+
+
+def test_unwritten_gap_is_not_reported_as_saved(srv, tmp_path, caplog):
+    """r4740416453"""
+    (tmp_path / "readings-2026-11-30.jsonl").write_text(json.dumps({"t": 1.0}) + "\n")
+    rlog = srv.ReadingsLog(str(tmp_path), clock=Clock(day_t(2026, 11, 30)))
+    rlog.write = lambda rec: False
+    with caplog.at_level("WARNING", logger="server"):
+        assert srv.begin_run(rlog, boot_time=0) is None
+    assert any("gap" in r.getMessage() for r in caplog.records)
+
+
+def test_stop_is_written_and_the_log_closed_in_one_step(srv, tmp_path):
+    """r4740416460: no sampler line may land between "stop" and closing."""
+    rlog = srv.ReadingsLog(str(tmp_path), clock=Clock(day_t(2026, 11, 30)))
+    rlog.write({"t": 1})
+    rlog.close = lambda: pytest.fail("end_run must not close in a second, separate step")
+    srv.end_run(rlog)
+    assert rlog.write({"t": 2}) is False
+    assert lines(tmp_path / "readings-2026-11-30.jsonl")[-1]["ev"] == "stop"
+
+
+def test_active_save_is_retried_until_it_succeeds(srv, monkeypatch):
+    """r4740416486"""
+    results = [False, False, True]
+    calls = []
+    monkeypatch.setattr(srv, "save_active", lambda a: (calls.append(dict(a)), results.pop(0))[1])
+    found = {"cpu_temp": ("CPU", "warn", "CPU temperature high: 180 °F", 0)}
+    for t in range(6):
+        srv.track_issues(100.0 + t, found)
+    assert len(calls) == 3                    # failed, failed, saved, then no more writes
+
+
+def test_ups_reading_and_reason_come_from_one_snapshot(srv):
+    """r4740416500"""
+    now = 1000.0
+    fresh = {"at": now - 5, "err": "read failed: OSError: x", "input_v": 120}
+    ups, err = srv.ups_reading(now, fresh)
+    assert ups["input_v"] == 120 and err is None
+    ups, err = srv.ups_reading(now, {**fresh, "at": now - 30})
+    assert ups is None and err == "read failed: OSError: x"
+
+
+class Ran:
+    def __init__(self, rc, out):
+        self.returncode, self.stdout, self.stderr = rc, out, ""
+
+
+@pytest.mark.parametrize("rc, out, want", [
+    (0, "2\n", True), (0, "0\n", False), (1, "", None), (0, "ERR: access denied\n", None),
+    (0, "", None),
+])
+def test_kernel_power_query_failure_is_not_zero_matches(srv, rc, out, want):
+    """r4740416507: a failed event-log query must read as 'unknown', never as 'no power loss'."""
+    assert srv.kernel_power_41_since(1000.0, run=lambda *a, **k: Ran(rc, out)) is want
+
+
+def test_open_issues_stay_on_disk_until_closed(srv, tmp_path):
+    """r4740416516: if the PC dies again while the previous run's issues are being closed,
+    they are still there to close next time."""
+    _seed_open_issues(srv, OPEN)
+    with open(srv.LAST_FILE, "w", encoding="utf-8") as f:
+        json.dump({"t": 1000.0}, f)
+    on_disk = []
+
+    def kp41(t):        # runs before the closures are written
+        on_disk.append(set(srv.read_active()))
+        return True
+    rlog = srv.ReadingsLog(str(tmp_path / "r"), clock=Clock(2000.0))
+    srv.check_last_shutdown(rlog, boot_time=1500.0, kp41=kp41, threaded=False)
+    assert on_disk == [set(OPEN)]
+    assert srv.read_active() == {}
+    # the sampler saving its own (empty) set meanwhile must not drop the pending ones
+    _seed_open_issues(srv, OPEN)
+    srv.check_last_shutdown(rlog, boot_time=1500.0,
+                            kp41=lambda t: (srv.save_active({}), on_disk.append(set(srv.read_active())))[0] or True,
+                            threaded=False)
+    assert on_disk[-1] == set(OPEN)
+    rlog.close()
+
+
+def test_gap_is_anchored_to_the_last_record_before_recovery_writes(srv, tmp_path):
+    """r4740416527: the recovery's power_loss marker must not become the gap's start."""
+    rlog = srv.ReadingsLog(str(tmp_path), clock=Clock(day_t(2026, 11, 30, 9)))
+    last = day_t(2026, 11, 30, 8)
+    rlog.write({"t": last, "cpu_t": 60.0})
+    gap = srv.start_persistence(rlog, boot_time=last + 60, kp41=lambda t: True, threaded=False)
+    rlog.close()
+    assert gap["from"] == last and gap["rebooted"] is True
+    evs = [r.get("ev") for r in lines(tmp_path / "readings-2026-11-30.jsonl")]
+    assert evs == [None, "gap", "start", "power_loss"]

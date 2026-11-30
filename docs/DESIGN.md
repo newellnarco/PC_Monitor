@@ -771,3 +771,15 @@ Tests:
   hour of readings shows them on the temperature chart as soon as the page goes live.
 Not yet covered: a real power cut (fsync's guarantee is the operating system's), and the
 Kernel-Power 41 query itself (F7, injected in tests).
+- 2026-11-30 (F23, PR #10 review): **every step durable.** A failed save of the open issues
+  is retried each pass until it works. The swap is written through to disk on Windows
+  (`MoveFileExW` with `MOVEFILE_WRITE_THROUGH`). At start, the previous run's open issues go to
+  `active_issues.json.pending` and stay there until each closure is written, so a second
+  power cut during recovery can't lose them. `stop` is written and the log closed under one
+  lock. A gap that couldn't be written is logged, not reported. `begin_run` runs before the
+  shut-off check (`start_persistence`), so the gap starts at the previous run's last record.
+  Retention counts calendar days (today minus 7), not 7 x 24 h. The Kernel-Power query
+  reports a failed query as unknown, never as "no power loss". The UPS reading and its
+  reason come from one copy of the UPS state. Tests: the PR #10 review tests in
+  `tests/unit/test_readings_log.py` (ledger PCM-DATA-003, PCM-READ-003/004, PCM-ISO-012).
+  Not yet covered: the write-through rename under a real power cut.

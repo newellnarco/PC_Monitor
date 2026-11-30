@@ -43,7 +43,11 @@ CHILD = textwrap.dedent("""
     while time.time() < end:
         with server.lock:
             ids = {{i["id"] for i in server.latest.get("issues", {{}}).get("active", [])}}
-            if "net_offline" in ids and len(server.history) >= 5:
+            # and five rows already on disk, so exiting can't cut a write short (PR #10 review)
+            rdir = os.path.join({tmp!r}, "readings")
+            rows = sum(open(os.path.join(rdir, n), encoding="utf-8").read().count(chr(10))
+                       for n in os.listdir(rdir)) if os.path.isdir(rdir) else 0
+            if "net_offline" in ids and len(server.history) >= 5 and rows >= 5:
                 break
         time.sleep(0.2)
     with server.lock:
