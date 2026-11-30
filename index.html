@@ -392,7 +392,7 @@ function renderMobo() {
   const b = lastMobo, row = (k, v) => v ? `<dt>${k}</dt><dd>${v}</dd>` : '';
   let h;
   if (!b || b.status === 'loading') h = '<div class="note">Reading motherboard details…</div>';
-  else if (b.status !== 'ok') h = '<div class="note">Windows did not return motherboard details (the WMI query failed).</div>';
+  else if (b.status !== 'ok' && b.status !== 'partial') h = '<div class="note">Windows did not return motherboard details (the WMI query failed).</div>';
   else {
     const bios = [b.bios_version, b.bios_date].filter(Boolean).map(esc).join(' · ');
     const sys = [b.system_maker, b.system_model].filter(Boolean).map(esc).join(' ');
@@ -402,8 +402,12 @@ function renderMobo() {
         row('Serial', serial) + row('BIOS', esc(b.bios_vendor)) + row('BIOS version', bios) +
         row('System', sys) + row('Case', esc(b.chassis));
     h = h ? `<dl class="kv">${h}</dl>` : '<div class="note">Windows reports no motherboard details for this PC.</div>';
+    if (b.status === 'partial') h += `<div class="note">Some details could not be read from Windows (${(b.failed || []).map(esc).join(', ')}).</div>`;
   }
-  if (h !== moboHtml) { moboHtml = h; $('mobo').innerHTML = h; }   // unchanged: keep the button under the pointer
+  if (h === moboHtml) return;                // unchanged: keep the button (and its focus) as it is
+  const focused = document.activeElement && document.activeElement.id === 'bSerial';
+  moboHtml = h; $('mobo').innerHTML = h;
+  if (focused && $('bSerial')) $('bSerial').focus();   // Show became Hide: a keyboard user keeps their place
 }
 
 // Full text of a past event on hover. The list is redrawn every second, so the

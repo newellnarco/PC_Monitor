@@ -698,6 +698,18 @@ def test_board_card_masks_serial_until_shown(open_page, mode):
     # long values wrap: nothing cut off or scrolling, and the card keeps its width
     assert page.evaluate(NO_OVERFLOW) == []
     assert card.bounding_box()["width"] >= 300
+
+    # keyboard: Enter on Show reveals, and focus stays on the button so Enter again hides it
+    page.focus("#bSerial")
+    page.keyboard.press("Enter")
+    assert "TESTSERIAL0000XYZ9" in card.inner_text()
+    assert page.evaluate("document.activeElement.id") == "bSerial"
+    page.keyboard.press("Enter")
+    assert "TESTSERIAL" not in card.inner_text()
+
+    # left revealed, a reload still starts masked (the choice is never saved)
+    page.click("#bSerial")
+    assert "TESTSERIAL0000XYZ9" in card.inner_text()
     page.reload()
     wait_live(page, open_page.errors)
     page.wait_for_function("document.getElementById('mobo').textContent.includes('XYZ9')", timeout=10000)
@@ -709,9 +721,21 @@ def test_board_card_masks_serial_until_shown(open_page, mode):
     ({"status": "loading"}, "Reading motherboard details"),
     ({"status": "error"}, "Windows did not return motherboard details"),
     ({"status": "ok", **{k: None for k in BOARD if k != "status"}}, "Windows reports no motherboard details"),
+    ({"status": "partial", **{k: None for k in BOARD if k != "status"}, "failed": ["Win32_BIOS"]},
+     "Windows reports no motherboard details"),
 ])
 def test_board_card_states(open_page, board, want):
     page = open_page(setup=_with_board(board))
     page.wait_for_function(f"document.getElementById('mobo').textContent.includes({json.dumps(want)})",
                            timeout=10000)
     assert page.locator("#bSerial").count() == 0
+
+
+def test_board_card_partial_result_shows_what_was_read(open_page):
+    board = {**BOARD, "status": "partial", "bios_vendor": None, "bios_version": None, "bios_date": None,
+             "failed": ["Win32_BIOS"]}
+    page = open_page(setup=_with_board(board))
+    page.wait_for_function("document.getElementById('mobo').textContent.includes('could not be read')",
+                           timeout=10000)
+    text = page.locator('[data-card="mobo"]').inner_text()
+    assert "MS-7D19" in text and "Win32_BIOS" in text

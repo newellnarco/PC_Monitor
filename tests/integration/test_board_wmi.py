@@ -1,11 +1,20 @@
 """Integration test: the real motherboard query (docs/DESIGN.md F17) against Windows'
-own WMI, through PowerShell, as server.py runs it."""
+own WMI, through PowerShell, as server.py runs it.
+
+Opt-in (PC_MONITOR_WMI_TEST=1): it reads this PC's firmware, so it is not part of the
+hermetic suite CI runs (PR #5 review). The parsing and retry logic it relies on is covered
+by tests/unit/test_board.py with canned output."""
+import os
 import sys
 import time
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="WMI is Windows-only")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "win32", reason="WMI is Windows-only"),
+    pytest.mark.skipif(os.environ.get("PC_MONITOR_WMI_TEST") != "1",
+                       reason="reads this PC's firmware; set PC_MONITOR_WMI_TEST=1 to run"),
+]
 
 FIELDS = ("board_maker", "board_model", "board_version", "serial", "bios_vendor",
           "bios_version", "bios_date", "system_maker", "system_model", "chassis")

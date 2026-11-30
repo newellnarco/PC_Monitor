@@ -574,20 +574,26 @@ def battery_name():
 # ------------------------------------------------- motherboard details (F17)
 # Read once at server start (the data can't change while Windows runs), never per sample.
 BOARD_PS = r"""
-$ErrorActionPreference = 'SilentlyContinue'
-$bb = Get-CimInstance Win32_BaseBoard | Select-Object -First 1
-$bi = Get-CimInstance Win32_BIOS | Select-Object -First 1
-$cs = Get-CimInstance Win32_ComputerSystem | Select-Object -First 1
-$en = Get-CimInstance Win32_SystemEnclosure | Select-Object -First 1
+# Each class is read on its own: one that fails is named in "failed" and the rest are kept.
+$failed = @()
+function Q($cls) {
+  try { Get-CimInstance $cls -ErrorAction Stop | Select-Object -First 1 }
+  catch { $script:failed += $cls; $null }
+}
+$bb = Q 'Win32_BaseBoard'
+$bi = Q 'Win32_BIOS'
+$cs = Q 'Win32_ComputerSystem'
+$en = Q 'Win32_SystemEnclosure'
 $d = $null
 if ($bi.ReleaseDate) { $d = $bi.ReleaseDate.ToUniversalTime().ToString('yyyy-MM-dd') }
 [pscustomobject]@{
   board_maker = $bb.Manufacturer; board_model = $bb.Product; board_version = $bb.Version
   serial = $bb.SerialNumber; bios_vendor = $bi.Manufacturer; bios_version = $bi.SMBIOSBIOSVersion
   bios_date = $d; system_maker = $cs.Manufacturer; system_model = $cs.Model
-  chassis = @($en.ChassisTypes | ForEach-Object { [int]$_ })
+  chassis = @(if ($en) { $en.ChassisTypes | ForEach-Object { [int]$_ } }); failed = @($failed)
 } | ConvertTo-Json -Compress
 """
+BOARD_CLASSES = ("Win32_BaseBoard", "Win32_BIOS", "Win32_ComputerSystem", "Win32_SystemEnclosure")
 BOARD_TIMEOUT = 30            # seconds for one query
 BOARD_TRIES = 3
 BOARD_RETRY_WAIT = 30         # seconds between tries
@@ -629,7 +635,7 @@ def parse_board(raw):
     out["chassis"] = None
     codes = raw.get("chassis")
     if isinstance(codes, list):
-        codes = [c for c in codes if isinstance(c, int) and not isinstance(c, bool) and c not in (1, 2)]
+        codes = [c for c in codes if isinstance(c, int) and not isinstance(c, bool) and c > 2]
         known = [c for c in codes if c in CHASSIS]
         out["chassis"] = CHASSIS[known[0]] if known else f"type {codes[0]}" if codes else None
     return out
@@ -651,21 +657,32 @@ def read_board(run=subprocess.run):
         raise BoardQueryError("board query did not return JSON") from None
     if not isinstance(raw, dict):
         raise BoardQueryError("board query did not return an object")
+    failed = raw.get("failed")
+    failed = [c for c in BOARD_CLASSES if c in failed] if isinstance(failed, list) else []
+    if failed:              # some classes failed: keep what was read, and say what wasn't
+        return {"status": "partial", **parse_board(raw), "failed": failed}
     return {"status": "ok", **parse_board(raw)}
 
 
 def board_loop(read=read_board, sleep=time.sleep):
-    """Read the motherboard details once; retry a failed read, then give up until restart."""
+    """Read the motherboard details once. A failed or partial read is retried; a partial
+    result is shown meanwhile and kept if the last try is no better. Then it stops until
+    the server restarts."""
     global board_info
     for attempt in range(BOARD_TRIES):
         if attempt:
             sleep(BOARD_RETRY_WAIT)
         try:
-            board_info = read()
-            return
+            r = read()
         except Exception as e:      # fail-safe boundary: a background thread must not die silently
             log_failure("motherboard details", e)
-    board_info = {"status": "error"}
+            continue
+        board_info = r
+        if r.get("status") == "ok":
+            return
+        log_failure("motherboard details", BoardQueryError("WMI classes failed: " + ", ".join(r.get("failed", []))))
+    if board_info.get("status") == "loading":
+        board_info = {"status": "error"}
 
 
 # ---------------------------------------------------------------- main sampler
