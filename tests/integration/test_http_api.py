@@ -120,3 +120,22 @@ def test_negative_content_length_is_refused(api, srv):
     for path in ("/api/log", "/api/settings"):
         status = api("POST", path, "{}", {"Content-Length": "-1"})[0]
         assert status == 400, path
+
+
+@pytest.mark.parametrize("path", ["/api/settings", "/api/gpu", "/api/gpu/setup", "/api/rgb",
+                                  "/api/speedtest", "/api/log", "/api/other"])
+def test_refused_post_reads_the_body_before_answering(srv, path):
+    """PCM-INPUT-004: a 403 sent without reading the body makes Windows reset the
+    connection, so the page (and test_other_origins_are_forbidden) saw a reset, not 403.
+    Checked on the handler directly: every byte of the body must be consumed."""
+    import io
+    body = json.dumps({"preset": "gaming", "pad": "x" * 5000}).encode()
+    h = srv.Handler.__new__(srv.Handler)
+    h.path = path
+    h.headers = {"Origin": "http://evil.example", "Content-Length": str(len(body))}
+    h.rfile = io.BytesIO(body)
+    sent = []
+    h._send = lambda b, ctype, code=200: sent.append(code)
+    h.do_POST()
+    assert sent == [403]
+    assert h.rfile.tell() == len(body), "body left unread"

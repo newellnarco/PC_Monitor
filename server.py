@@ -1439,6 +1439,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _drain(self, limit=1_000_000):
+        """Read and drop the request body, so closing the socket doesn't reset it."""
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            return
+        if 0 < size <= limit:
+            self.rfile.read(size)
+
     def do_GET(self):
         t0 = time.perf_counter()
         try:
@@ -1483,6 +1492,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in ("/api/settings", "/api/speedtest", "/api/log", "/api/gpu",
                              "/api/gpu/setup", "/api/rgb") or origin not in (
                 None, f"http://{HOST}:{PORT}", f"http://localhost:{PORT}"):
+            self._drain()      # an unread body makes Windows reset the connection (PCM-INPUT-004)
             return self._send(b"forbidden", "text/plain", 403)
         if self.path == "/api/speedtest":
             speed_now.set()

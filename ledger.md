@@ -1693,7 +1693,7 @@ the branch is cut.
 - **Lesson:** card content gets prefixed class names; layout classes (`rs`, `card`, `graph`)
   are reserved.
 
-## 2026-11-30: PCM-ISO-015 — fake OpenRGB checked before the last packet arrived
+## 2026-11-30: PCM-ISO-016 — fake OpenRGB checked before the last packet arrived
 - **Family:** `test-isolation`
 - **Discovered:** 2026-11-30, building F24, `test_saved_choice_is_applied_again_when_openrgb_comes_back`
   failed with `[1101] == [1101, 1050]`.
@@ -1709,4 +1709,24 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-LAYOUT-015 | Lighting card content reused the resize grip's class name |
-| PCM-ISO-015 | Fake OpenRGB checked before the last packet arrived |
+| PCM-ISO-016 | Fake OpenRGB checked before the last packet arrived |
+
+## 2026-11-30: PCM-INPUT-004 — a refused POST was answered without reading its body
+- **Family:** `input-validation`
+- **Discovered:** 2026-11-30, running the full suite on the Office PC for PR #15 (owner's new
+  rule: run CI locally, not on GitHub Actions). `test_gpu_api.py::test_other_origins_are_forbidden`
+  failed with a connection reset instead of 403.
+- **Symptom:** a POST from another Origin (or to an unknown path) sometimes got a TCP reset
+  on Windows rather than the 403 answer.
+- **Root cause:** `do_POST` answered 403 and closed without reading the request body. Windows
+  resets a connection that is closed with unread data, and the reset can arrive before the
+  client reads the answer. Linux usually delivers the answer first, so Linux runs passed.
+- **Fix:** `Handler._drain()` reads (and drops) a body of up to 1 MB before the 403.
+- **Prevention:** `test_refused_post_reads_the_body_before_answering`, for every POST path
+  plus an unknown one, checks the handler consumed every byte; it doesn't depend on the OS.
+  Mutation-checked: without `_drain` all 7 cases fail.
+- **Lesson:** every early answer to a request with a body reads the body first.
+
+| Id | Entry |
+|---|---|
+| PCM-INPUT-004 | A refused POST was answered without reading its body |
