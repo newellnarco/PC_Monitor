@@ -216,6 +216,13 @@ def test_temp_events_follow_saved_limits(srv):
     assert set(found) == {"gpu_temp", "board_temp"}
 
 
+def test_factory_settings_match_the_server_defaults(srv):
+    """CodeRabbit PR #9 (PCM-ISO-010): a setting missing from the tests' factory defaults keeps
+    the developer's saved value in every test that resets to them."""
+    from conftest import FACTORY_SETTINGS
+    assert FACTORY_SETTINGS == srv.DEFAULT_SETTINGS
+
+
 # ------------------------------------------------------------ small helpers
 def test_num_parses_or_returns_none(srv):
     assert srv._num("12.5") == 12.5

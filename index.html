@@ -513,12 +513,6 @@ function drawChart(c) {
   ctx.fillStyle = 'rgba(248,81,73,.13)'; ctx.fillRect(L, T, pw, yLim - T);
   ctx.strokeStyle = 'rgba(248,81,73,.55)'; ctx.lineWidth = 1; ctx.setLineDash([4,4]);
   ctx.beginPath(); ctx.moveTo(L, Math.round(yLim)+.5); ctx.lineTo(W-R, Math.round(yLim)+.5); ctx.stroke(); ctx.setLineDash([]);
-  // dashed green line at the target, only when it is inside this scale (F22)
-  const targetY = target >= lo && target <= hi ? Math.round(Y(target)) + .5 : null;
-  if (targetY != null) {
-    ctx.strokeStyle = 'rgba(63,185,80,.6)'; ctx.setLineDash([6,4]);
-    ctx.beginPath(); ctx.moveTo(L, targetY); ctx.lineTo(W-R, targetY); ctx.stroke(); ctx.setLineDash([]);
-  }
   ctx.font = '11px "Segoe UI",sans-serif'; ctx.lineWidth = 1;
   ctx.strokeStyle = '#262d36'; ctx.fillStyle = '#8b949e';
   ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
@@ -534,6 +528,14 @@ function drawChart(c) {
     const x = Math.round(X(t)) + .5, dt = new Date(t*1000);
     ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T+ph); ctx.stroke();
     ctx.fillText(dt.getHours().toString().padStart(2,'0') + ':' + dt.getMinutes().toString().padStart(2,'0'), x, H-B+6);
+  }
+
+  // dashed green line at the target, only when it is inside this scale (F22),
+  // drawn after the grid so a grid row at the same height can't cover it (CodeRabbit PR #9)
+  const targetY = target >= lo && target <= hi ? Math.round(Y(target)) + .5 : null;
+  if (targetY != null) {
+    ctx.strokeStyle = 'rgba(63,185,80,.6)'; ctx.setLineDash([6,4]);
+    ctx.beginPath(); ctx.moveTo(L, targetY); ctx.lineTo(W-R, targetY); ctx.stroke(); ctx.setLineDash([]);
   }
 
   // The line: up to HIST_KEEP points, so each pixel column draws only its first, lowest,

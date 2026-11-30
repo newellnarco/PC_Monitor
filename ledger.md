@@ -940,3 +940,47 @@ the branch is cut.
   expect these five. Possible follow-up: give the system-test server a canned speed result,
   so no test depends on the machine's real network speed.
 - **Lesson:** a layout test measures fonts and live data too; say which platform it holds on.
+
+## 2026-11-30: PCM-LAYOUT-012 — a grid row covered the target line
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #9
+  ([r4740145268](https://github.com/newellnarco/PC_Monitor/pull/9#discussion_r4740145268)).
+- **Symptom:** with the CPU at 154 °F the scale is 150 to 160 °F with a grid row at 158 °F,
+  the CPU target. The grid was drawn after the dashed green target line and hid it.
+- **Fix:** the target line is drawn after the grid and time lines, before the data line.
+- **Prevention:** `test_target_line_stays_visible_on_a_grid_row` reads the canvas pixel on the
+  line. Mutation-checked: fails with the old drawing order.
+- **Lesson:** a marker drawn on a chart goes on top of the grid, not under it.
+
+## 2026-11-30: PCM-ISO-010 — the sampler test kept the developer's saved temperature limits
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #9 (outside-diff finding on
+  `tests/integration/test_sampler.py`).
+- **Symptom:** the sampler child reset only six settings by name, so a saved `temp_targets`
+  (or `fan_ranges`) in the developer's `settings.json` stayed. With a saved CPU limit of
+  194 °F the 85 °C test reading raised no `cpu_temp` issue and the test failed (reproduced).
+- **Fix:** the child replaces all settings with the tests' `FACTORY_SETTINGS`. `server.py` now
+  names its defaults `DEFAULT_SETTINGS`.
+- **Prevention:** family guard `test_factory_settings_match_the_server_defaults`: the tests'
+  factory settings must equal the server's defaults, so a new setting can't be left out
+  (mutation-checked by dropping `temp_targets` from `FACTORY_SETTINGS`). Reproduced the
+  original failure with a saved CPU limit and saw it pass after the fix.
+- **Lesson:** reset settings by replacing the whole dict, never by listing keys (PCM-ISO-001
+  again).
+
+## 2026-11-30: PCM-ISO-011 — POST tests hard-coded port 8765 in the Origin header
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #9
+  ([r4740145279](https://github.com/newellnarco/PC_Monitor/pull/9#discussion_r4740145279)).
+- **Symptom:** with `PC_MONITOR_PORT` set to another port, four tests in
+  `tests/integration/test_http_api.py` got 403 (reproduced with `PC_MONITOR_PORT=9999`).
+- **Fix:** the Origin headers are built from `server.HOST` and `server.PORT`.
+- **Prevention:** the same tests, which now pass with `PC_MONITOR_PORT=9999`.
+- **Lesson:** a test talks to the configured port, never a copied literal.
+
+## 2026-11-30: CodeRabbit findings index for PR #9
+| CodeRabbit finding (PR #9) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Draw the target line after the grid lines](https://github.com/newellnarco/PC_Monitor/pull/9#discussion_r4740145268) | Yes, fixed | PCM-LAYOUT-012 | `layout-interaction` |
+| [Build the test Origin headers from the configured host and port](https://github.com/newellnarco/PC_Monitor/pull/9#discussion_r4740145279) | Yes, fixed (all four tests) | PCM-ISO-011 | `test-isolation` |
+| Start the sampler child from `FACTORY_SETTINGS` (outside diff, review body) | Yes, reproduced and fixed | PCM-ISO-010 | `test-isolation` |

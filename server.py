@@ -84,10 +84,12 @@ FAN_RPM_MAX = 20000
 # Target and limit per temperature series, °F (F22): green <= target, yellow <= limit, red above
 TEMP_TARGETS = {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}
 TEMP_F_MIN, TEMP_F_MAX = 32, 250
-settings = {"interval": 1, "hidden": [], "window": None, "layout": None,
-            "top_procs": 5, "events_shown": 5,
-            "fan_ranges": {k: list(v) for k, v in FAN_RANGES.items()},
-            "temp_targets": {k: list(v) for k, v in TEMP_TARGETS.items()}}
+# every setting and its factory value; the tests check theirs match (PCM-ISO-010)
+DEFAULT_SETTINGS = {"interval": 1, "hidden": [], "window": None, "layout": None,
+                    "top_procs": 5, "events_shown": 5,
+                    "fan_ranges": {k: list(v) for k, v in FAN_RANGES.items()},
+                    "temp_targets": {k: list(v) for k, v in TEMP_TARGETS.items()}}
+settings = json.loads(json.dumps(DEFAULT_SETTINGS))      # a deep copy
 
 
 FAN_SWAP_HOLD_S = 5

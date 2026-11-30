@@ -1175,3 +1175,15 @@ def test_temp_targets_from_settings(open_page):
     legend = _legend_colors(page)
     assert legend["gpu"][0] == YELLOW and legend["cpu"][0] == RED and legend["zone"][0] == YELLOW, legend
     assert page.evaluate("charts.map(c => c.drawn.limit)") == [165, 150, 150]
+
+
+def test_target_line_stays_visible_on_a_grid_row(open_page):
+    """CodeRabbit PR #9 (PCM-LAYOUT-012): a CPU at 154 °F gives a 150-160 scale with a grid row
+    at 158 °F, the CPU target. The grid was drawn after the target line and covered it."""
+    page = open_page(app=True, setup=_temps_f(150, 154, 100))
+    page.wait_for_function("charts.every(c => c.drawn && c.drawn.n > 10)", timeout=10000)
+    d = page.evaluate("charts.find(c => c.key === 'cpu').drawn")
+    assert (d["lo"], d["hi"], d["target"]) == (150, 160, 158), d
+    r, g, b, a = page.evaluate("""(() => { const c = charts.find(c => c.key === 'cpu'), k = c.cv.width / c.cv.clientWidth;
+        return [...c.ctx.getImageData(Math.round((c.drawn.L + 2) * k), Math.floor(c.drawn.targetY * k), 1, 1).data]; })()""")
+    assert g > r + 40 and g > b + 40, f"target line not visible on its grid row: {(r, g, b, a)}"

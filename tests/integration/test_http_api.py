@@ -64,7 +64,7 @@ def test_settings_get_includes_choices(api, srv):
 
 
 def test_settings_post_temp_targets(api, srv):
-    hdr = {"Content-Type": "application/json", "Origin": "http://127.0.0.1:8765"}
+    hdr = {"Content-Type": "application/json", "Origin": f"http://{srv.HOST}:{srv.PORT}"}
     body = json.dumps({"temp_targets": {"zone": [104, 122], "gpu": [180, 170]}})
     status, _, data = api("POST", "/api/settings", body, hdr)
     assert status == 200
@@ -75,7 +75,7 @@ def test_settings_post_temp_targets(api, srv):
 
 
 def test_settings_post_fan_ranges(api, srv):
-    hdr = {"Content-Type": "application/json", "Origin": "http://127.0.0.1:8765"}
+    hdr = {"Content-Type": "application/json", "Origin": f"http://{srv.HOST}:{srv.PORT}"}
     body = json.dumps({"fan_ranges": {"pump": [1500, 2500, 4000, 5000], "cpu_fan": [1, 2, 3]}})
     status, _, data = api("POST", "/api/settings", body, hdr)
     assert status == 200
@@ -89,7 +89,7 @@ def test_settings_post_fan_ranges(api, srv):
 def test_settings_post_validates_and_persists(api, srv):
     body = json.dumps({"interval": 5, "top_procs": 99, "hidden": ["gpu"]})
     status, _, data = api("POST", "/api/settings", body, {"Content-Type": "application/json",
-                                                          "Origin": "http://127.0.0.1:8765"})
+                                                          "Origin": f"http://{srv.HOST}:{srv.PORT}"})
     assert status == 200
     saved = json.loads(data)
     assert saved["interval"] == 5 and saved["top_procs"] == 5 and saved["hidden"] == ["gpu"]
@@ -110,7 +110,7 @@ def test_post_from_other_origin_is_forbidden(api, srv):
 
 
 def test_speedtest_post_triggers_a_run(api, srv):
-    assert api("POST", "/api/speedtest", "", {"Origin": "http://localhost:8765"})[0] == 200
+    assert api("POST", "/api/speedtest", "", {"Origin": f"http://localhost:{srv.PORT}"})[0] == 200
     assert srv.speed_now.is_set()
 
 
