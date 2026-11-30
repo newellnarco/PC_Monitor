@@ -113,6 +113,27 @@ def test_performance_warning_only_for_a_recent_hard_shut_off():
     assert not g.performance_warning([{"end": now, "msg": "mains low"}, {"bad": 1}, "x"], now)
 
 
+def test_performance_warning_ignores_shut_offs_before_the_power_supply_change():
+    """PCM-GPU-019: the person replaced the power supply; shut-offs before that say nothing
+    about the new one, and one after it brings the warning back."""
+    now = 1_000_000_000.0
+    hard = {"end": now - 3600, "msg": "PC hard shut off (power cut, reset or freeze). Last readings: x"}
+    assert g.performance_warning([hard], now, since=None)
+    assert not g.performance_warning([hard], now, since=now - 600)
+    assert g.performance_warning([hard, dict(hard, end=now - 60)], now, since=now - 600)
+
+
+def test_a_privilege_failure_says_administrator():
+    """PCM-GPU-018: NVAPI status -137 (NVAPI_INVALID_USER_PRIVILEGE) is shown in plain words;
+    other failures keep the generic text."""
+    import gpu_fans
+    with pytest.raises(gpu_fans.NvapiError, match="needs administrator rights"):
+        gpu_fans.Nvapi._check(-137, "fan control write")
+    with pytest.raises(gpu_fans.NvapiError, match=r"fan control write failed \(status -5\)"):
+        gpu_fans.Nvapi._check(-5, "fan control write")
+    gpu_fans.Nvapi._check(0, "fan control write")
+
+
 # ------------------------------------------------------------------ elevated task setup
 def _setup_script():
     import pathlib

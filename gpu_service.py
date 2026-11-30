@@ -101,7 +101,7 @@ class GpuService:
         """Installed and its task exists and is enabled (a Disabled task never runs)."""
         return os.path.exists(self.helper) and self.task_state(TASK, fresh) not in (None, "Disabled", QUERY_FAILED)
 
-    def state(self, power_log=()):
+    def state(self, power_log=(), psu_since=None):
         lim, now = self.read_card()
         request = self._read_json(self.request_file)
         result = self._read_json(self.result_file)
@@ -112,7 +112,7 @@ class GpuService:
               "conflict": self._conflict(),
               "presets": {k: g.PRESETS[k] for k in g.PRESET_ORDER},
               "request": request, "result": result,
-              "performance_warning": g.performance_warning(power_log, time.time()),
+              "performance_warning": g.performance_warning(power_log, time.time(), since=psu_since),
               "fans": self.fans.state if self.fans else None}
         return st
 

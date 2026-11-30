@@ -93,7 +93,8 @@ TEMP_F_MIN, TEMP_F_MAX = 32, 250
 DEFAULT_SETTINGS = {"interval": 1, "hidden": [], "window": None, "layout": None,
                     "top_procs": 5, "events_shown": 5,
                     "fan_ranges": {k: list(v) for k, v in FAN_RANGES.items()},
-                    "temp_targets": {k: list(v) for k, v in TEMP_TARGETS.items()}}
+                    "temp_targets": {k: list(v) for k, v in TEMP_TARGETS.items()},
+                    "psu_replaced_at": None}
 settings = json.loads(json.dumps(DEFAULT_SETTINGS))      # a deep copy
 
 
@@ -191,6 +192,9 @@ def apply_settings(new):
         for key in TEMP_TARGETS:
             if _ints_ok(tt.get(key), 2, TEMP_F_MIN, TEMP_F_MAX):
                 settings["temp_targets"][key] = list(tt[key])
+    psu = new.get("psu_replaced_at")      # when the power supply was replaced (PCM-GPU-019)
+    if isinstance(psu, (int, float)) and not isinstance(psu, bool) and 0 < psu <= time.time() + 60:
+        settings["psu_replaced_at"] = min(float(psu), time.time())    # never in the future
     win = new.get("window")
     if isinstance(win, dict) and all(isinstance(win.get(k), int) for k in ("x", "y", "width", "height")):
         settings["window"] = {k: win[k] for k in ("x", "y", "width", "height")}
@@ -1620,7 +1624,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "list_max": LIST_MAX,
                                    "history_seconds": HISTORY_SECONDS}).encode(), "application/json")
         elif path == "/api/gpu":                 # GPU controls (DESIGN.md F20)
-            self._send(json.dumps(gpu.state(list(power_log))).encode(), "application/json")
+            self._send(json.dumps(gpu.state(list(power_log), settings["psu_replaced_at"])).encode(), "application/json")
         elif path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 self._send(f.read(), "text/html; charset=utf-8")
@@ -1668,9 +1672,21 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 <= size <= 1_000_000:          # a negative length would read to EOF
                 return self._send(b"bad length", "text/plain", 400)
             body = json.loads(self.rfile.read(size))
+            before = json.loads(json.dumps(settings))
             apply_settings(body if isinstance(body, dict) else {})
-            with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-                json.dump(settings, f, indent=2)
+            tmp = SETTINGS_FILE + ".tmp"
+            try:
+                # temp file then swap: a failed write never leaves a half file (PCM-DATA-004)
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(settings, f, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                _durable_replace(tmp, SETTINGS_FILE)
+            except OSError:
+                # not saved: nothing changes, so the page's "not saved" is true (PCM-INPUT-004)
+                settings.clear()
+                settings.update(before)
+                raise
         except (ValueError, OSError):
             return self._send(b"bad request", "text/plain", 400)
         self._send(json.dumps(settings).encode(), "application/json")
