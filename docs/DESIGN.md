@@ -1116,3 +1116,34 @@ warning stays. Tests: `test_a_settings_save_that_fails_changes_nothing`,
 `test_a_settings_write_that_fails_midway_keeps_the_old_file`,
 `test_a_power_supply_time_is_never_stored_in_the_future`,
 `test_the_power_supply_button_says_so_when_the_answer_is_lost`.
+
+- 2026-11-30 (F14/F15, owner rule 16 amended): **CI runs by itself again, on Muther's runner.**
+  Muther (MU-TH-UR) registered `muther-pc-monitor-linux` (labels `self-hosted, linux, mother`;
+  offline until a PC Monitor job waits, then her places plan starts it). `ci.yml` gets back the
+  `pull_request` (opened, synchronize, reopened, edited, ready_for_review) and `push` to main
+  triggers parked by the previous note, and keeps `workflow_dispatch`. Design:
+  - `changes`, `docs`, `lint` and `ci-passed` use the fleet's local-first `runs-on` (AlienInterface
+    `docs/ACTIONS_RULES.md` rule 1, copied byte for byte from newellnarco/Alice): `vars.RUNNER`
+    if set, else `ubuntu-latest` only with `vars.HOSTED_OK == 'true'`, else
+    `["self-hosted","linux","mother"]`; a fork's PR always goes to `ubuntu-latest`, never the PC.
+  - The Windows `tests` job: Muther can't give PC Monitor a Windows runner yet ("needs the runner
+    broker, slice C2"). It runs when started by hand or with `HOSTED_OK` (on `windows-latest`),
+    or on `vars.WINDOWS_RUNNER` (a JSON label list) once that is set, not for a fork's PR.
+    Otherwise it is skipped, and `ci-passed` accepts that skip only under the same condition
+    and logs "Windows tests not run automatically: run them locally before release (owner rule
+    16)". A docs-only change still skips `lint` and `tests`.
+  - `lint` on the self-hosted runner: the golden image is Ubuntu 24.04 with `python3`,
+    `python3-venv` and `git`, but no Node. `setup-python` 3.14 goes into the runner's own tool
+    cache (Muther keeps one per repo); if it fails, the job warns and uses the image's
+    `python3` in a venv. `setup-node` 22 (same pin as Alice) provides npm for ESLint. `lint`
+    also runs `tests/unit/test_check_docs.py` (`--noconftest`; needs only git and Python), so
+    the CI guards below run on every automatic run even while the Windows job is skipped.
+  Tests (`tests/unit/test_check_docs.py`): `test_ci_never_starts_by_itself_on_github_minutes`
+  evaluates every job's `if:` and `runs-on:` for same-repo PRs and pushes with `RUNNER` and
+  `WINDOWS_RUNNER` set or unset and fails if any job would run on a GitHub-hosted runner
+  (replaces `test_ci_never_starts_by_itself`); `test_hosted_minutes_guard_fails_on_the_old_hosted_workflow`;
+  `test_ci_fork_prs_never_reach_the_owners_pc`; `test_hosted_ok_or_a_manual_start_may_use_github_runners`;
+  `test_ci_passed_skips_windows_tests_only_when_they_were_off` and `test_ci_passed_script` (runs
+  the step's own Python). Ledger PCM-CI-002.
+  Not yet covered: a run on a self-hosted Windows runner (none exists yet); `setup-python` on
+  Muther's runner is checked only by this PR's own CI run.
