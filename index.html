@@ -142,6 +142,8 @@
   .stat .lbl { color:var(--dim); font-size:11px; white-space:nowrap; }
   /* Video card second row: VRAM (used/total) gets the wider first column, so "24.0/24.0" fits */
   .stats.vramrow { grid-auto-flow:row; grid-template-columns:1.5fr 1fr 1fr 1fr; }
+  /* Network: four speed tiles in a 300 px card; a smaller number so "2500" fits (PCM-LAYOUT-017) */
+  .stats.netrow .big { font-size:22px; }
   .big small.of { font-size:14px; font-weight:400; color:var(--dim); }
   .sub { color:var(--dim); font-size:12px; margin-top:6px; white-space:nowrap; overflow:hidden;
          text-overflow:ellipsis; }
@@ -388,7 +390,7 @@ function render(d) {
   const state = net.online == null ? ['', 'Checking…'] : net.online ? ['ok', 'Internet reachable'] : ['bad', 'No internet'];
   $('net').innerHTML =
     `<div class="pill ${state[0]}"><i class="dot"></i>${state[1]}${net.latency_ms != null ? `<small>${n(net.latency_ms)} ms</small>` : ''}</div>
-     <div class="stats" style="margin-top:6px">${stat('Down now', rate(net.down))}${stat('Up now', rate(net.up))}${stat('Max down', mbps(sp.down))}${stat('Max up', mbps(sp.up))}</div>
+     <div class="stats netrow" style="margin-top:6px">${stat('Down now', rate(net.down))}${stat('Up now', rate(net.up))}${stat('Max down', mbps(sp.down))}${stat('Max up', mbps(sp.up))}</div>
      <div class="sub speed"><span>Mb/s · ${sp.running ? 'testing speed…' : sp.error ? 'speed test failed, will retry' : sp.at ? 'tested ' + clock(sp.at) + (sp.isp ? ' · ' + esc(sp.isp) : '') : 'speed test pending'}</span><button class="chip" id="bSpeed" ${sp.running ? 'disabled' : ''}>${sp.running ? 'Testing' : 'Test now'}</button></div>
      <table style="margin-top:6px">${net.ifaces.map(i =>
        `<tr><td><i class="dot" style="background:${i.up ? 'var(--ok)' : 'var(--dim)'}"></i>${esc(i.name)}</td>

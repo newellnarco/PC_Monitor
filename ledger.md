@@ -2112,3 +2112,65 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-READ-010 | The lighting read waited 2 s or more when OpenRGB was missing |
+
+## 2026-12-01: PCM-LAYOUT-017 — a four-digit speed did not fit the network tiles
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, PR #14 full suite in the cloud sandbox: four layout tests failed with `net: number clipped "1788"` after the live speed test measured 1.8 Gb/s.
+- **Symptom:** Max down showed "1788" cut off in a 300 px network card. The person's line is slower today, but any line over 999 Mb/s (or a 2.5 Gb link's "Down now") would cut off.
+- **Root cause:** four tiles at 26 px bold leave about 60 px each; four digits need more.
+- **Fix:** the network row (`.stats.netrow`) uses 22 px numbers.
+- **Prevention:** system `test_network_tiles_fit_four_digit_speeds` checks all four tiles with 2500/2500/2489/1788 at the default width (mutation-checked: fails at 26 px).
+- **Lesson:** size a tile for the largest value the hardware can produce, not today's reading.
+
+## 2026-12-01: PCM-ISO-018 — layout tests depended on the live internet speed test
+- **Family:** `test-isolation`
+- **Discovered:** same run as PCM-LAYOUT-017. The same tests passed or failed depending on whether the real speed test against Cloudflare finished during them, and on how fast the line was.
+- **Root cause:** every test that started `server.py` ran the real speed test loop, so tests measured live network data.
+- **Fix:** `PC_MONITOR_SPEEDTEST=0` stops the loop from starting; all four places that start `server.py` in tests set it. Tests that need speed values give them through a page route.
+- **Prevention:** unit `test_the_speed_test_stays_off_when_the_tests_turn_it_off` and family-level `test_every_test_server_runs_without_the_live_speed_test` (any new test that starts `server.py` without the switch fails). Both mutation-checked.
+- **Lesson:** a test server must not reach the internet on its own; outside data comes in through a fake or a route.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-017 | A four-digit speed did not fit the network tiles |
+| PCM-ISO-018 | Layout tests depended on the live internet speed test |
+
+## 2026-12-01: CodeRabbit findings index for PR #18
+| CodeRabbit finding (PR #18) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Add the required crowded-layout case](https://github.com/newellnarco/PC_Monitor/pull/18#discussion_r4744965640) | Yes, test added (`test_network_tiles_fit_four_digit_speeds_in_a_crowded_layout`, mutation-checked: fails at 26 px); no new failure, so no entry | PCM-LAYOUT-017 follow-up | `layout-interaction` |
+| [Check the environment passed to each server process](https://github.com/newellnarco/PC_Monitor/pull/18#discussion_r4744965664) | Yes, fixed: the family test now counts `"PC_MONITOR_SPEEDTEST": "0"` against the number of `server.py` launches in each file (mutation-checked: a value of "1" fails it) | PCM-ISO-018 follow-up | `test-isolation` |
+| [Check each launch's real environment, not the source text](https://github.com/newellnarco/PC_Monitor/pull/18#discussion_r4745006249) (CodeRabbit follow-up on the row above) | Yes, fixed: `tests/conftest.py` wraps `subprocess.Popen` for the whole run and stops any `server.py` launch whose environment lacks `PC_MONITOR_SPEEDTEST=0`; the family test now drives that guard with `{}`, `"1"` and an inherited `"1"` (mutation-checked: removing the guard fails it) | PCM-ISO-018 follow-up | `test-isolation` (CodeRabbit suggested `ci-check-accuracy`; the check guards test isolation) |
+| [The guard misses `env` passed by position](https://github.com/newellnarco/PC_Monitor/pull/18#discussion_r4745053354) (second follow-up) | Yes, fixed: the guard binds the call to `Popen`'s signature, so `env` is found by keyword or position; the family test adds a positional `"1"` with the parent at `"0"` (mutation-checked: reading only the keyword fails it) | PCM-ISO-018 follow-up | `test-isolation` |
+
+## 2026-12-01: PCM-ISO-019 — a page route still running at teardown failed a passing test
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, Office PC full run of PR #18 at 1ea406d: 560 passed, 1 error at teardown of `test_cards_and_window_can_be_dragged_and_resized_when_cards_overflow` with `APIResponse.text: Response has been disposed`.
+- **Symptom:** a test whose checks all passed was reported as an error, on some runs only.
+- **Root cause:** a Playwright route handler (`_many_events`) was still fetching the real response when the test ended and the page closed, so the handler raised after the test was over.
+- **Fix:** `tests/route_guard.py` wraps every handler given to `Page.route` and `BrowserContext.route` (installed once from `tests/conftest.py`). An error that only says the page, context or response is closed or disposed is dropped; any other error still raises. The wrapper keeps the handler's signature, because Playwright picks `(route)` or `(route, request)` from it.
+- **Prevention:** `tests/system/test_route_handlers.py`: a cut-off handler is quiet, other handler errors still raise, and every page and context `route` is wrapped. Mutation-checked: re-raising in the guard fails 2 tests; not installing it fails the wrapped test.
+- **Lesson:** a route that runs during the test can outlive it; the guard belongs on every route, not on the one that failed.
+
+## 2026-12-01: note — history reload test failed intermittently (cause not found)
+- **Family:** `test-isolation` (suspected; not confirmed)
+- **What was seen:** `test_saved_readings_are_on_the_chart_when_the_page_goes_live` failed about 4 times in 37 runs of PR #18's branch on the Office PC (0 in 16 on main), with the chart holding only about 10 new points instead of the saved hour. The failures clustered while the PC was heavily loaded.
+- **What was checked:** with request logging on, 14 runs in a row passed; in passing runs `/api/settings` and `/api/history` answered 200 quickly. No root cause found, and no fix is claimed.
+- **Next step if it returns:** log the page's history fetch result in the failing run; a possible fix is retrying the history load when the startup fetch fails.
+
+| Id | Entry |
+|---|---|
+| PCM-ISO-019 | A page route still running at teardown failed a passing test |
+
+## 2026-12-01: PCM-PAGE-012 — the last part of a reply was lost on the Office PC
+- **Family:** `page-startup`
+- **Discovered:** 2026-11-30, Office PC full run of PR #18 at b1436dd: `test_index_page_served` timed out reading the body. Re-run 20 times it failed 14 times; on main it failed 3 of 10.
+- **Symptom:** the client gets the headers and nearly all of the body, then waits for the last 0.1 to 1 KB until it times out. In the app this means the page or its saved history may never finish loading.
+- **Root cause:** on this PC, closing the connection right after the last write sometimes loses the end of the reply in the network stack. A plain Python server with no PC Monitor code shows it (300 KB reply: 13 to 25 of 40 fetches stalled). A 0.2 s pause before closing stopped it, and so did waiting for the client to close first (0 of 40, twice); shutting down the send side and then waiting did not (19 and 22 of 40). Norton Firewall and Norton Antivirus run on this PC and filter local traffic; that they cause it is likely but not proven.
+- **Fix:** `Handler.finish` waits up to `CLOSE_WAIT` (2 s) for the client to close before the server closes. Browsers and `http.client` close as soon as they have the whole body.
+- **Prevention:** integration `test_the_server_waits_for_the_client_to_close_after_a_reply` (mutation-checked: without the wait it fails) and `test_a_client_that_never_closes_frees_the_server_thread`.
+- **Lesson:** an intermittent short read on loopback can be the machine, not the code; reproduce it with the smallest plain program before changing the app, then make the app robust to it. This is the likely cause of the history-reload failures noted above.
+
+| Id | Entry |
+|---|---|
+| PCM-PAGE-012 | The last part of a reply was lost on the Office PC |

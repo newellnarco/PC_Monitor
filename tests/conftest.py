@@ -11,6 +11,36 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import server  # noqa: E402
+import inspect  # noqa: E402
+import subprocess  # noqa: E402
+
+
+_POPEN_SIG = inspect.signature(subprocess.Popen.__init__)
+
+
+class _CheckedPopen(subprocess.Popen):
+    """Every server.py a test starts must have the live speed test off, checked on the
+    environment the process really gets (PCM-ISO-018; CodeRabbit PR #18)."""
+    def __init__(self, args, *a, **kw):
+        argv = args if isinstance(args, (list, tuple)) else [args]
+        if any(os.path.basename(str(x)) == "server.py" for x in argv):
+            # env may come by keyword or by position (CodeRabbit PR #18)
+            env = _POPEN_SIG.bind(None, args, *a, **kw).arguments.get("env")
+            env = os.environ if env is None else env
+            assert env.get("PC_MONITOR_SPEEDTEST") == "0", \
+                "a test started server.py with the live speed test on: pass PC_MONITOR_SPEEDTEST=0"
+        super().__init__(args, *a, **kw)
+
+
+subprocess.Popen = _CheckedPopen      # for the whole run, before any fixture starts a server
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:                                  # browser tests: guard every route handler (PCM-ISO-019)
+    import route_guard  # noqa: E402
+except ImportError:                   # no Playwright here: there are no browser tests to guard
+    route_guard = None
+if route_guard:
+    route_guard.install()
 
 # Factory defaults, written out rather than copied from server.settings: importing
 # server.py loads the developer's own settings.json, which must not leak into tests.

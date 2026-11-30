@@ -177,3 +177,56 @@ def test_refused_post_reads_the_body_before_answering(srv, path):
     h.do_POST()
     assert sent == [403]
     assert h.rfile.tell() == len(body), "body left unread"
+
+
+# PCM-PAGE-012: on the Office PC the last part of a reply was sometimes lost when the server
+# closed the connection right after sending it. The server now waits for the client to close.
+def _raw_get(port, path="/"):
+    import socket
+    s = socket.create_connection(("127.0.0.1", port), timeout=5)
+    s.sendall(f"GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n".encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        head += s.recv(65536)
+    head, _, body = head.partition(b"\r\n\r\n")
+    length = int([h for h in head.split(b"\r\n") if h.lower().startswith(b"content-length:")][0]
+                 .split(b":")[1])
+    while len(body) < length:
+        body += s.recv(65536)
+    return s, body
+
+
+def test_the_server_waits_for_the_client_to_close_after_a_reply(srv):
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        for path in ("/", "/api/settings", "/nope"):
+            s, body = _raw_get(httpd.server_address[1], path)
+            s.settimeout(0.5)
+            try:                                  # whole body read; the server must not close yet
+                early = s.recv(1)
+            except TimeoutError:
+                early = None
+            finally:
+                s.close()
+            assert early is None, f"{path}: server closed right after the reply ({early!r})"
+            assert body
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_a_client_that_never_closes_frees_the_server_thread(srv, monkeypatch):
+    monkeypatch.setattr(srv.Handler, "CLOSE_WAIT", 0.3)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        s, _ = _raw_get(httpd.server_address[1], "/api/settings")
+        s.settimeout(3)
+        t0 = time.time()
+        assert s.recv(1) == b""                   # the server closes after CLOSE_WAIT
+        assert time.time() - t0 < 2
+        s.close()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

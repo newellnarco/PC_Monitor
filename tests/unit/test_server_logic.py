@@ -1,6 +1,7 @@
 """Unit tests for server.py's pure logic: settings validation, sensor parsing,
 issue tracking and the permanent power log."""
 import json
+import os
 
 import pytest
 
@@ -346,3 +347,33 @@ def test_history_waits_for_librehardwaremonitor(srv):
     assert ready(now=100.0, started=95.0, lhm_at=99.5)               # it has
     assert not ready(now=100.0, started=100.0 - srv.LHM_WAIT + 1, lhm_at=0.0)
     assert ready(now=100.0, started=100.0 - srv.LHM_WAIT, lhm_at=0.0)   # gave up waiting
+
+
+def test_the_speed_test_stays_off_when_the_tests_turn_it_off(srv, monkeypatch):
+    """PCM-ISO-018: the live speed test finished partway through layout tests and changed
+    the network numbers they measured. With PC_MONITOR_SPEEDTEST=0 it never starts."""
+    monkeypatch.setenv("PC_MONITOR_SPEEDTEST", "0")
+
+    def no_sleep(_):
+        raise AssertionError("speed loop started")
+    monkeypatch.setattr(srv.time, "sleep", no_sleep)
+    before = dict(srv.speed_state)
+    srv.speed_loop()                       # returns at once instead of looping forever
+    assert srv.speed_state == before
+
+
+def test_every_test_server_runs_without_the_live_speed_test(tmp_path, monkeypatch):
+    """PCM-ISO-018, the whole family: a test that starts server.py without
+    PC_MONITOR_SPEEDTEST=0 in the environment the process gets is stopped before it starts.
+    The check is on the real launch (tests/conftest.py), not on the test's source text."""
+    import subprocess
+    import sys
+    for env in ({}, {"PC_MONITOR_SPEEDTEST": "1"}, {**os.environ, "PC_MONITOR_SPEEDTEST": "1"}):
+        with pytest.raises(AssertionError, match="speed test on"):
+            subprocess.Popen([sys.executable, "server.py"], cwd=tmp_path, env=env)
+    monkeypatch.setenv("PC_MONITOR_SPEEDTEST", "0")      # the parent's own "0" must not hide it
+    with pytest.raises(AssertionError, match="speed test on"):   # env given by position
+        subprocess.Popen([sys.executable, "server.py"], -1, None, None, None, None, None, True, False,
+                         str(tmp_path), {**os.environ, "PC_MONITOR_SPEEDTEST": "1"})
+    p = subprocess.Popen([sys.executable, "-c", "pass"], env={**os.environ, "PC_MONITOR_SPEEDTEST": "1"})
+    assert p.wait(30) == 0                 # other programs are not affected

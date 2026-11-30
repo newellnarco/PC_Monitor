@@ -1218,3 +1218,25 @@ What is on the PC (checked 2026-11-30):
 - The real board's response to writes. CI has no Mystic Light chip; the first live check on
   the PC is by hand and recorded here.
 - The GPU logo light (OpenRGB sees it; not on the card yet).
+
+*Changes 2026-12-01 (F8 internet speed test and the network card):* the four network tiles
+(Down now, Up now, Max down, Max up) show their numbers at 22 px instead of 26 px, so four
+digits ("2500", a 2.5 Gb link at full speed) fit a 300 px card; the other cards keep 26 px.
+`PC_MONITOR_SPEEDTEST=0` keeps the speed test loop from starting; every test that starts
+`server.py` sets it, so no test depends on how fast the internet line is or when a test
+finishes. Tests: `test_network_tiles_fit_four_digit_speeds` (system, fixed values through a
+route), `test_the_speed_test_stays_off_when_the_tests_turn_it_off` and
+`test_every_test_server_runs_without_the_live_speed_test` (unit).
+
+### F1 change (2026-12-01): the client closes first (PCM-PAGE-012)
+On the Office PC, a filter on local traffic sometimes drops the last part of a reply when the
+server closes the connection right after sending it (reproduced with plain Python, no PC
+Monitor code: 13 to 25 of 40 fetches of a 300 KB reply lost their last 0.1 to 1 KB). The page or
+its saved history then never finishes loading. After each reply the server now waits up to
+`Handler.CLOSE_WAIT` (2 s) for the client to close the connection, then closes it as before.
+Browsers and `http.client` close as soon as they have the whole body, so nothing waits in
+practice; a client that never closes only holds its own request thread for 2 s.
+
+Tests: integration `test_the_server_waits_for_the_client_to_close_after_a_reply` (the server
+must not close a connection whose client is still open) and
+`test_a_client_that_never_closes_frees_the_server_thread`.

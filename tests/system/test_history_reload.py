@@ -33,7 +33,8 @@ def seeded_server(tmp_path):
     for day, rows in by_day.items():
         (tmp_path / "readings" / f"readings-{day}.jsonl").write_text(
             "\n".join(rows) + "\n", encoding="utf-8")
-    env = {**os.environ, "PC_MONITOR_PORT": str(PORT), "PYTHONUNBUFFERED": "1"}
+    env = {**os.environ, "PC_MONITOR_PORT": str(PORT), "PYTHONUNBUFFERED": "1",
+           "PC_MONITOR_SPEEDTEST": "0"}       # no live speed test (PCM-ISO-018)
     proc = subprocess.Popen([sys.executable, "server.py"], cwd=tmp_path, env=env)
     try:
         end = time.time() + 30
