@@ -3614,3 +3614,17 @@ change what it checks (`edited`, `ready_for_review`).
 
 ### `layout-interaction` (addition, 2026-11-30, PCM-LAYOUT-008)
 - A control that re-renders itself (Show/Hide) keeps keyboard focus on its replacement.
+
+### `data-durability` (added 2026-11-30, PCM-DATA-001/002)
+- Anything the person needs after a crash or power cut (readings, open issues, markers) is on
+  disk before the moment it describes ends: written, flushed and `os.fsync`ed, appended or
+  swapped in whole (temp file, fsync, `os.replace`), never only in memory.
+- Readers of an append-only log skip a torn last line, and the writer starts a new line if
+  the file doesn't end in one.
+- Housekeeping (pruning, rotation) never fails the write it rides on; deletion matches only
+  the file names the code itself writes.
+- Runtime data files (`readings/`, `active_issues.json`) are never committed.
+
+### `read-status` (addition, 2026-11-30, PCM-READ-002)
+- A hardware loop that has no reading records why (`err`), logs it once per change and logs
+  the recovery; "not found" and "could not read" are different messages.

@@ -12,3 +12,7 @@ node_modules
 
 # debug output (server, app window and page errors)
 debug.log*
+
+# F19 readings log and open issues (runtime data)
+readings/
+active_issues.json*
