@@ -744,3 +744,29 @@ the branch is cut.
 | Family (added 2026-11-30) | What it covers | Family-level guard |
 |---|---|---|
 | `read-status` | A read that failed or only partly worked is reported as a clean answer (empty, "ok"). | `tests/unit/test_board.py` partial-result tests; `test_title_check_fails_closed_without_coderabbit_config` (PCM-CICHECK-004). |
+
+## 2026-11-30: PCM-LAYOUT-009 — temperature card's reading row squeezed under its chart
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, while building the three temperature cards (DESIGN.md F17), in
+  the real app window (screenshot), before the PR was opened. The browser tests passed.
+- **Symptom:** at the smallest card size (300 x 240 px) the row with the current reading and
+  the "read every" selector was cut off: the selector sat under the chart and could not be
+  used, and its text showed through behind the band label.
+- **Root cause:** `.card > div { min-height:0 }` lets every block in a card shrink. In a
+  fixed-height graph card the chart has a 320 px flex basis and a 160 px minimum, so when the
+  card was short the browser took the missing height from the reading row instead. With
+  WebView2's font metrics at 117 % scaling the row also wrapped. Headless Chrome at 100 % laid
+  it out on one line with room to spare, so the browser tests could not see it.
+- **Fix:** the reading row never shrinks (`.card.graph .legend { flex:none }`), it is
+  compacted to fit one line at 300 px ("every" instead of "read every", smaller gaps), and the
+  chart's minimum height is 140 px so the card's 240 px minimum still holds everything.
+- **Prevention:** `test_temperature_card_controls_fit_at_the_smallest_size` (browser: every
+  control inside the card, the row on one line and not squeezed, the chart below it) and the
+  same check in the real window, `test_real_window_shows_three_temperature_cards`.
+  Mutation-checked: with the old CSS both fail ("reading row squeezed", "selector cut off").
+- **Lesson:** a flex child with `min-height:0` will be the one that gives up height. Check
+  fixed-height cards at their minimum size in the real window, not only in headless Chrome.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-009 | Temperature card's reading row squeezed under its chart |

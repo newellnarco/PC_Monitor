@@ -177,15 +177,19 @@
             scrollbar-color:#30363d transparent; }
   .card.fixedh #recent { max-height:none; }
   .cap { color:var(--dim); font-size:11px; margin-top:8px; }
-  .legend { display:flex; flex-wrap:wrap; gap:6px 22px; margin-bottom:6px; }
-  .legend div { display:flex; align-items:center; gap:7px; cursor:pointer; user-select:none; }
-  .legend .off { opacity:.35; }
+  .legend { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin-bottom:6px; }
+  .legend div { display:flex; align-items:center; gap:7px; }
   .legend i { width:14px; height:3px; border-radius:2px; }
-  .legend b { font-size:20px; font-weight:600; min-width:6ch; text-align:right; }
+  .legend b { font-size:20px; font-weight:600; min-width:5ch; text-align:right; }
   .legend span { color:var(--dim); font-size:12px; }
-  #chartwrap { position:relative; flex:1 1 320px; min-height:160px; }
+  .legend .every { margin-left:auto; font-size:11px; }
+  .legend select { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:5px;
+                   font:inherit; font-size:11px; padding:1px 2px; }
+  .chartwrap { position:relative; flex:1 1 320px; min-height:140px; }
+  /* the reading row never gives up height to the chart (it was squeezed under it at 240 px) */
+  .card.graph .legend { flex:none; }
   canvas { width:100%; height:100%; display:block; }
-  #tip { position:absolute; pointer-events:none; background:#010409ee; border:1px solid var(--line);
+  .tip { position:absolute; pointer-events:none; background:#010409ee; border:1px solid var(--line);
          border-radius:6px; padding:6px 9px; font-size:12px; white-space:nowrap; display:none; }
 </style>
 </head>
@@ -212,10 +216,20 @@
   <section class="card" data-card="mem"><h2><span class="t">Memory</span><span class="x">top <select id="topprocs" title="How many processes to list"></select> by RAM</span></h2><div id="mem"></div></section>
   <section class="card" data-card="fans"><h2><span class="t">Fans</span><span class="x"></span></h2><div id="fans"></div></section>
   <section class="card" data-card="mobo"><h2><span class="t">Motherboard</span><span class="x"></span></h2><div id="mobo"></div></section>
-  <section class="card" data-card="temps" id="tempcard">
-   <h2><span class="t">Temperature — last hour</span><span class="x"><span id="span"></span> · read every <select id="interval" title="How often temperatures are read"></select></span></h2>
-   <div class="legend" id="legend"></div>
-   <div id="chartwrap"><canvas id="chart"></canvas><div id="tip"></div></div>
+  <section class="card graph" data-card="temp_gpu" data-series="gpu">
+   <h2><span class="t">GPU temperature</span><span class="x win"></span></h2>
+   <div class="legend"><div class="lv"></div><span class="every">every <select class="interval" title="How often temperatures are read"></select></span></div>
+   <div class="chartwrap"><canvas></canvas><div class="tip"></div></div>
+  </section>
+  <section class="card graph" data-card="temp_cpu" data-series="cpu">
+   <h2><span class="t">CPU temperature</span><span class="x win"></span></h2>
+   <div class="legend"><div class="lv"></div><span class="every">every <select class="interval" title="How often temperatures are read"></select></span></div>
+   <div class="chartwrap"><canvas></canvas><div class="tip"></div></div>
+  </section>
+  <section class="card graph" data-card="temp_board" data-series="zone">
+   <h2><span class="t">Motherboard temperature</span><span class="x win"></span></h2>
+   <div class="legend"><div class="lv"></div><span class="every">every <select class="interval" title="How often temperatures are read"></select></span></div>
+   <div class="chartwrap"><canvas></canvas><div class="tip"></div></div>
   </section>
  </div>
 </main>
@@ -226,13 +240,17 @@ const SERIES = [
   {key:'cpu',  label:'CPU package',       color:'#58a6ff'},
   {key:'zone', label:'Motherboard', color:'#a78bfa'},
 ];
-const CARD_NAMES = {issues:'Events', power:'Power', net:'Network', cpu:'CPU', gpu:'Video card', mem:'Memory', fans:'Fans', mobo:'Motherboard', temps:'Temperature graph'};
+const CARD_NAMES = {issues:'Events', power:'Power', net:'Network', cpu:'CPU', gpu:'Video card', mem:'Memory', fans:'Fans', mobo:'Motherboard',
+                    temp_gpu:'GPU temperature', temp_cpu:'CPU temperature', temp_board:'Motherboard temperature'};
 const CARD_W = 300, GAP = 8, PAD = 14, TEMP_MIN_H = 240;      // fixed card width, column gap, page padding (px)
-const WINDOW = 3600;
+// Each temperature card shows SECS_PER_PX seconds per pixel of plot width, so a wider card shows
+// more time (DESIGN.md F18). HIST_KEEP: seconds of history kept, from the server's history_seconds.
+const SECS_PER_PX = 6;
+let HIST_KEEP = 8 * 3600;
 const hist = {t:[], gpu:[], cpu:[], zone:[]};
-const hiddenSeries = new Set();
 const prefs = {interval:1, hidden:[], layout:null, top_procs:5, events_shown:5};
-let hoverX = null, lastOk = 0;
+let lastOk = 0;
+const isGraph = c => c.classList.contains('graph');           // the temperature cards (DESIGN.md F18)
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const n = (v, d=0) => v == null ? '–' : Number(v).toFixed(d);
@@ -423,47 +441,59 @@ $('issues').addEventListener('mousemove', e => {
 });
 $('issues').addEventListener('mouseleave', () => { $('evtip').style.display = 'none'; });
 
-// ---------- chart
-const cv = $('chart'), ctx = cv.getContext('2d'), tip = $('tip');
+// ---------- temperature charts: one card per sensor, each with its own scale (DESIGN.md F18)
+const charts = [...document.querySelectorAll('.card.graph')].map(card => {
+  const cv = card.querySelector('canvas');
+  return {card, key: card.dataset.series, s: SERIES.find(s => s.key === card.dataset.series),
+          cv, ctx: cv.getContext('2d'), tip: card.querySelector('.tip'), legend: card.querySelector('.legend'),
+          hoverX: null, drawn: null};
+});
 function legend() {
-  $('legend').innerHTML = SERIES.map(s => {
-    const arr = hist[s.key], v = arr.length ? arr[arr.length-1] : null;
-    return `<div data-k="${s.key}" class="${hiddenSeries.has(s.key) ? 'off' : ''}">
-      <i style="background:${s.color}"></i><b style="color:${tempColor(v)}">${v == null ? 'n/a' : v.toFixed(1) + '°'}</b><span>${s.label}</span></div>`;
-  }).join('');
+  for (const c of charts) {
+    const arr = hist[c.key], v = arr.length ? arr[arr.length-1] : null;
+    c.legend.querySelector('.lv').innerHTML = `<i style="background:${c.s.color}"></i><b style="color:${tempColor(v)}">${v == null ? 'n/a' : v.toFixed(1) + '°'}</b><span>${c.s.label}</span>`;
+  }
 }
-$('legend').onclick = e => {
-  const el = e.target.closest('[data-k]'); if (!el) return;
-  hiddenSeries.has(el.dataset.k) ? hiddenSeries.delete(el.dataset.k) : hiddenSeries.add(el.dataset.k);
-  legend(); draw();
-};
-
-function draw() {
-  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+// Axis for one sensor, fitted to its own readings (°F): 2° of room, rounded out to 5°, at least
+// 10° tall. Readings within 10° of LIMIT stretch it to include the limit, so the red band is at
+// its true height; otherwise the band is a fixed strip above the scale ("off this scale").
+function tempScale(vals) {
+  let lo = Infinity, hi = -Infinity;
+  for (const v of vals) if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (lo === Infinity) { lo = 70; hi = 100; }
+  lo = Math.floor((lo - 2) / 5) * 5; hi = Math.ceil((hi + 2) / 5) * 5;
+  if (hi - lo < 10) hi = lo + 10;
+  const limitOnScale = hi >= LIMIT - 10;
+  if (limitOnScale) hi = Math.max(hi, Math.ceil((LIMIT + 6) / 5) * 5);
+  const span = hi - lo, step = span > 90 ? 20 : span > 40 ? 10 : span > 20 ? 5 : 2;
+  return {lo, hi, step, limitOnScale};
+}
+function draw() { for (const c of charts) if (!isHidden(c.card)) drawChart(c); }
+function drawChart(c) {
+  const {cv, ctx, tip} = c, dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
   if (!W || !H) return;
   if (cv.width !== Math.round(W*dpr) || cv.height !== Math.round(H*dpr)) { cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr); }
   ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.clearRect(0,0,W,H);
-  const L = 40, R = 30, T = 8, B = 22, pw = W-L-R, ph = H-T-B;   // right margin: stochastic scale
+  const L = 40, R = 12, T = 8, B = 22, pw = W-L-R, ph = H-T-B;
+  // the time shown follows the plot's width, capped at the history kept
+  const WINDOW = Math.max(60, Math.min(Math.round(pw * SECS_PER_PX), HIST_KEEP));
   const now = hist.t.length ? hist.t[hist.t.length-1] : Date.now()/1000, t0 = now - WINDOW;
-  const vis = SERIES.filter(s => !hiddenSeries.has(s.key));
+  const win = 'last ' + dur(WINDOW), winEl = c.card.querySelector('.win');
+  if (winEl.textContent !== win) winEl.textContent = win;
+  const a = hist[c.key];
+  const {lo, hi, step, limitOnScale} = tempScale(a.filter((v, i) => hist.t[i] >= t0));
+  const STRIP = 18;                          // the off-scale red strip, when the limit is far above
+  const top = limitOnScale ? T : T + STRIP;  // top of the temperature scale
+  const X = t => L + (t - t0)/WINDOW*pw, Y = v => top + (1 - (v-lo)/(hi-lo))*(T + ph - top);
 
-  let lo = Infinity, hi = -Infinity;
-  for (const s of vis) for (const v of hist[s.key]) if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; }
-  if (lo === Infinity) { lo = 70; hi = 140; }
-  lo = Math.floor((lo-3)/5)*5; hi = Math.ceil((hi+3)/5)*5;
-  hi = Math.max(hi, LIMIT + 14);            // always keep the over-limit band in view
-  if (hi - lo < 25) hi = lo + 25;
-  const X = t => L + (t - t0)/WINDOW*pw, Y = v => T + (1 - (v-lo)/(hi-lo))*ph;
-
-  // light red band: everything above the recommended limit
-  const yLim = Y(LIMIT);
+  // light red band: everything above the recommended limit, the same on every card
+  const yLim = limitOnScale ? Y(LIMIT) : top;
   ctx.fillStyle = 'rgba(248,81,73,.13)'; ctx.fillRect(L, T, pw, yLim - T);
   ctx.strokeStyle = 'rgba(248,81,73,.55)'; ctx.lineWidth = 1; ctx.setLineDash([4,4]);
   ctx.beginPath(); ctx.moveTo(L, Math.round(yLim)+.5); ctx.lineTo(W-R, Math.round(yLim)+.5); ctx.stroke(); ctx.setLineDash([]);
   ctx.font = '11px "Segoe UI",sans-serif'; ctx.lineWidth = 1;
   ctx.strokeStyle = '#262d36'; ctx.fillStyle = '#8b949e';
-  const step = (hi-lo) > 90 ? 20 : (hi-lo) > 40 ? 10 : 5;
   ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
   for (let v = lo; v <= hi; v += step) {
     const y = Math.round(Y(v)) + .5;
@@ -471,52 +501,37 @@ function draw() {
     ctx.fillText(v + '°', L-6, y);
   }
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-  const xstep = pw < 420 ? 1200 : 600;
+  // a time label about every 100 px, on a round step
+  const xstep = [300, 600, 900, 1200, 1800, 3600, 7200, 10800].find(s => s >= WINDOW * 100 / pw) || 21600;
   for (let t = Math.ceil(t0/xstep)*xstep; t <= now; t += xstep) {
     const x = Math.round(X(t)) + .5, dt = new Date(t*1000);
     ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T+ph); ctx.stroke();
     ctx.fillText(dt.getHours().toString().padStart(2,'0') + ':' + dt.getMinutes().toString().padStart(2,'0'), x, H-B+6);
   }
 
-  // ---- stochastic overlay (0-100, right-hand scale): where the latest temperature sits
-  // within its recent range. It shares the plot below the red band, drawn behind the temperatures.
-  const sBot = T + ph - 4, sTopY = Math.max(yLim, T) + 6, SY = v => sBot - v/100 * (sBot - sTopY);
-  ctx.strokeStyle = 'rgba(240,136,62,.28)'; ctx.lineWidth = 1; ctx.setLineDash([2, 5]);
-  ctx.fillStyle = '#f0883e'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  for (const v of [20, 80]) {
-    const y = Math.round(SY(v)) + .5;
-    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(W-R, y); ctx.stroke();
-    ctx.fillText(v + '%', W-R+5, y);
-  }
-  const so = stochastic();
-  const STOCH = [['k', 'Fast %K', 'rgba(139,148,158,.55)', 1, []], ['sk', 'Slow %K', 'rgba(240,136,62,.8)', 1.6, []], ['sd', 'Slow %D', 'rgba(210,168,255,.8)', 1.3, [4, 3]]];
-  for (const [f, , color, width, dash] of STOCH) {
-    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath();
-    let pen = false;
-    for (let i = 0; i < so.t.length; i++) {
-      const t = Math.min(so.t[i], now);
-      if (so[f][i] == null || t < t0) { pen = false; continue; }
-      pen ? ctx.lineTo(X(t), SY(so[f][i])) : ctx.moveTo(X(t), SY(so[f][i]));
-      pen = true;
-    }
-    ctx.stroke();
-  }
-  ctx.setLineDash([]);
-
+  // The line: up to HIST_KEEP points, so each pixel column draws only its first, lowest,
+  // highest and last reading, which looks the same as drawing them all.
   const maxGap = Math.max(5, prefs.interval * 3 + 2);   // longer = server was down / PC asleep
-  ctx.lineWidth = 1.6; ctx.lineJoin = 'round';
-  for (const s of vis) {
-    const a = hist[s.key]; ctx.strokeStyle = s.color; ctx.beginPath();
-    let pen = false, prev = 0;
-    for (let i = 0; i < a.length; i++) {
-      const t = hist.t[i];
-      if (a[i] == null || t < t0) { pen = false; continue; }
-      if (pen && t - prev > maxGap) pen = false;
-      pen ? ctx.lineTo(X(t), Y(a[i])) : ctx.moveTo(X(t), Y(a[i]));
-      pen = true; prev = t;
-    }
-    ctx.stroke();
+  ctx.lineWidth = 1.6; ctx.lineJoin = 'round'; ctx.strokeStyle = c.s.color; ctx.beginPath();
+  let open = false, prev = 0, n = 0, col = null;
+  const put = (x, v) => { open ? ctx.lineTo(x, Y(v)) : ctx.moveTo(x, Y(v)); open = true; };
+  const flush = () => {
+    if (!col) return;
+    put(col.x, col.first); put(col.x, col.lo); put(col.x, col.hi); put(col.x, col.last);
+    col = null;
+  };
+  for (let i = 0; i < a.length; i++) {
+    const t = hist.t[i];
+    if (a[i] == null || t < t0) { flush(); open = false; continue; }
+    if (n && t - prev > maxGap) { flush(); open = false; }
+    const x = Math.round(X(t)), v = a[i];
+    if (col && col.x !== x) flush();
+    if (!col) col = {x, first: v, lo: v, hi: v, last: v};
+    else { col.lo = Math.min(col.lo, v); col.hi = Math.max(col.hi, v); col.last = v; }
+    prev = t; n++;
   }
+  flush();
+  ctx.stroke();
 
   // ---- labels last, on a backing plate, so no grid or data line runs through the text
   const plate = (parts, x, y) => {          // parts: [[text, colour], ...]; y = top of text
@@ -526,26 +541,25 @@ function draw() {
     for (const [txt, color] of parts) { ctx.fillStyle = color; ctx.fillText(txt, x, y); x += ctx.measureText(txt).width + 12; }
   };
   ctx.font = '11px "Segoe UI",sans-serif';
-  plate([['Above recommended (over ' + LIMIT + '°F)', '#ff7b72']], L + 8, T + 4);
-  plate([['Stochastic ' + STOCH_N + '·3·3 of ' + so.label + ' (' + STOCH_BAR + ' s bars, right scale)', '#8b949e']]
-        .concat(STOCH.map(([f, name, color]) => { const v = so[f][so[f].length - 1]; return [name + ' ' + (v == null ? '–' : v.toFixed(0)), color.replace(/[\d.]+\)$/, '1)')]; })),
-        L + 8, T + ph - 20);
+  const bandLabel = limitOnScale ? 'Above recommended (over ' + LIMIT + '°F)' : 'Over ' + LIMIT + '°F (above this scale)';
+  // the plate sits right of where the band is sampled (tests read the band's colour at its left edge)
+  plate([[bandLabel, '#ff7b72']], L + 24, limitOnScale ? T + 4 : T + 3);
+  // what was drawn, for the tests (DESIGN.md F18)
+  c.drawn = {lo, hi, limitOnScale, n, L, pw, window: WINDOW, bandTop: T, band: yLim > T, bandLabel, overlays: 0};   // overlays: lines other than the sensor's (none since 2026-11-30)
 
-  if (hoverX != null && hist.t.length) {
-    const target = t0 + (hoverX - L)/pw*WINDOW;
-    let a = 0, b = hist.t.length-1;
-    while (a < b) { const m = (a+b) >> 1; hist.t[m] < target ? a = m+1 : b = m; }
-    if (a > 0 && target - hist.t[a-1] < hist.t[a] - target) a--;
-    const t = hist.t[a];
+  if (c.hoverX != null && hist.t.length) {
+    const target = t0 + (c.hoverX - L)/pw*WINDOW;
+    let i = 0, j = hist.t.length-1;
+    while (i < j) { const m = (i+j) >> 1; hist.t[m] < target ? i = m+1 : j = m; }
+    if (i > 0 && target - hist.t[i-1] < hist.t[i] - target) i--;
+    const t = hist.t[i];
     if (Math.abs(t - target) < Math.max(30, prefs.interval) && t >= t0) {
       const x = X(t);
       ctx.strokeStyle = '#8b949e'; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, H-B); ctx.stroke();
-      for (const s of vis) if (hist[s.key][a] != null) {
-        ctx.fillStyle = s.color; ctx.beginPath(); ctx.arc(x, Y(hist[s.key][a]), 3.5, 0, 7); ctx.fill();
-      }
+      if (a[i] != null) { ctx.fillStyle = c.s.color; ctx.beginPath(); ctx.arc(x, Y(a[i]), 3.5, 0, 7); ctx.fill(); }
       tip.innerHTML = `<div style="color:#8b949e">${new Date(t*1000).toLocaleTimeString()}</div>` +
-        vis.map(s => `<div><span style="color:${s.color}">●</span> ${s.label}: <b>${hist[s.key][a] == null ? 'n/a' : hist[s.key][a].toFixed(1) + ' °F'}</b></div>`).join('');
+        `<div><span style="color:${c.s.color}">●</span> ${c.s.label}: <b>${a[i] == null ? 'n/a' : a[i].toFixed(1) + ' °F'}</b></div>`;
       tip.style.display = 'block';
       tip.style.left = Math.max(0, Math.min(x + 12, W - tip.offsetWidth - 4)) + 'px';
       tip.style.top = (T + 6) + 'px';
@@ -554,38 +568,15 @@ function draw() {
   }
   tip.style.display = 'none';
 }
-// Fast and slow stochastic of temperature. Readings are grouped into short bars
-// (high / low / close); fast %K = position of the close within the last N bars'
-// range, slow %K = 3-bar average of fast %K (= fast %D), slow %D = 3-bar average of slow %K.
-const STOCH_BAR = 15, STOCH_N = 14;
-function stochastic() {
-  const key = hist.cpu.some(v => v != null) ? 'cpu' : 'gpu', a = hist[key], bars = [];
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] == null) continue;
-    const b = Math.floor(hist.t[i] / STOCH_BAR), last = bars[bars.length - 1];
-    if (!last || last.b !== b) bars.push({b, h: a[i], l: a[i], c: a[i]});
-    else { last.h = Math.max(last.h, a[i]); last.l = Math.min(last.l, a[i]); last.c = a[i]; }
-  }
-  const sma = (arr, i) => i < 2 || arr[i] == null || arr[i-1] == null || arr[i-2] == null ? null : (arr[i] + arr[i-1] + arr[i-2]) / 3;
-  const k = [], sk = [], sd = [];
-  for (let i = 0; i < bars.length; i++) {
-    if (i < STOCH_N - 1) k.push(null);
-    else {
-      let hh = -Infinity, ll = Infinity;
-      for (let j = i - STOCH_N + 1; j <= i; j++) { hh = Math.max(hh, bars[j].h); ll = Math.min(ll, bars[j].l); }
-      k.push(hh === ll ? 50 : 100 * (bars[i].c - ll) / (hh - ll));
-    }
-    sk.push(sma(k, i)); sd.push(sma(sk, i));
-  }
-  return {label: key === 'cpu' ? 'CPU' : 'GPU', t: bars.map(b => (b.b + 1) * STOCH_BAR), k, sk, sd};
+for (const c of charts) {
+  c.cv.onmousemove = e => { c.hoverX = e.offsetX; drawChart(c); };
+  c.cv.onmouseleave = () => { c.hoverX = null; drawChart(c); };
 }
-cv.onmousemove = e => { hoverX = e.offsetX; draw(); };
-cv.onmouseleave = () => { hoverX = null; draw(); };
 
 function push(t, temps) {
   if (!t || (hist.t.length && t <= hist.t[hist.t.length-1])) return;
   hist.t.push(t); for (const s of SERIES) hist[s.key].push(F(temps[s.key]));
-  let cut = 0; while (hist.t[cut] < t - WINDOW) cut++;
+  let cut = 0; while (hist.t[cut] < t - HIST_KEEP) cut++;
   if (cut) { hist.t.splice(0, cut); for (const s of SERIES) hist[s.key].splice(0, cut); }
 }
 
@@ -603,11 +594,12 @@ let autoMinCols = 1;          // fewest columns whose packed height still fits o
 // most columns the screen is wide enough for (the app window can never be wider than its screen)
 const screenCols = () => APP ? Math.max(1, Math.floor((screen.availWidth - 2*PAD + GAP) / (CARD_W + GAP))) : Infinity;
 function autoRects() {
-  const small = cards.filter(c => !isHidden(c) && c.dataset.card !== 'temps');
-  const temp = isHidden($('tempcard')) ? null : $('tempcard');
-  for (const c of small) { c.style.width = CARD_W + 'px'; c.style.height = ''; c.style.minHeight = ''; }
-  if (temp) temp.style.height = '';
-  const hs = small.map(c => c.offsetHeight), th = temp ? temp.offsetHeight : 0, room = roomH();
+  const shown = cards.filter(c => !isHidden(c));
+  const small = shown.filter(c => !isGraph(c)), graphs = shown.filter(isGraph);   // graphs: DESIGN.md F18
+  for (const c of shown) { c.style.width = CARD_W + 'px'; c.style.height = ''; c.style.minHeight = ''; c.classList.remove('fixedh'); }
+  const hs = small.map(c => c.offsetHeight), gh = Math.max(0, ...graphs.map(c => c.offsetHeight)), room = roomH();
+  // the temperature cards go below the others, side by side, as many to a row as there are columns
+  const rowsOf = n => Math.ceil(graphs.length / n);
   const pack = n => {
     const colH = Array(n).fill(0), r = {};
     small.forEach((c, k) => {
@@ -615,10 +607,10 @@ function autoRects() {
       r[c.dataset.card] = {x: i * (CARD_W + GAP), y: colH[i], w: CARD_W, h: null};
       colH[i] += hs[k] + GAP;
     });
-    const top = Math.max(0, ...colH);
-    return {r, top, total: top + th};
+    const top = Math.max(0, ...colH), rows = rowsOf(n);
+    return {r, top, rows, total: top + rows * gh + Math.max(0, rows - 1) * GAP};
   };
-  const maxN = Math.max(1, Math.min(small.length, screenCols()));
+  const maxN = Math.max(1, Math.min(Math.max(small.length, graphs.length), screenCols()));
   // A layout taller than the screen is avoided by using more columns (this also sets the
   // minimum window width), but never more than fit the screen's width: past that the graph
   // shrinks and, as a last resort, the window scrolls (see layout()).
@@ -627,8 +619,15 @@ function autoRects() {
   const fitN = Math.floor((window.innerWidth - 2*PAD + GAP + 4) / (CARD_W + GAP));
   const cols = Math.max(1, Math.min(maxN, Math.max(fitN, autoMinCols)));
   const p = pack(cols);
-  // last resort on a short screen: the graph takes whatever height is left
-  if (temp) p.r.temps = {x: 0, y: p.top, w: cols * CARD_W + (cols - 1) * GAP, h: p.total > room ? Math.max(200, room - p.top) : null};
+  // last resort on a short screen: the temperature cards share whatever height is left,
+  // down to TEMP_MIN_H (past that the window scrolls)
+  const fullW = cols * CARD_W + (cols - 1) * GAP;
+  const h = p.total > room ? Math.max(TEMP_MIN_H, Math.floor((room - p.top - (p.rows - 1) * GAP) / p.rows)) : null;
+  graphs.forEach((c, i) => {
+    const row = Math.floor(i / cols), inRow = Math.min(cols, graphs.length - row * cols);
+    const w = Math.floor((fullW - (inRow - 1) * GAP) / inRow);
+    p.r[c.dataset.card] = {x: (i % cols) * (w + GAP), y: p.top + row * ((h || gh) + GAP), w, h};
+  });
   return p.r;
 }
 let draggingId = null;        // card being moved/resized right now: it keeps its spot, others make room
@@ -659,7 +658,7 @@ function layout() {
     // list, a wrapped line) makes the card taller and the layout makes room. Only the graph,
     // which fills whatever space it gets, has a fixed height (at least TEMP_MIN_H).
     if (r.w < CARD_W) r.w = CARD_W;
-    const graph = c.dataset.card === 'temps';
+    const graph = isGraph(c);
     if (graph && r.h && r.h < TEMP_MIN_H) r.h = TEMP_MIN_H;
     c.style.left = r.x + 'px'; c.style.width = r.w + 'px';
     c.style.height = graph && r.h ? r.h + 'px' : '';
@@ -688,7 +687,7 @@ function layout() {
   let W = 0, H = 0;
   for (const it of items) { it.c.style.left = it.x + 'px'; it.c.style.top = it.y + 'px'; W = Math.max(W, it.x + it.w); H = Math.max(H, it.y + it.h); }
   for (const c of late) {                   // revealed after a manual layout: add below everything
-    const r = rects[c.dataset.card] = {x: 0, y: H ? H + GAP : 0, w: c.dataset.card === 'temps' ? Math.max(W, CARD_W) : CARD_W, h: null};
+    const r = rects[c.dataset.card] = {x: 0, y: H ? H + GAP : 0, w: CARD_W, h: null};
     c.style.left = r.x + 'px'; c.style.top = r.y + 'px'; c.style.width = r.w + 'px'; c.style.height = ''; c.style.minHeight = ''; c.classList.remove('fixedh');
     W = Math.max(W, r.x + r.w); H = Math.max(H, r.y + c.offsetHeight);
   }
@@ -705,7 +704,7 @@ function freeze() {          // switch from automatic to manual, keeping what is
   prefs.layout = {};
   for (const c of cards) if (!isHidden(c))
     prefs.layout[c.dataset.card] = {x: c.offsetLeft, y: c.offsetTop, w: c.offsetWidth,
-                                    h: c.dataset.card === 'temps' ? c.offsetHeight : null};
+                                    h: isGraph(c) ? c.offsetHeight : null};
 }
 function dragger(handle, card, onMove) {
   let st = null;
@@ -749,7 +748,7 @@ for (const c of cards) {
   c.appendChild(rs);
   dragger(rs, c, (r, st, dx, dy) => {
     r.w = Math.max(CARD_W, snap(st.w + dx));
-    r.h = Math.max(c.dataset.card === 'temps' ? TEMP_MIN_H : 0, snap(st.h + dy));
+    r.h = Math.max(isGraph(c) ? TEMP_MIN_H : 0, snap(st.h + dy));
   });
 }
 
@@ -781,10 +780,13 @@ $('net').addEventListener('click', async e => {
   toast('Speed test started — takes about 15 seconds');
 });
 const postSettings = body => fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
-$('interval').onchange = async () => {
-  prefs.interval = +$('interval').value;
+// one "read every" selector on each temperature card, all the same setting (DESIGN.md F18)
+const intervalSels = [...document.querySelectorAll('.interval')];
+for (const sel of intervalSels) sel.onchange = async () => {
+  prefs.interval = +sel.value;
+  for (const o of intervalSels) o.value = sel.value;
   await postSettings({interval: prefs.interval});
-  toast('Reading temperatures every ' + $('interval').selectedOptions[0].textContent);
+  toast('Reading temperatures every ' + sel.selectedOptions[0].textContent);
 };
 $('evshown').onchange = async () => {
   prefs.events_shown = +$('evshown').value;
@@ -911,8 +913,6 @@ async function tick() {
       render(d); push(d.temps_t, d.temps); legend(); layout();
       lastOk = Date.now();
       if (lastErr) { window.pmLog('info', 'updates working again'); lastErr = null; }
-      const secs = hist.t.length ? hist.t[hist.t.length-1] - hist.t[0] : 0;
-      $('span').textContent = hist.t.length + ' samples · ' + (secs >= 60 ? Math.round(secs/60) + ' min' : Math.round(secs) + ' s');
       $('status').className = ''; $('status').textContent = 'live · updated ' + new Date(d.t*1000).toLocaleTimeString();
       await fit(); checkDirty();
     }
@@ -926,10 +926,11 @@ async function tick() {
   try {
     // bounded, so a server that accepts but never answers cannot stop the updates from starting
     const s = await (await fetch('/api/settings', {cache:'no-store', signal:AbortSignal.timeout(5000)})).json();
+    if (s.history_seconds) HIST_KEEP = s.history_seconds;
     prefs.interval = s.interval; prefs.hidden = s.hidden || []; prefs.layout = s.layout || null;
     savedKey = prefsKey(); savedGeo = s.window || null;
-    $('interval').innerHTML = s.intervals.map(v => `<option value="${v}">${v >= 60 ? v/60 + ' min' : v + ' s'}</option>`).join('');
-    $('interval').value = s.interval;
+    const opts = s.intervals.map(v => `<option value="${v}">${v >= 60 ? v/60 + ' min' : v + ' s'}</option>`).join('');
+    for (const sel of intervalSels) { sel.innerHTML = opts; sel.value = s.interval; }
     const counts = Array.from({length: s.list_max || 20}, (_, i) => `<option>${i + 1}</option>`).join('');
     prefs.top_procs = s.top_procs || 5; prefs.events_shown = s.events_shown || 5;
     $('topprocs').innerHTML = $('evshown').innerHTML = counts;
