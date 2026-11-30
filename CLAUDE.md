@@ -119,3 +119,16 @@
     Before merging, run `python -m pytest tests`, `ruff check --select E9,F app.py server.py ci
     tests` and `python ci/check_page_js.py` locally and say in the PR what ran. This replaces
     "CI must be green" in rules 6, 9 and 11 until the local runner is in place.
+    **Amended 2026-11-30 (Muther's runner is in place; ledger PCM-CI-002).** Muther (MU-TH-UR)
+    registered `muther-pc-monitor-linux` (labels `self-hosted, linux, mother`), so `ci.yml`
+    runs by itself again on pull requests and pushes to main, on that runner. Every Linux job
+    uses the fleet's local-first `runs-on` (AlienInterface `docs/ACTIONS_RULES.md` rule 1):
+    GitHub-hosted only when `vars.HOSTED_OK` is `true` (set by Muther or the owner, never by a
+    session) or for a fork's PR. Muther has no Windows runner for PC Monitor yet ("needs the
+    runner broker, slice C2"), so the Windows tests job runs on `windows-latest` only when
+    started by hand or with `HOSTED_OK`, on a self-hosted runner once `vars.WINDOWS_RUNNER`
+    names one, and is otherwise skipped; "CI passed" then logs "Windows tests not run
+    automatically: run them locally before release (owner rule 16)". "CI passed" green counts
+    again for rules 6, 9 and 11, but while the Windows job is skipped, run
+    `python -m pytest tests` locally before merging and say in the PR what ran. No job may
+    start on a GitHub-hosted runner by itself (`test_ci_never_starts_by_itself_on_github_minutes`).

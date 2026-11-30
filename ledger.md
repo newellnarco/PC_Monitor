@@ -2009,6 +2009,35 @@ the branch is cut.
 |---|---|---|---|
 | [A lost answer is reported as "the warning stays"](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300) | Yes, fixed | PCM-GPU-022 | `gpu-controls` (CodeRabbit suggested `test-isolation`; the defect is in the page) |
 | [Write settings with a temp file and atomic replace](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300) | Yes, fixed | PCM-DATA-004 | `data-durability` (CodeRabbit suggested `test-isolation`) |
+
+## 2026-11-30: PCM-CI-002 — automatic CI moves to Muther's local runner (owner rule 16 amended)
+- **Family:** `process`
+- **Discovered:** 2026-11-30. The PCM-CI-001 pause said the triggers come back "when the local
+  runner is in place"; Muther registered `muther-pc-monitor-linux` (labels `self-hosted, linux,
+  mother`) at 19:04Z. She has no Windows runner for PC Monitor yet ("needs the runner broker,
+  slice C2").
+- **Symptom:** with CI only by hand, nothing checked a PR automatically; the owner's rule was
+  still "no GitHub Actions minutes".
+- **Root cause:** not a failure; the rule's condition ("until the local runner is in place")
+  was met for Linux only.
+- **Fix:** `pull_request` and `push` to main are back. Linux jobs use the fleet's local-first
+  `runs-on` (hosted only with `vars.HOSTED_OK`, or for a fork's PR). The Windows `tests` job
+  runs only by hand, with `HOSTED_OK`, or on `vars.WINDOWS_RUNNER`; otherwise it is skipped and
+  "CI passed" logs "Windows tests not run automatically: run them locally before release
+  (owner rule 16)". `lint` falls back to the runner's `python3` in a venv if `setup-python`
+  fails, and gets Node from `setup-node` (Muther's image has none).
+- **Prevention:** `test_ci_never_starts_by_itself_on_github_minutes` evaluates each job's
+  `if:` and `runs-on:` for every automatic event and fails on any GitHub-hosted runner; it
+  replaces `test_ci_never_starts_by_itself` (PCM-CI-001), which would now fail by design.
+  `test_ci_fork_prs_never_reach_the_owners_pc`, `test_ci_passed_skips_windows_tests_only_when_they_were_off`,
+  `test_ci_passed_script`. Mutation-checked: the guard fails on the hosted `ci.yml` from before
+  rule 16 (b1176be), on #16's dispatch-only `ci.yml` (no automatic triggers), with `lint` on
+  `ubuntu-latest`, and with the `tests` condition loosened; the fork test fails without the
+  fork gate; `test_ci_passed_script` fails when any `tests` skip is accepted. These now run on
+  every automatic run in `lint` (`pytest --noconftest tests/unit/test_check_docs.py`).
+- **Lesson:** a rule with an "until" names its end condition; when it's met, amend the rule
+  with a date instead of deleting it, and test the new limit (no hosted minutes by itself)
+  rather than the old mechanism (no triggers).
 ## 2026-11-30: PCM-LAYOUT-016 — Lighting card content reused the resize grip's class name
 - **Family:** `layout-interaction`
 - **Discovered:** 2026-11-30, building F24 (Lighting card), local system tests.

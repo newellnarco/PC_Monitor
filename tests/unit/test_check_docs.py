@@ -1,5 +1,7 @@
 """Unit tests for ci/check_docs.py: docs-only classification and document checks."""
+import json
 import os
+import re
 import subprocess
 import sys
 
@@ -209,22 +211,186 @@ def test_repo_title_check_reads_the_real_coderabbit_keywords():
 
 
 def test_ci_reruns_on_title_edit_and_ready_for_review():
-    """Review finding PR #3 r4733567584 (ledger PCM-CICHECK-003). Since 2026-11-30 the
-    triggers are paused (owner: no GitHub Actions minutes); the parked trigger list kept in
-    the workflow's comments must still include these types, so restoring it keeps the fix."""
-    import re
+    """Review finding PR #3 r4733567584 (ledger PCM-CICHECK-003). The triggers were parked in
+    a comment while CI ran only by hand and are live again since Muther's runner (PCM-CI-002);
+    either way the pull_request types must include these, past any comment lines."""
     wf = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
-    m = re.search(r"pull_request:\s*\n(?:\s*#\s*\(.*\n)*\s*#?\s*types:\s*\[([^\]]*)\]", wf)
+    m = re.search(r"pull_request:\s*\n(?:\s*#.*\n)*\s*#?\s*types:\s*\[([^\]]*)\]", wf)
     assert m, "pull_request must list its activity types"
     types = {t.strip() for t in m.group(1).split(",")}
     assert {"opened", "synchronize", "reopened", "edited", "ready_for_review"} <= types
 
 
-def test_ci_never_starts_by_itself():
-    """Owner rule 2026-11-30: "no longer use github action minutes for CI. just do your own
-    checks and then release." Only a manual start may run the workflow (ledger PCM-CI-001)."""
+def test_ci_never_starts_by_itself_on_github_minutes():
+    """Owner rule 16 (2026-11-30): "no longer use github action minutes for CI." Amended the
+    same day when Muther's runner arrived (ledger PCM-CI-002, replacing the PCM-CI-001 test
+    that allowed only workflow_dispatch): automatic triggers are back, but no job they start
+    may run on a GitHub-hosted runner unless vars.HOSTED_OK is 'true' or it was started by
+    hand. Every job's if: and runs-on: are evaluated for each automatic event."""
     wf = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
-    assert ci_triggers(wf) == {"workflow_dispatch"}, ci_triggers(wf)
+    assert {"pull_request", "push"} <= ci_triggers(wf), "CI runs on Muther's runner by itself"
+    assert "workflow_dispatch" in ci_triggers(wf)
+    problems = hosted_minutes_problems(wf)
+    assert not problems, problems
+
+
+def test_ci_fork_prs_never_reach_the_owners_pc():
+    """Fleet Actions rule 7: a fork's PR runs only on GitHub-hosted runners."""
+    wf = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+    jobs = ci_jobs(wf)
+    for vars_ in VAR_CASES:
+        for docs_only in ("true", "false"):
+            ctx = gh_context("pull_request", vars_, docs_only, fork=True)
+            for name, job in jobs.items():
+                if gh_eval(job.get("if", "success()"), ctx):
+                    runner = gh_eval(job["runs-on"], ctx)
+                    assert "self-hosted" not in runner, (name, vars_, runner)
+
+
+def test_ci_passed_skips_windows_tests_only_when_they_were_off():
+    """"CI passed" accepts a skipped Windows job only under the tests job's own condition,
+    and says so plainly in its log (owner rule 16)."""
+    wf = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+    jobs = ci_jobs(wf)
+    on = re.search(r"WINDOWS_TESTS_ON: \$\{\{ (.*) \}\}", wf).group(1)
+    assert jobs["tests"]["if"] == f"needs.changes.outputs.docs_only != 'true' && ({on})"
+    assert ("Windows tests not run automatically: run them locally before release "
+            '"\n                     "(owner rule 16)') in wf
+    assert jobs["ci-passed"]["if"] == "always()"
+    assert set(jobs["ci-passed"]["needs"].strip("[]").replace(" ", "").split(",")) == \
+        set(jobs) - {"ci-passed"}
+
+
+@pytest.mark.parametrize("docs_only, windows_on, results, ok, says_local", [
+    ("false", "false", {"lint": "success", "tests": "skipped"}, True, True),
+    ("false", "true", {"lint": "success", "tests": "skipped"}, False, False),
+    ("false", "true", {"lint": "success", "tests": "success"}, True, False),
+    ("false", "false", {"lint": "skipped", "tests": "skipped"}, False, True),
+    ("true", "false", {"lint": "skipped", "tests": "skipped"}, True, False),
+    ("false", "false", {"lint": "success", "tests": "failure"}, False, False),
+])
+def test_ci_passed_script(docs_only, windows_on, results, ok, says_local):
+    """Runs the "CI passed" step's own Python with each outcome."""
+    import textwrap
+    wf = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+    script = textwrap.dedent(re.search(r"python3 - <<'PY'\n(.*?)\n\s*PY\n", wf, re.S).group(1))
+    needs = {"changes": "success", "docs": "success", **results}
+    env = dict(os.environ, DOCS_ONLY=docs_only, WINDOWS_TESTS_ON=windows_on,
+               RESULTS=json.dumps({k: {"result": v} for k, v in needs.items()}))
+    r = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True)
+    assert (r.returncode == 0) == ok, r.stdout + r.stderr
+    assert ("Windows tests not run automatically: run them locally before release "
+            "(owner rule 16)" in r.stdout) == says_local, r.stdout
+
+
+def test_hosted_minutes_guard_fails_on_the_old_hosted_workflow():
+    """Mutation check kept as a test: the ci.yml from before rule 16 (automatic triggers,
+    every job on ubuntu-latest / windows-latest) must fail the guard."""
+    old = ("on:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n"
+           "  changes:\n    runs-on: ubuntu-latest\n"
+           "  lint:\n    needs: changes\n    if: needs.changes.outputs.docs_only != 'true'\n"
+           "    runs-on: ubuntu-latest\n"
+           "  tests:\n    needs: changes\n    if: needs.changes.outputs.docs_only != 'true'\n"
+           "    runs-on: windows-latest\n")
+    problems = hosted_minutes_problems(old)
+    assert {p[0] for p in problems} == {"changes", "lint", "tests"}, problems
+
+
+LOCAL_LINUX = '["self-hosted","linux","mother"]'
+LOCAL_WINDOWS = '["self-hosted","windows","mother"]'
+VAR_CASES = [{}, {"RUNNER": LOCAL_LINUX}, {"WINDOWS_RUNNER": LOCAL_WINDOWS},
+             {"RUNNER": LOCAL_LINUX, "WINDOWS_RUNNER": LOCAL_WINDOWS}]
+
+
+def ci_jobs(wf):
+    """{job: {key: value}} for the single-line keys (if, runs-on, needs) of each job."""
+    jobs, cur, in_jobs = {}, None, False
+    for line in wf.splitlines():
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+            continue
+        if not in_jobs or not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace():
+            break
+        m = re.match(r"^  ([\w-]+):\s*$", line)
+        if m:
+            cur = jobs.setdefault(m.group(1), {})
+            continue
+        m = re.match(r"^    (if|runs-on|needs):\s*(.*)$", line)
+        if m and cur is not None:
+            cur[m.group(1)] = m.group(2).strip()
+    return jobs
+
+
+class _Ctx(dict):
+    """A GitHub context: a missing key reads as '' (how GitHub reads an unset variable)."""
+    def __getattr__(self, name):
+        return self.get(name, "")
+
+
+def gh_context(event, vars_, docs_only, fork=False):
+    repo = "newellnarco/PC_Monitor"
+    ev = _Ctx()
+    if event == "pull_request":
+        head = "someone/PC_Monitor" if fork else repo
+        ev = _Ctx(pull_request=_Ctx(head=_Ctx(repo=_Ctx(full_name=head))))
+    return {"github": _Ctx(event_name=event, repository=repo, event=ev),
+            "vars": _Ctx(vars_),
+            "needs": _Ctx(changes=_Ctx(outputs=_Ctx(docs_only=docs_only))),
+            "fromJSON": json.loads, "always": lambda: True, "success": lambda: True}
+
+
+def gh_eval(expr, ctx):
+    """Evaluate the subset of GitHub's expression language ci.yml uses. && and || return an
+    operand like Python's and/or, and bind in the same order; '' is falsy in both. A ! (not)
+    binds differently in Python, so it is refused rather than mistranslated."""
+    expr = expr.strip()
+    if expr.startswith("${{"):
+        assert expr.endswith("}}"), expr
+        expr = expr[3:-2]
+    elif not re.search(r"[\w)]\s*(==|!=|&&|\|\|)|\(", expr):
+        return expr                                    # a plain label such as ubuntu-latest
+    code = re.sub(r"'[^']*'", lambda m: m.group(0).replace("&", "\0a").replace("|", "\0o"), expr)
+    assert not re.search(r"!(?!=)", code), "extend gh_eval for '!': " + expr
+    code = code.replace("&&", " and ").replace("||", " or ")
+    code = code.replace("\0a", "&").replace("\0o", "|")
+    return eval(code, {"__builtins__": {}}, ctx)       # test-only, on our own workflow file
+
+
+def hosted_minutes_problems(wf):
+    """(job, event, vars, docs_only, runner) for every job an automatic event would run on a
+    GitHub-hosted runner without HOSTED_OK (same-repo PRs and pushes; forks are rule 7's)."""
+    problems = []
+    for name, job in ci_jobs(wf).items():
+        for event in ("pull_request", "push"):
+            for vars_ in VAR_CASES:
+                for docs_only in ("true", "false"):
+                    ctx = gh_context(event, vars_, docs_only)
+                    if not gh_eval(job.get("if", "success()"), ctx):
+                        continue
+                    runner = gh_eval(job["runs-on"], ctx)
+                    if isinstance(runner, str) or "self-hosted" not in runner:
+                        problems.append((name, event, vars_, docs_only, runner))
+    return problems
+
+
+def test_hosted_ok_or_a_manual_start_may_use_github_runners():
+    """The other side of the rule: HOSTED_OK and a manual start still reach GitHub-hosted
+    runners (Muther's budget switch and the owner's own start)."""
+    wf = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+    jobs = ci_jobs(wf)
+    hosted = gh_context("push", {"HOSTED_OK": "true"}, "false")
+    manual = gh_context("workflow_dispatch", {}, "false")
+    assert gh_eval(jobs["lint"]["runs-on"], hosted) == "ubuntu-latest"
+    assert gh_eval(jobs["tests"]["if"], hosted) and gh_eval(jobs["tests"]["if"], manual)
+    assert gh_eval(jobs["tests"]["runs-on"], manual) == "windows-latest"
+    assert gh_eval(jobs["lint"]["runs-on"], manual) == ["self-hosted", "linux", "mother"]
+    auto = gh_context("pull_request", {}, "false")
+    assert not gh_eval(jobs["tests"]["if"], auto)       # skipped, never hosted by itself
+    assert gh_eval(jobs["lint"]["if"], auto)
+    docs = gh_context("pull_request", {}, "true")
+    assert not gh_eval(jobs["lint"]["if"], docs) and not gh_eval(jobs["tests"]["if"], docs)
 
 
 def ci_triggers(wf):

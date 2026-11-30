@@ -101,6 +101,9 @@ Work on the person's PC must not disturb what they are using.
 - Test windows open off screen and close themselves; test servers use `PC_MONITOR_PORT`.
 - Say before restarting the live app (it clears the temperature history).
 - Run `python ci/check_page_js.py` before copying `index.html` to the live install.
+- 2026-11-30 (PCM-CI-002): every CI job's `runs-on` is the fleet's local-first expression or
+  is gated so that no automatic event (pull_request, push) runs it on a GitHub-hosted runner
+  without `vars.HOSTED_OK`; a fork's PR never runs on the owner's PC.
 - 2026-11-29: Added rules for the families `instance-control` and `input-validation`, and one
   more `page-startup` rule, from the CodeRabbit review of PR #2.
 
