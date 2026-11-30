@@ -316,3 +316,15 @@ def test_fixture_starts_from_factory_defaults_not_saved_settings(srv):
     assert srv.settings == FACTORY_SETTINGS
     assert srv.SETTINGS_FILE != srv.os.path.join(srv.HERE, "settings.json")
     assert srv.POWER_LOG_FILE != srv.os.path.join(srv.HERE, "power_log.jsonl")
+
+
+def test_settings_accept_only_a_past_power_supply_change(srv):
+    """PCM-GPU-019: psu_replaced_at is a Unix time no later than now; anything else is ignored."""
+    import time
+    assert srv.settings["psu_replaced_at"] is None
+    for bad in ("yesterday", True, -5, 0, time.time() + 3600, None, [1]):
+        srv.apply_settings({"psu_replaced_at": bad})
+        assert srv.settings["psu_replaced_at"] is None, bad
+    t = time.time() - 60
+    srv.apply_settings({"psu_replaced_at": t})
+    assert srv.settings["psu_replaced_at"] == t

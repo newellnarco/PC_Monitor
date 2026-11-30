@@ -12,17 +12,20 @@ CURVE = {"mode": "curve", "curve": [[50, 40], [60, 60], [70, 80], [78, 100]]}
 
 
 class FakeNvapi:
-    def __init__(self, fail_after=None):
+    def __init__(self, fail_after=None, start_manual=False, writes_fail=False):
         self.levels, self.calls, self.fail_after = [], 0, fail_after
+        self.start_manual, self.writes_fail = start_manual, writes_fail
 
     def set_level(self, pct):
         self.calls += 1
+        if self.writes_fail:                     # a non-elevated process (PCM-GPU-018)
+            raise OSError("NVAPI fan control write needs administrator rights (status -137)")
         if self.fail_after is not None and self.calls > self.fail_after and pct is not None:
             raise OSError("NVAPI fan control write failed (status -5)")
         self.levels.append(pct)
 
     def status(self):
-        last = self.levels[-1] if self.levels else None
+        last = self.levels[-1] if self.levels else (50 if self.start_manual else None)
         return [{"id": i, "rpm": 0, "level": last or 0, "min": 30, "max": 100,
                  "manual": last is not None} for i in (1, 2)]
 
@@ -50,9 +53,27 @@ def test_auto_setting_writes_auto_once_then_only_when_needed(make):
     loop, api = make({"mode": "auto"}, [40, 60, 81, 77, 74])
     out = [loop.step() for _ in range(5)]
     assert out == [None, None, 100, 100, None]          # heat override, then back to auto
-    # the first pass puts the fans on auto (an earlier server may have been killed while
-    # they were manual); after that, no writes while auto and cool
-    assert api.levels == [None, 100, 100, None]
+    # fans already on auto get no write on the first pass (PCM-GPU-018); after the heat
+    # override they are put back on auto once
+    assert api.levels == [100, 100, None]
+
+
+def test_fans_already_on_auto_are_left_alone(make):
+    """PCM-GPU-018: on the Office PC the server (not elevated) wrote "auto" on its first pass,
+    NVAPI refused (status -137) and the card showed a fan error with nothing chosen."""
+    api = FakeNvapi(writes_fail=True)
+    loop, _ = make({"mode": "auto"}, [40, 45, 50], api)
+    assert [loop.step() for _ in range(3)] == [None, None, None]
+    assert api.calls == 0 and loop.state["error"] is None
+
+
+def test_fans_left_manual_are_put_back_on_auto(make):
+    """An earlier server killed while driving the fans: the first pass still restores auto."""
+    api = FakeNvapi(start_manual=True)
+    loop, _ = make({"mode": "auto"}, [40, 45], api)
+    loop.step()
+    loop.step()
+    assert api.levels == [None]
 
 
 def test_fixed_level_has_a_floor(make):

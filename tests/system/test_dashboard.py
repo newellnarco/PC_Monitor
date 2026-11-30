@@ -1161,6 +1161,55 @@ def test_gpu_card_shows_fan_state_and_heat_override(open_page):
     assert "GPU hot" in page.text_content("#gfans") and "2900 rpm" in page.text_content("#gfans")
 
 
+def test_power_slider_starts_at_the_cards_current_limit(open_page):
+    """PCM-GPU-017: with nothing chosen yet the slider showed the card's 450 W default while
+    the card ran at 300 W."""
+    state = dict(GPU_READY, request=None, now={"power_limit": 300.0})
+    page = open_page(setup=_gpu_routes(state, []))
+    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
+    assert page.input_value("#gPower") == "300" and page.text_content("#gPowerV") == "300 W"
+    page.context.close()
+    state = dict(GPU_READY, request={"power_w": "default", "clock_cap": None, "fan": {"mode": "auto"}},
+                 now={"power_limit": 300.0})
+    page = open_page(setup=_gpu_routes(state, []))
+    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
+    assert page.input_value("#gPower") == "450"      # a saved "default" still means the default
+
+
+def test_the_fan_line_shows_the_whole_message(open_page):
+    """PCM-GPU-018: the fan error was cut off with an ellipsis."""
+    msg = "NVAPI fan control write needs administrator rights (status -137)"
+    state = dict(GPU_READY, fans={"mode": "auto", "pct": None, "hot": False, "error": msg, "coolers": []})
+    page = open_page(setup=_gpu_routes(state, []))
+    page.wait_for_function("document.getElementById('gfans').textContent.includes('status -137')", timeout=15000)
+    assert page.evaluate("(() => { const e = document.getElementById('gfans');"
+                         " return e.scrollWidth <= e.clientWidth && getComputedStyle(e).whiteSpace !== 'nowrap'; })()")
+    assert page.is_visible("text=status -137)")
+
+
+def test_the_power_supply_button_saves_the_change(open_page):
+    """PCM-GPU-019: the shut-off warning offers "I replaced the power supply", which saves the
+    time; the real settings are not touched (the POST is answered here)."""
+    saved = []
+
+    def settings(route):
+        if route.request.method == "POST":
+            saved.append(json.loads(route.request.post_data))
+            return route.fulfill(status=200, content_type="application/json", body="{}")
+        return route.continue_()
+
+    def setup(page):
+        _gpu_routes(dict(GPU_READY, performance_warning=True), [])(page)
+        page.route(BASE + "/api/settings", settings)
+    page = open_page(setup=setup)
+    page.wait_for_selector("#gPsu", timeout=15000)
+    assert "450 W" in page.text_content("#gmsgs")
+    before = time.time()
+    with page.expect_response(lambda r: "/api/settings" in r.url and r.request.method == "POST"):
+        page.click("#gPsu")
+    assert len(saved) == 1 and before - 5 <= saved[0]["psu_replaced_at"] <= time.time() + 5
+
+
 def test_gpu_tweak_conflict_and_setup_states(open_page):
     posts = []
     state = dict(GPU_READY, conflict={"gputweak_running": False, "gputweak_autostart": True})

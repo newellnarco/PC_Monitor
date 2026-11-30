@@ -962,3 +962,26 @@ Kernel-Power 41 query itself (F7, injected in tests).
   reason come from one copy of the UPS state. Tests: the PR #10 review tests in
   `tests/unit/test_readings_log.py` (ledger PCM-DATA-003, PCM-READ-003/004, PCM-ISO-012).
   Not yet covered: the write-through rename under a real power cut.
+
+*Changes 2026-12-01 (F20 follow-up, PCM-GPU-017, PCM-GPU-018, PCM-GPU-019), from the first look at
+the card on the Office PC:*
+- **Power slider starts at the card's current limit.** With no saved choice, the Power limit
+  slider shows `now.power_limit` (what nvidia-smi reports), not the card's default. A saved
+  choice still sets it. Test: `test_power_slider_starts_at_the_cards_current_limit` (system).
+- **No fan write unless needed, and a plain reason when one fails.** NVAPI fan writes need
+  administrator rights (status -137, `NVAPI_INVALID_USER_PRIVILEGE`); reads do not. The fan loop
+  no longer writes "driver auto" on its first pass when every cooler already reads auto, so the
+  non-elevated server makes no fan write until a fan setting is chosen. A -137 failure reads
+  "needs administrator rights". The card's fan line wraps instead of being cut off. Tests:
+  `test_fans_already_on_auto_are_left_alone`, `test_fans_left_manual_are_put_back_on_auto`
+  (integration), `test_a_privilege_failure_says_administrator` (unit),
+  `test_the_fan_line_shows_the_whole_message` (system).
+- **Known gap, next step:** manual fan settings still fail from the non-elevated server. The
+  fix is to run the fan loop inside the elevated helper; until then a preset with a fan curve
+  sets power and clocks, and the card says fan changes need administrator rights.
+- **"I replaced the power supply".** The shut-off warning has a button that saves
+  `psu_replaced_at` (settings.json, a Unix time no later than now). Hard shut-offs that ended
+  before it no longer count toward the 30-day warning. Tests:
+  `test_performance_warning_ignores_shut_offs_before_the_power_supply_change` (unit),
+  `test_settings_accept_only_a_past_power_supply_change` (unit),
+  `test_the_power_supply_button_saves_the_change` (system).

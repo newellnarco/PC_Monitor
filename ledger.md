@@ -1677,3 +1677,64 @@ the branch is cut.
 | PCM-READ-003 | A failed Kernel-Power query read as "no power loss" |
 | PCM-READ-004 | UPS reading and its reason came from two reads |
 | PCM-ISO-012 | Test checks that could pass without the behaviour |
+
+## 2026-12-01: PCM-GPU-017 — the power slider showed the card's default, not its current limit
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, the person's screenshot of the new GPU card on the Office PC.
+- **Symptom:** the card said "Power limit now 300 W" while the Power limit slider sat at 450 W.
+- **Root cause:** with no saved choice the page filled the slider with `limits.power_default`
+  (450 W) instead of what the card reported (`now.power_limit`).
+- **Fix:** no saved choice: the slider shows the current limit; a saved "default" still means
+  the default.
+- **Prevention:** system test `test_power_slider_starts_at_the_cards_current_limit`
+  (mutation-checked: fails on the old page).
+- **Lesson:** a control's starting value is what the hardware does now, not what it would do.
+
+## 2026-12-01: PCM-GPU-018 — the server wrote "fans on auto" without the rights to, then showed a cut-off error
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, the same screenshot: "Fan control: NVAPI fan control write failed (status …".
+- **Symptom:** with nothing chosen, the card showed a fan error, cut off by an ellipsis. The
+  full text was "NVAPI fan control write failed (status -137)".
+- **Root cause:** -137 is `NVAPI_INVALID_USER_PRIVILEGE`: fan writes need administrator rights,
+  reads don't. The fan loop started assuming the fans might be manual and wrote "auto" on its
+  first pass from the non-elevated server, every second, failing each time. The fan line used
+  the `.sub` style, which never wraps. The integration fake accepted every write, so the
+  missing rights never showed in tests; F20 listed "NVAPI fan writes without admin" as not yet
+  verified on the PC, and it turned out false.
+- **Fix:** the loop reads the coolers first and writes "auto" only if one is manual; -137 reads
+  "needs administrator rights"; the fan line wraps.
+- **Prevention:** integration `test_fans_already_on_auto_are_left_alone` (a fake that refuses
+  every write, as NVAPI does for a non-admin process), `test_fans_left_manual_are_put_back_on_auto`;
+  unit `test_a_privilege_failure_says_administrator`; system `test_the_fan_line_shows_the_whole_message`.
+  All mutation-checked.
+- **Still open:** manual fan settings need the fan loop inside the elevated helper (DESIGN.md F20,
+  2026-12-01 note).
+- **Lesson:** a fake that accepts every write hides permission failures; fakes for privileged
+  calls should be able to refuse.
+
+## 2026-12-01: PCM-GPU-019 — the shut-off warning kept counting shut-offs from the old power supply
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30; the person replaced the power supply (now an MSI 850 W ATX 3.x unit)
+  that morning, and the card still warned about shut-offs from before.
+- **Root cause:** the warning counted every hard shut-off in 30 days, with no way to say the
+  hardware behind them was gone.
+- **Fix:** an "I replaced the power supply" button saves `psu_replaced_at`; shut-offs that ended
+  before it no longer count. A new shut-off brings the warning back.
+- **Prevention:** unit `test_performance_warning_ignores_shut_offs_before_the_power_supply_change`,
+  `test_settings_accept_only_a_past_power_supply_change`; system
+  `test_the_power_supply_button_saves_the_change`. All mutation-checked.
+- **Lesson:** a warning based on history needs a way to mark that the cause was fixed.
+
+## 2026-12-01: PCM-PROC-005 — a deploy restart stopped another app on the PC
+- **Family:** `process`
+- **Discovered:** 2026-11-30, deploying PR #11 to the Office PC.
+- **Symptom:** the restart step also stopped the person's MRC Publisher
+  (`C:\Dev\MRC\Publisher\app.py`); it was started again within a minute.
+- **Root cause:** the restart matched every `pythonw.exe` whose command line contained
+  `app.py`, not only PC Monitor's.
+- **Fix:** restarts match only command lines that name `C:\Users\jason\pc-monitor` or run
+  `C:\Python314\pythonw.exe` with that folder as the working directory, and list what they will
+  stop before stopping it.
+- **Prevention:** none automated (the restart runs by hand on the PC); recorded here and in the
+  project notes.
+- **Lesson:** on a shared PC, match processes by full path, never by a bare script name.

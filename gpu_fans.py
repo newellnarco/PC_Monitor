@@ -40,6 +40,9 @@ class NvapiError(OSError):
     pass
 
 
+NVAPI_INVALID_USER_PRIVILEGE = -137     # nvapi.h: "Current User is not Admin" (fan writes)
+
+
 class Nvapi:
     """The few NVAPI calls PC Monitor needs, for the first NVIDIA GPU."""
 
@@ -66,6 +69,8 @@ class Nvapi:
 
     @staticmethod
     def _check(rc, what):
+        if rc == NVAPI_INVALID_USER_PRIVILEGE:      # PCM-GPU-018: say why, in plain words
+            raise NvapiError(f"NVAPI {what} needs administrator rights (status {rc})")
         if rc != 0:
             raise NvapiError(f"NVAPI {what} failed (status {rc})")
 
@@ -105,9 +110,11 @@ class FanLoop:
     def __init__(self, api_factory, setting, temp, heartbeat_file, log=None, sleep=time.sleep):
         self.api_factory, self.setting, self.temp = api_factory, setting, temp
         self.heartbeat_file, self.log, self.sleep = heartbeat_file, log, sleep
-        # manual=True until known: the first auto pass puts the fans on auto, in case an
-        # earlier server was killed while they were manual
-        self.api, self.hot, self.fails, self.manual = None, False, 0, True
+        # manual=None until known: the first auto pass reads the coolers and writes "auto"
+        # only if one was left manual (an earlier server killed while driving them). Writes
+        # need administrator rights, reads don't, so fans already on auto are left alone
+        # (PCM-GPU-018).
+        self.api, self.hot, self.fails, self.manual = None, False, 0, None
         self.state = {"mode": "auto", "pct": None, "hot": False, "error": None, "coolers": []}
         self.stop_event = threading.Event()
 
@@ -125,6 +132,8 @@ class FanLoop:
             self._say("GPU at or above %d C: fans to 100 %%" % g.HEAT_ON_C)
         self.hot = hot
         if pct is None:
+            if self.manual is None:
+                self.manual = any(c["manual"] for c in self.api.status())
             if self.manual:
                 self.api.set_level(None)
                 self.manual = False
