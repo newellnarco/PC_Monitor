@@ -159,7 +159,7 @@ Settings are stored in `settings.json` in the app folder. It is created and upda
 
 Other settings live in the code:
 
-- `TEMP_LIMIT_C = 80` in `server.py` and `LIMIT` in `index.html` set the 176 °F warning line.
+- `temp_targets` in `settings.json` sets each temperature's target and limit in °F (defaults GPU 167/176, CPU 158/176, motherboard 113/131); the page colors and the Events warnings use them. `fan_ranges` sets the expected pump and CPU fan RPM.
 - `HOST`, `PORT` (`127.0.0.1:8765`) in `server.py` and `app.py`.
 - `LHM_URL` in `server.py` points at LibreHardwareMonitor.
 - To use your own app icon, put an `icon.png` (or `.jpg`/`.webp`) in the folder. `icon.ico` is generated from it at start-up.

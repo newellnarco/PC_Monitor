@@ -575,3 +575,118 @@ Not yet covered: the orphan clean-up against a real `nvidia-smi` (CI runners hav
   with; another interval, format or extra argument is left alone. Tests that run the app from a
   folder copy every root module (`APP_FILES`), and the child-process test runs from such a copy
   with factory settings (ledger PCM-INST-004, PCM-ISO-008).
+## F21. Pump and CPU fan speed colors (added 2026-11-30)
+
+The person asked for red, yellow and green on the CPU fan and pump readings in the Fans card,
+so that a problem shows at a glance. What happened: the AIO pump and radiator fan cables were
+on each other's headers. "Pump Fan" read about 1,600 RPM (really the radiator fans) and
+"CPU Fan" about 3,200 RPM (really the pump). After the cables were swapped back, the pump
+reads about 3,270 RPM and the fans about 1,580 RPM. Earlier the pump also read 0 RPM. None of
+this stood out on the card. Design, written before the code:
+
+**Which rows.** A fan whose name contains "pump" is a pump; a name containing "cpu fan" is
+the CPU fan (LibreHardwareMonitor names them "Pump Fan" and "CPU Fan" on this MSI board).
+Other fans (system, GPU) are not colored: their normal speeds vary too much to judge.
+
+**Ranges.** Each kind has four thresholds `[red_below, yellow_below, yellow_above, red_above]`
+in RPM. A reading below `red_below` or above `red_above` is red; otherwise below
+`yellow_below` or above `yellow_above` is yellow; otherwise green. Defaults:
+- Pump `[2000, 2600, 4200, 6000]`: AIO pumps run about 2,600 to 4,200 RPM at full speed
+  (this one about 3,270). Under 2,000 is a stalled or failing pump, or a fan on the pump
+  header (the swap read 1,600). 2,000 to 2,600 is a slow pump worth checking.
+- CPU fan `[1, 400, 2200, 2800]`: radiator and CPU fans run about 400 to 2,200 RPM (these
+  about 1,580). 0 is a stopped fan. Above 2,800 is almost always a pump on the CPU fan
+  header (the swap read 3,200). 2,200 to 2,800 is unusually fast.
+
+**Display.** The RPM value of a colored row is shown in green, yellow or red with a colored dot
+before the name, and its tooltip gives the expected range ("expected 2,600 to 4,200 RPM").
+If the pump reads below its `yellow_below` while the CPU fan reads above its `yellow_above`,
+a red note says the two readings look swapped and to check which cable is on the CPU_FAN and
+PUMP_FAN headers.
+
+**Configurable.** `settings.json` gains `fan_ranges: {"pump": [...], "cpu_fan": [...]}`,
+returned by `GET /api/settings` and accepted by `POST /api/settings`. Each list must be four
+ints (bools rejected) from 0 to 20,000 that never go down; a bad list is ignored and the
+previous one stays; one kind can be changed without the other. There is no editor on the page
+yet: the person (or Claude) edits `settings.json` and restarts the server, or POSTs the
+setting. If the page can't load settings it uses the same defaults.
+
+Tests:
+- Unit `test_server_logic.py`: `test_fan_ranges_default`, `test_fan_ranges_accept_valid_lists`,
+  `test_fan_ranges_reject_bad_lists` (wrong length, bool, float, string, negative, over
+  20,000, going down, not a dict), `test_fan_ranges_one_kind_at_a_time`.
+- Integration `test_http_api.py`: `test_settings_get_includes_choices` also checks
+  `fan_ranges`; `test_settings_post_fan_ranges` (valid saved and returned, bad ignored).
+- System `test_dashboard.py`: `test_fan_level_helper` (`fanLevel` edges), and
+  `test_fan_colors` for the swapped readings (both red, swap note), the fixed readings (both
+  green, no note), a stopped pump (red), a slow pump (yellow), a GPU fan left uncolored, and
+  ranges taken from settings.
+Not yet covered: a server-side event (Events card) for a slow pump or swapped cables; only the
+pump-stopped event exists (F4).
+- 2026-11-30 (F21, change while building): **swapped cables also go to Events.** Taken from a
+  parallel branch (`feat/fan-ranges`, built by another thread by mistake, then deleted):
+  `server.py` `fans_look_swapped` uses the same rule as the card, with the saved ranges, and
+  `add_fan_issues` raises a `fans_swapped` warning (category CPU, held 5 s) so a swap is on
+  record even when nobody is watching. A stopped pump (0 RPM) doesn't count as swapped, on the
+  card or in Events, since it has its own "pump has stopped" error. Tests: unit
+  `test_fans_look_swapped`, `test_fans_swapped_follows_saved_ranges`,
+  `test_swapped_issue_raised_only_when_swapped`; system `test_fan_colors` gains the
+  stopped-pump-with-fast-CPU-fan case. Still not covered: a slow-pump event.
+
+## F22. Target temperatures for the GPU, CPU and motherboard (added 2026-11-30)
+
+The person, right after asking for F21: "and with target temp for GPU and for motherboard."
+So each temperature gets the same red, yellow and green, measured against a target and a
+limit for that sensor. Design, written before the code:
+
+**Targets.** Each sensor has `[target, limit]` in °F. At or below the target is green; above
+the target up to the limit is yellow; above the limit is red. Defaults:
+- GPU `[167, 176]`: 75 °C is a normal ceiling for a GPU under load; 80 °C is the limit the
+  app already uses (CLAUDE.md, `LIMIT`).
+- CPU `[158, 176]`: the same as before (yellow from 158 °F, red over 176 °F), now green
+  below 158 °F instead of plain text.
+- Motherboard `[113, 131]`: a board sensor normally reads 30 to 45 °C; over 55 °C means poor
+  case airflow. The shared 176 °F line was far too high to ever warn about a board.
+
+**Where the colors show.** The latest reading on each temperature card (F18), the CPU card's
+Temp and the Video card's Temp. Each has a tooltip "target 167 °F, limit 176 °F". The GPU hot
+spot and memory junction tiles keep the shared `tempColor` (they run hotter by design).
+
+**On the charts.** The red band of each temperature card now starts at that sensor's own
+limit (so the motherboard card's band sits at 131 °F; GPU and CPU stay at 176 °F), with the
+same "on scale within 10 °F, otherwise a strip off the scale" rule as F18. A dashed green
+line marks the target when it falls inside the card's scale (the scale is not stretched for
+it), with no label, so it doesn't crowd the band's label. This changes F18's "same red band
+on every card": the band looks the same on every card but sits at each sensor's limit.
+
+**Configurable.** `settings.json` gains `temp_targets: {"gpu": [t, l], "cpu": [t, l], "zone":
+[t, l]}` (`zone` is the motherboard series), returned by `GET /api/settings` and accepted by
+`POST /api/settings`. Each pair must be two ints (bools rejected) from 32 to 250 °F with the
+target at or below the limit; a bad pair is ignored and the previous one stays; one sensor can
+change without the others. As with F21, no editor on the page yet. If the page can't load
+settings it uses the defaults.
+
+**Not changed.** The server's own Events (F4) still use 80 °C for the GPU, CPU and
+motherboard "temperature high" events.
+
+Tests:
+- Unit `test_server_logic.py`: `test_temp_targets_default`, `test_temp_targets_accept_valid`,
+  `test_temp_targets_reject_bad` (wrong length, bool, float, string, out of range, target
+  above limit, not a dict, unknown sensor), `test_temp_targets_one_sensor_at_a_time`.
+- Integration `test_http_api.py`: `temp_targets` in `GET /api/settings`;
+  `test_settings_post_temp_targets`.
+- System `test_dashboard.py`: `test_temp_level_helper` (edges for each sensor);
+  `test_temperature_colors_follow_targets` (GPU 160 / CPU 170 / board 140 °F gives green,
+  yellow and red on the temperature cards, the CPU card and the Video card, with tooltips);
+  `test_band_and_target_line_follow_each_sensor` (the motherboard band at 131 °F, GPU and CPU
+  at 176 °F; the target line drawn when on the scale); `test_temp_targets_from_settings`.
+Not yet covered: Events at the configured limits (see "Not changed").
+- 2026-11-30 (F18, changed by F22): the red band is no longer at one shared 176 °F on every
+  card; each card's band is at its sensor's limit (F22). The band label names that limit.
+- 2026-11-30 (F22, change while building, at the coordinator's request): **Events use the
+  same limits.** `server.py` `add_temp_issues` raises the GPU, CPU and motherboard
+  "temperature high" events above each sensor's `temp_targets` limit (so the motherboard warns
+  over 131 °F, not 176 °F), replacing the shared `TEMP_LIMIT_C = 80`, which is removed. The
+  error levels are unchanged (GPU over 90 °C, CPU over 95 °C). This replaces the "Not changed"
+  paragraph and its "Not yet covered" line above. Tests: unit
+  `test_temp_events_use_each_sensors_limit`, `test_temp_events_follow_saved_limits`.

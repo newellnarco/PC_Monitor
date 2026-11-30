@@ -68,7 +68,6 @@ try:
                 pass
 except OSError:
     pass
-TEMP_LIMIT_C = 80              # same 176 °F ceiling the page marks in red
 
 # User preferences, edited from the page (Edit / Save) and kept across restarts
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
@@ -79,8 +78,52 @@ CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo") + TEM
 CARD_W, CARD_GAP = 300, 8           # card width and gap, as in index.html
 INTERVALS = (1, 2, 5, 10, 30, 60)   # seconds between temperature readings
 LIST_MAX = 20                       # most rows the Memory / Events lists can show
-settings = {"interval": 1, "hidden": [], "window": None, "layout": None,
-            "top_procs": 5, "events_shown": 5}
+# Expected RPM per fan kind (F21): [red_below, yellow_below, yellow_above, red_above]
+FAN_RANGES = {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
+FAN_RPM_MAX = 20000
+# Target and limit per temperature series, °F (F22): green <= target, yellow <= limit, red above
+TEMP_TARGETS = {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}
+TEMP_F_MIN, TEMP_F_MAX = 32, 250
+# every setting and its factory value; the tests check theirs match (PCM-ISO-010)
+DEFAULT_SETTINGS = {"interval": 1, "hidden": [], "window": None, "layout": None,
+                    "top_procs": 5, "events_shown": 5,
+                    "fan_ranges": {k: list(v) for k, v in FAN_RANGES.items()},
+                    "temp_targets": {k: list(v) for k, v in TEMP_TARGETS.items()}}
+settings = json.loads(json.dumps(DEFAULT_SETTINGS))      # a deep copy
+
+
+FAN_SWAP_HOLD_S = 5
+
+
+def fans_look_swapped(fans, ranges=None):
+    """F21: the pump reads slow (below its yellow) while the CPU fan reads fast (above its
+    yellow): their cables are probably on each other's header. A stopped pump (0 RPM) has its
+    own event, so it doesn't count as swapped. Same rule as the Fans card."""
+    ranges = ranges or settings["fan_ranges"]
+    rpm = {}
+    for f in fans:
+        low = (f.get("name") or "").lower()
+        kind = "pump" if "pump" in low else "cpu_fan" if "cpu fan" in low else None
+        if kind and f.get("rpm") is not None:
+            rpm.setdefault(kind, f["rpm"])
+    pump, cpu = rpm.get("pump"), rpm.get("cpu_fan")
+    return (pump is not None and cpu is not None and 0 < pump < ranges["pump"][1]
+            and cpu > ranges["cpu_fan"][2])
+
+
+def add_fan_issues(found, fans):
+    """F21: a swap goes to Events too, so it is on record even when nobody is watching."""
+    if fans_look_swapped(fans):
+        found["fans_swapped"] = ("CPU", "warn", "The pump and CPU fan readings look swapped: "
+                                 "check which cable is on the CPU_FAN and PUMP_FAN headers",
+                                 FAN_SWAP_HOLD_S)
+
+
+def _ints_ok(r, n, lo, hi):
+    """n ints (no bools) from lo to hi that never go down."""
+    return (isinstance(r, list) and len(r) == n
+            and all(isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi for v in r)
+            and all(a <= b for a, b in zip(r, r[1:])))
 
 
 def _split_old_temp_card(new):
@@ -133,6 +176,16 @@ def apply_settings(new):
                     ok[cid] = {"x": int(r["x"]), "y": int(r["y"]), "w": int(r["w"]),
                                "h": int(h) if isinstance(h, (int, float)) else None}
         settings["layout"] = ok or None
+    fr = new.get("fan_ranges")
+    if isinstance(fr, dict):      # each kind on its own; a bad list keeps the previous one
+        for kind in FAN_RANGES:
+            if _ints_ok(fr.get(kind), 4, 0, FAN_RPM_MAX):
+                settings["fan_ranges"][kind] = list(fr[kind])
+    tt = new.get("temp_targets")
+    if isinstance(tt, dict):      # [target, limit] per series; a bad pair keeps the previous one
+        for key in TEMP_TARGETS:
+            if _ints_ok(tt.get(key), 2, TEMP_F_MIN, TEMP_F_MAX):
+                settings["temp_targets"][key] = list(tt[key])
     win = new.get("window")
     if isinstance(win, dict) and all(isinstance(win.get(k), int) for k in ("x", "y", "width", "height")):
         settings["window"] = {k: win[k] for k in ("x", "y", "width", "height")}
@@ -618,6 +671,25 @@ def _fmt_f(c):
     return f"{c * 9 / 5 + 32:.0f} °F"
 
 
+def limit_c(key):
+    """F22: the saved limit for a temperature series ("gpu", "cpu", "zone"), in °C."""
+    return (settings["temp_targets"][key][1] - 32) * 5 / 9
+
+
+def add_temp_issues(found, gpu_c, cpu_c, zone_c):
+    """F22: "temperature high" Events at each sensor's own limit (the page's red), not one
+    shared 80 °C. GPU over 90 °C and CPU over 95 °C stay errors, as before."""
+    if gpu_c is not None and gpu_c > limit_c("gpu"):
+        found["gpu_temp"] = ("Video card", "error" if gpu_c > 90 else "warn",
+                             f"GPU temperature high: {_fmt_f(gpu_c)}", 3)
+    if cpu_c is not None and cpu_c > limit_c("cpu"):
+        found["cpu_temp"] = ("CPU", "error" if cpu_c > 95 else "warn",
+                             f"CPU temperature high: {_fmt_f(cpu_c)}", 3)
+    if zone_c is not None and zone_c > limit_c("zone"):
+        found["board_temp"] = ("Motherboard", "warn",
+                               f"Motherboard temperature high: {_fmt_f(zone_c)}", 3)
+
+
 def track_issues(now, found):
     """found: {id: (category, severity, message, hold_seconds)} true right now."""
     for key in list(_pending):
@@ -913,9 +985,7 @@ def _sampler():
         if gpu_state["at"] and not gpu:
             found["gpu_silent"] = ("Video card", "error",
                                    "Video card stopped reporting (driver not responding?)", 8)
-        if gpu and gpu["temp"] is not None and gpu["temp"] > TEMP_LIMIT_C:
-            found["gpu_temp"] = ("Video card", "error" if gpu["temp"] > 90 else "warn",
-                                 f"GPU temperature high: {_fmt_f(gpu['temp'])}", 3)
+        add_temp_issues(found, gpu["temp"] if gpu else None, cpu_temp, zone)
         if gpu and gpu["mem_total"] and gpu["mem_used"] / gpu["mem_total"] > 0.97:
             found["gpu_vram"] = ("Video card", "warn", "Video memory almost full "
                                  f"({gpu['mem_used'] / 1024:.1f} of {gpu['mem_total'] / 1024:.1f} GB)", 10)
@@ -924,18 +994,12 @@ def _sampler():
                 if x["name"] in ("GPU Hot Spot", "GPU Memory Junction") and x["value"] > 100:
                     found["gpu_" + x["name"]] = ("Video card", "warn",
                                                  f"{x['name']} high: {_fmt_f(x['value'])}", 3)
-        if cpu_temp is not None and cpu_temp > TEMP_LIMIT_C:
-            found["cpu_temp"] = ("CPU", "error" if cpu_temp > 95 else "warn",
-                                 f"CPU temperature high: {_fmt_f(cpu_temp)}", 3)
         usage = sum(per_core) / len(per_core)
         if usage >= 95:
             found["cpu_pegged"] = ("CPU", "warn", "CPU pinned at full load for over 2 minutes", 120)
         if mhz and base and mhz < base * 0.7 and usage > 60:
             found["cpu_throttle"] = ("CPU", "warn", "CPU clock held below base speed under load "
                                      f"({mhz / 1000:.2f} GHz) — possible throttling", 10)
-        if zone is not None and zone > TEMP_LIMIT_C:
-            found["board_temp"] = ("Motherboard", "warn",
-                                   f"Motherboard temperature high: {_fmt_f(zone)}", 3)
         if not lhm_ok:
             found["board_sensors"] = ("Motherboard", "warn", "Sensor service (LibreHardwareMonitor) "
                                       "not running — CPU temperature unavailable", 20)
@@ -948,6 +1012,7 @@ def _sampler():
             elif f["name"] in _seen_spinning:
                 what = "CPU coolant pump" if "pump" in f["name"].lower() else "CPU fan"
                 found["cool_" + f["name"]] = ("CPU", "error", f"{what} has stopped ({f['rpm']:.0f} RPM)", 4)
+        add_fan_issues(found, fans)
         if net_state["online"] is False:
             found["net_offline"] = ("Network", "error", "No internet connection", 5)
         active = track_issues(now, found)

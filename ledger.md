@@ -884,3 +884,103 @@ the branch is cut.
 |---|---|---|---|
 | [Match the production polling arguments before killing a reader](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856249) | Yes, fixed | PCM-INST-004 | `instance-control` |
 | [Run the parent from an isolated server copy](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856264) | Yes, fixed (and the same gap in the other app copies) | PCM-ISO-008 | `test-isolation` |
+## 2026-11-30: PCM-GIT-002 — a scripted edit turned two CRLF files into LF (caught before commit)
+- **Family:** `commit-hygiene`
+- **Discovered:** 2026-11-30, while building F21 (fan speed colors), from `git diff --stat`.
+- **Symptom:** a three-line change to `index.html` and `server.py` showed as about 2,000
+  changed lines in each file.
+- **Root cause:** the edit was made with Python's `open().read()` / `write()` in text mode,
+  which reads CRLF as LF and writes LF back. `index.html` and `server.py` use CRLF; the docs
+  and tests use LF.
+- **Fix:** restored CRLF on both files before committing; the diff went back to the real change.
+- **Prevention:** process: check `git diff --stat` before staging (CLAUDE.md rule 15) and edit
+  with `open(p, newline='')` or the Edit tool. Not a code test: the files never reached a
+  commit, and both endings are valid.
+- **Lesson:** a diff much larger than the change is a line-ending or encoding rewrite.
+
+## 2026-11-30: PCM-SENSE-001 — pump and CPU fan on each other's header went unnoticed
+- **Family:** `sensor-sanity` (new)
+- **Discovered:** 2026-11-30, by the owner. Owner: "can you add a red, yellow, green for the
+  expected ranges for CPU and PUMP fan numbers. That would have told me right away."
+- **Symptom:** the Fans card showed "Pump Fan" about 1,620 RPM and "CPU Fan" about 3,180 RPM as
+  plain numbers: a fan's speed on the pump header and the pump's on the CPU fan header. The
+  pump also read 0 RPM at times. Nothing on the page said a reading was out of range.
+- **Root cause:** the page and server only checked "spinning or stopped". A reading that is a
+  plausible number but wrong for what the sensor measures had no check.
+- **Fix:** F21 (fan ranges, swap note on the Fans card, `fans_swapped` Events warning) and
+  F22 (target and limit per temperature sensor) in PR #9.
+- **Prevention:** `test_fan_colors` (swapped, fixed, stalled, slow, stopped cases),
+  `test_fans_look_swapped`, `test_swapped_issue_raised_only_when_swapped`,
+  `test_temperature_colors_follow_targets`, and the `fan_ranges` / `temp_targets` validation
+  tests. Mutation-checked: with main's `index.html` the new system tests fail; with main's
+  `server.py` the new unit and integration tests fail.
+- **Lesson:** a sensor reading needs an expected range, not only a dead/alive check.
+
+| Family (added 2026-11-30) | What it covers | Family-level guard |
+|---|---|---|
+| `sensor-sanity` | A sensor reading is shown as a plain number although it is outside what that sensor normally reads, so a wiring or hardware fault looks normal. | `test_fan_level_helper` and `test_temp_level_helper` (every boundary), `test_fans_look_swapped`, and the settings validation tests for `fan_ranges` and `temp_targets`. |
+
+## 2026-11-30: PCM-ISO-009 — five system tests fail on a Linux machine, pass on Windows CI
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, running the full suite in the cloud (Linux, Playwright's
+  Chromium) while building PR #9. The same tests fail on `main` there without PR #9's change.
+- **Symptom:** `test_video_card_vram_tile` ("values cut off: ['2100']") always fails;
+  `test_cards_never_get_smaller_than_their_content`,
+  `test_saved_layout_with_tiny_cards_is_shown_in_full` and both
+  `test_board_card_masks_serial_until_shown` cases fail only in a full run, with
+  `net: number clipped "1282"`.
+- **Root cause:** the page's font is "Segoe UI", which Linux doesn't have; there it falls back
+  to Inter, which is wider, so a four-digit number no longer fits its tile. "1282" is the
+  Network card's Max down after the server's own speed test finishes on that machine
+  (1,282 Mb/s), which happens partway through a full run, so those tests depend on the
+  machine's real network speed. On Windows (the only platform the app runs on), CI on `main`
+  is green: the same tests pass there with Segoe UI, including "2100" in the VRAM row.
+- **Fix:** none to the app; confirmed Linux-only. Not mutation-checkable.
+- **Prevention:** Windows CI is the authority for layout tests; local Linux runs should
+  expect these five. Possible follow-up: give the system-test server a canned speed result,
+  so no test depends on the machine's real network speed.
+- **Lesson:** a layout test measures fonts and live data too; say which platform it holds on.
+
+## 2026-11-30: PCM-LAYOUT-012 — a grid row covered the target line
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #9
+  ([r4740145268](https://github.com/newellnarco/PC_Monitor/pull/9#discussion_r4740145268)).
+- **Symptom:** with the CPU at 154 °F the scale is 150 to 160 °F with a grid row at 158 °F,
+  the CPU target. The grid was drawn after the dashed green target line and hid it.
+- **Fix:** the target line is drawn after the grid and time lines, before the data line.
+- **Prevention:** `test_target_line_stays_visible_on_a_grid_row` reads the canvas pixel on the
+  line. Mutation-checked: fails with the old drawing order.
+- **Lesson:** a marker drawn on a chart goes on top of the grid, not under it.
+
+## 2026-11-30: PCM-ISO-010 — the sampler test kept the developer's saved temperature limits
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #9 (outside-diff finding on
+  `tests/integration/test_sampler.py`).
+- **Symptom:** the sampler child reset only six settings by name, so a saved `temp_targets`
+  (or `fan_ranges`) in the developer's `settings.json` stayed. With a saved CPU limit of
+  194 °F the 85 °C test reading raised no `cpu_temp` issue and the test failed (reproduced).
+- **Fix:** the child replaces all settings with the tests' `FACTORY_SETTINGS`. `server.py` now
+  names its defaults `DEFAULT_SETTINGS`.
+- **Prevention:** family guard `test_factory_settings_match_the_server_defaults`: the tests'
+  factory settings must equal the server's defaults, so a new setting can't be left out
+  (mutation-checked by dropping `temp_targets` from `FACTORY_SETTINGS`). Reproduced the
+  original failure with a saved CPU limit and saw it pass after the fix.
+- **Lesson:** reset settings by replacing the whole dict, never by listing keys (PCM-ISO-001
+  again).
+
+## 2026-11-30: PCM-ISO-011 — POST tests hard-coded port 8765 in the Origin header
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #9
+  ([r4740145279](https://github.com/newellnarco/PC_Monitor/pull/9#discussion_r4740145279)).
+- **Symptom:** with `PC_MONITOR_PORT` set to another port, four tests in
+  `tests/integration/test_http_api.py` got 403 (reproduced with `PC_MONITOR_PORT=9999`).
+- **Fix:** the Origin headers are built from `server.HOST` and `server.PORT`.
+- **Prevention:** the same tests, which now pass with `PC_MONITOR_PORT=9999`.
+- **Lesson:** a test talks to the configured port, never a copied literal.
+
+## 2026-11-30: CodeRabbit findings index for PR #9
+| CodeRabbit finding (PR #9) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Draw the target line after the grid lines](https://github.com/newellnarco/PC_Monitor/pull/9#discussion_r4740145268) | Yes, fixed | PCM-LAYOUT-012 | `layout-interaction` |
+| [Build the test Origin headers from the configured host and port](https://github.com/newellnarco/PC_Monitor/pull/9#discussion_r4740145279) | Yes, fixed (all four tests) | PCM-ISO-011 | `test-isolation` |
+| Start the sampler child from `FACTORY_SETTINGS` (outside diff, review body) | Yes, reproduced and fixed | PCM-ISO-010 | `test-isolation` |

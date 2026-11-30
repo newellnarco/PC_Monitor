@@ -15,12 +15,15 @@ CHILD = textwrap.dedent("""
     import collections, json, os, sys, threading, time
     sys.path.insert(0, {root!r})
     os.chdir({tmp!r})
-    import psutil, server
+    import copy, psutil, server
+    sys.path.insert(0, os.path.join({root!r}, "tests"))
+    from conftest import FACTORY_SETTINGS
     for name in ("SETTINGS_FILE", "LAST_FILE", "ISSUE_LOG_FILE", "POWER_LOG_FILE"):
         setattr(server, name, os.path.join({tmp!r}, name.lower()))
-    # importing server loaded the developer's settings.json: use known values instead
-    server.settings.update(interval=1, hidden=[], window=None, layout=None,
-                           top_procs=5, events_shown=5)
+    # importing server loaded the developer's settings.json: replace all of it with the
+    # factory defaults (CodeRabbit PR #9, PCM-ISO-010: saved temp_targets changed the limits)
+    server.settings.clear()
+    server.settings.update(copy.deepcopy(FACTORY_SETTINGS))
     far = time.time() + 3600          # keep the fake feeds "fresh"
     Bat = collections.namedtuple("Bat", "percent secsleft power_plugged")
     psutil.sensors_battery = lambda: Bat(20.0, 1200, False)

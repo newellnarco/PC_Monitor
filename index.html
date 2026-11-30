@@ -248,7 +248,11 @@ const CARD_W = 300, GAP = 8, PAD = 14, TEMP_MIN_H = 240;      // fixed card widt
 const SECS_PER_PX = 6;
 let HIST_KEEP = 8 * 3600;
 const hist = {t:[], gpu:[], cpu:[], zone:[]};
-const prefs = {interval:1, hidden:[], layout:null, top_procs:5, events_shown:5};
+// F21: expected RPM per fan kind, [red_below, yellow_below, yellow_above, red_above]; settings.json can override
+const FAN_RANGES = {pump: [2000, 2600, 4200, 6000], cpu_fan: [1, 400, 2200, 2800]};
+// F22: [target, limit] °F per temperature series; green at or below target, yellow to the limit, red above
+const TEMP_TARGETS = {gpu: [167, 176], cpu: [158, 176], zone: [113, 131]};
+const prefs = {interval:1, hidden:[], layout:null, top_procs:5, events_shown:5, fan_ranges: FAN_RANGES, temp_targets: TEMP_TARGETS};
 let lastOk = 0;
 const isGraph = c => c.classList.contains('graph');           // the temperature cards (DESIGN.md F18)
 
@@ -264,9 +268,14 @@ function dur(s) {
   const m = Math.round(s/60);
   return m >= 60 ? Math.floor(m/60) + ' h ' + (m%60) + ' min' : m + ' min';
 }
+const tempLevel = (v, key) => { const [tg, lim] = prefs.temp_targets[key]; return v == null ? null : v > lim ? 'bad' : v > tg ? 'warn' : 'ok'; };
+const tempLevelColor = (v, key) => v == null ? 'var(--dim)' : `var(--${tempLevel(v, key)})`;
+const tempTip = key => `target ${prefs.temp_targets[key][0]} °F, limit ${prefs.temp_targets[key][1]} °F`;
+const fanKind = name => /pump/i.test(name) ? 'pump' : /cpu fan/i.test(name) ? 'cpu_fan' : null;
+const fanLevel = (rpm, r) => rpm == null ? null : rpm < r[0] || rpm > r[3] ? 'bad' : rpm < r[1] || rpm > r[2] ? 'warn' : 'ok';
 // the unit lives in the label, leaving the number alone in a fixed-width column
-const stat = (lbl, val, unit='', color='') =>
-  `<div class="stat"><div class="lbl">${lbl}${unit ? ' · ' + unit : ''}</div><div class="big" style="color:${color}">${val}</div></div>`;
+const stat = (lbl, val, unit='', color='', tip='') =>
+  `<div class="stat"><div class="lbl">${lbl}${unit ? ' · ' + unit : ''}</div><div class="big" style="color:${color}"${tip ? ` title="${tip}"` : ''}>${val}</div></div>`;
 
 function render(d) {
   $('host').textContent = d.host ? '· ' + d.host : '';
@@ -335,7 +344,7 @@ function render(d) {
     `<div class="stats">
        ${stat('Usage', n(c.usage), '%')}
        ${stat('Speed', c.mhz ? (c.mhz/1000).toFixed(2) : '–', 'GHz')}
-       ${stat('Temp', ct == null ? 'n/a' : n(ct), '°F', tempColor(ct))}
+       ${stat('Temp', ct == null ? 'n/a' : n(ct), '°F', tempLevelColor(ct, 'cpu'), tempTip('cpu'))}
      </div>
      <div class="cores">${c.per_core.map(v => `<b title="${v.toFixed(0)}%" style="height:${Math.max(4, v)}%"></b>`).join('')}</div>
      <div class="sub">${c.cores} cores / ${c.threads} threads · base ${c.base_mhz ? (c.base_mhz/1000).toFixed(2) + ' GHz' : '–'}</div>`;
@@ -351,7 +360,7 @@ function render(d) {
     $('gpu').innerHTML =
       `<div class="stats">
          ${stat('Usage', n(g.util), '%')}
-         ${stat('Temp', gt == null ? 'n/a' : n(gt), '°F', tempColor(gt))}
+         ${stat('Temp', gt == null ? 'n/a' : n(gt), '°F', tempLevelColor(gt, 'gpu'), tempTip('gpu'))}
          ${stat('Clock', n(g.clock), 'MHz')}
          ${stat('Power', n(g.power), 'W')}
        </div>
@@ -389,9 +398,18 @@ function render(d) {
   // empty motherboard headers read 0 RPM; keep the pump, CPU fan, GPU fans and anything spinning
   const fanRows = d.fans.filter(x => x.rpm > 0 || x.pct != null || /pump|cpu fan/i.test(x.name));
   const unused = d.fans.length - fanRows.length;
-  let f = fanRows.length ? `<table>${fanRows.map(x =>
-      `<tr><td>${esc(x.name)}</td>
-       <td class="r">${[x.rpm != null ? n(x.rpm) + ' RPM' : null, x.pct != null ? n(x.pct) + ' %' : null].filter(Boolean).join(' · ')}${(x.rpm ?? x.pct) === 0 ? ' (stopped)' : ''}</td></tr>`).join('')}</table>` : '';
+  // pump and CPU fan rows are colored against their expected range (F21)
+  const fr = prefs.fan_ranges, rpmOf = k => { const x = fanRows.find(y => fanKind(y.name) === k); return x ? x.rpm : null; };
+  const fanRow = x => {
+    const k = fanKind(x.name), r = k && fr[k], lv = r ? fanLevel(x.rpm, r) : null;
+    const tip = lv ? ` title="expected ${r[1].toLocaleString('en-US')} to ${r[2].toLocaleString('en-US')} RPM"` : '';
+    return `<tr${lv ? ` data-level="${lv}"` : ''}><td>${lv ? `<i class="dot" style="background:var(--${lv})"></i>` : ''}${esc(x.name)}</td>
+       <td class="r"${tip}${lv ? ` style="color:var(--${lv})"` : ''}>${[x.rpm != null ? n(x.rpm) + ' RPM' : null, x.pct != null ? n(x.pct) + ' %' : null].filter(Boolean).join(' · ')}${(x.rpm ?? x.pct) === 0 ? ' (stopped)' : ''}</td></tr>`;
+  };
+  let f = fanRows.length ? `<table>${fanRows.map(fanRow).join('')}</table>` : '';
+  const pr = rpmOf('pump'), cr = rpmOf('cpu_fan');
+  if (pr != null && cr != null && pr > 0 && pr < fr.pump[1] && cr > fr.cpu_fan[2])
+    f += `<div class="note" id="fanswap" style="color:var(--bad)">Pump and CPU fan readings look swapped: check which cable is on the CPU_FAN and PUMP_FAN headers.</div>`;
   if (unused) f += `<div class="note">${unused} motherboard fan header${unused > 1 ? 's' : ''} reporting 0 RPM (nothing connected, or no speed signal).</div>`;
   if (d.lhm && !d.fans.some(x => !/nvidia|radeon|geforce/i.test(x.hw)))
     f += `<div class="note">LibreHardwareMonitor is connected but reports no CPU or case fan sensors for this motherboard.</div>`;
@@ -451,21 +469,21 @@ const charts = [...document.querySelectorAll('.card.graph')].map(card => {
 function legend() {
   for (const c of charts) {
     const arr = hist[c.key], v = arr.length ? arr[arr.length-1] : null;
-    c.legend.querySelector('.lv').innerHTML = `<i style="background:${c.s.color}"></i><b style="color:${tempColor(v)}">${v == null ? 'n/a' : v.toFixed(1) + '°'}</b><span>${c.s.label}</span>`;
+    c.legend.querySelector('.lv').innerHTML = `<i style="background:${c.s.color}"></i><b style="color:${tempLevelColor(v, c.key)}" title="${tempTip(c.key)}">${v == null ? 'n/a' : v.toFixed(1) + '°'}</b><span>${c.s.label}</span>`;
   }
 }
 // Axis for one sensor, fitted to its own readings (°F): 2° of room, rounded out to 5°, at least
 // 10° tall. Readings within 10° of LIMIT stretch it to include the limit, so the red band is at
 // its true height; otherwise the band is a fixed strip above the scale ("off this scale").
-function tempScale(vals) {
+function tempScale(vals, lim = LIMIT) {
   let lo = Infinity, hi = -Infinity;
   for (const v of vals) if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; }
   const top = hi;                  // the highest reading itself, before padding and rounding
   if (lo === Infinity) { lo = 70; hi = 100; }
   lo = Math.floor((lo - 2) / 5) * 5; hi = Math.ceil((hi + 2) / 5) * 5;
   if (hi - lo < 10) hi = lo + 10;
-  const limitOnScale = top >= LIMIT - 10;      // within 10 °F of the limit (CodeRabbit PR #7)
-  if (limitOnScale) hi = Math.max(hi, Math.ceil((LIMIT + 6) / 5) * 5);
+  const limitOnScale = top >= lim - 10;      // within 10 °F of the limit (CodeRabbit PR #7)
+  if (limitOnScale) hi = Math.max(hi, Math.ceil((lim + 6) / 5) * 5);
   const span = hi - lo, step = span > 90 ? 20 : span > 40 ? 10 : span > 20 ? 5 : 2;
   return {lo, hi, step, limitOnScale};
 }
@@ -483,14 +501,15 @@ function drawChart(c) {
   const win = 'last ' + dur(WINDOW), winEl = c.card.querySelector('.win');
   if (winEl.textContent !== win) winEl.textContent = win;
   const a = hist[c.key];
-  const {lo, hi, step, limitOnScale} = tempScale(a.filter((v, i) => hist.t[i] >= t0));
+  const [target, lim] = prefs.temp_targets[c.key];          // this sensor's own target and limit (F22)
+  const {lo, hi, step, limitOnScale} = tempScale(a.filter((v, i) => hist.t[i] >= t0), lim);
   const STRIP = 18;                          // the off-scale red strip, when the limit is far above
   const top = limitOnScale ? T : T + STRIP;  // top of the temperature scale
   const X = t => L + (t - t0)/WINDOW*pw, Y = v => top + (1 - (v-lo)/(hi-lo))*(T + ph - top);
 
   // light red band: everything above the recommended limit, the same on every card
   // kept inside the plot: readings all above the limit shade the whole plot (CodeRabbit PR #7)
-  const yLim = limitOnScale ? Math.min(T + ph, Math.max(T, Y(LIMIT))) : top;
+  const yLim = limitOnScale ? Math.min(T + ph, Math.max(T, Y(lim))) : top;
   ctx.fillStyle = 'rgba(248,81,73,.13)'; ctx.fillRect(L, T, pw, yLim - T);
   ctx.strokeStyle = 'rgba(248,81,73,.55)'; ctx.lineWidth = 1; ctx.setLineDash([4,4]);
   ctx.beginPath(); ctx.moveTo(L, Math.round(yLim)+.5); ctx.lineTo(W-R, Math.round(yLim)+.5); ctx.stroke(); ctx.setLineDash([]);
@@ -509,6 +528,14 @@ function drawChart(c) {
     const x = Math.round(X(t)) + .5, dt = new Date(t*1000);
     ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T+ph); ctx.stroke();
     ctx.fillText(dt.getHours().toString().padStart(2,'0') + ':' + dt.getMinutes().toString().padStart(2,'0'), x, H-B+6);
+  }
+
+  // dashed green line at the target, only when it is inside this scale (F22),
+  // drawn after the grid so a grid row at the same height can't cover it (CodeRabbit PR #9)
+  const targetY = target >= lo && target <= hi ? Math.round(Y(target)) + .5 : null;
+  if (targetY != null) {
+    ctx.strokeStyle = 'rgba(63,185,80,.6)'; ctx.setLineDash([6,4]);
+    ctx.beginPath(); ctx.moveTo(L, targetY); ctx.lineTo(W-R, targetY); ctx.stroke(); ctx.setLineDash([]);
   }
 
   // The line: up to HIST_KEEP points, so each pixel column draws only its first, lowest,
@@ -543,11 +570,11 @@ function drawChart(c) {
     for (const [txt, color] of parts) { ctx.fillStyle = color; ctx.fillText(txt, x, y); x += ctx.measureText(txt).width + 12; }
   };
   ctx.font = '11px "Segoe UI",sans-serif';
-  const bandLabel = limitOnScale ? 'Above recommended (over ' + LIMIT + '°F)' : 'Over ' + LIMIT + '°F (above this scale)';
+  const bandLabel = limitOnScale ? 'Above recommended (over ' + lim + '°F)' : 'Over ' + lim + '°F (above this scale)';
   // the plate sits right of where the band is sampled (tests read the band's colour at its left edge)
   plate([[bandLabel, '#ff7b72']], L + 24, limitOnScale ? T + 4 : T + 3);
   // what was drawn, for the tests (DESIGN.md F18)
-  c.drawn = {lo, hi, limitOnScale, n, L, pw, window: WINDOW, bandTop: T, yLim, plotBottom: T + ph, band: yLim > T, bandLabel, overlays: 0};   // overlays: lines other than the sensor's (none since 2026-11-30)
+  c.drawn = {lo, hi, limitOnScale, n, L, pw, window: WINDOW, bandTop: T, yLim, plotBottom: T + ph, band: yLim > T, bandLabel, overlays: 0, limit: lim, target, targetY};   // overlays: lines other than the sensor's (none since 2026-11-30)
 
   if (c.hoverX != null && hist.t.length) {
     const target = t0 + (c.hoverX - L)/pw*WINDOW;
@@ -935,6 +962,8 @@ async function tick() {
     for (const sel of intervalSels) { sel.innerHTML = opts; sel.value = s.interval; }
     const counts = Array.from({length: s.list_max || 20}, (_, i) => `<option>${i + 1}</option>`).join('');
     prefs.top_procs = s.top_procs || 5; prefs.events_shown = s.events_shown || 5;
+    if (s.fan_ranges) prefs.fan_ranges = {...FAN_RANGES, ...s.fan_ranges};
+    if (s.temp_targets) prefs.temp_targets = {...TEMP_TARGETS, ...s.temp_targets};
     $('topprocs').innerHTML = $('evshown').innerHTML = counts;
     $('topprocs').value = prefs.top_procs; $('evshown').value = prefs.events_shown;
     const h = await (await fetch('/api/history', {cache:'no-store', signal:AbortSignal.timeout(5000)})).json();
