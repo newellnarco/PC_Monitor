@@ -24,11 +24,18 @@ try {
         Copy-Item -Force (Join-Path $Source $f) (Join-Path $dest $f)
     }
     if (-not (Test-Path $Pythonw)) { throw "pythonw not found: $Pythonw" }
-    Repair-AdminOnlyOwners (Split-Path $Pythonw)
     $why = Test-AdminOnlyTree (Split-Path $Pythonw)
     if ($why) { throw "refusing to run $Pythonw elevated: $why. Install Python for all users." }
+    # How the helper's Python starts (PCM-GPU-005, PCM-GPU-011): -I ignores PYTHON* variables,
+    # user site-packages and the script's folder; -S skips site-packages and .pth files
+    # altogether (the helper needs only the standard library); pycache_prefix makes Python
+    # ignore every __pycache__ folder next to the code (cache files there can belong to the
+    # person) and look for cache files only in this admin-only folder; -B writes none.
+    $cache = Join-Path $dest 'pycache'
+    New-Item -ItemType Directory -Force $cache | Out-Null
+    $py = '-I -S -B -X "pycache_prefix={0}"' -f $cache
     $action = New-ScheduledTaskAction -Execute $Pythonw `
-        -Argument ('-I -B "{0}" apply' -f (Join-Path $dest 'gpu_helper.py')) -WorkingDirectory $dest
+        -Argument ('{0} "{1}" apply' -f $py, (Join-Path $dest 'gpu_helper.py')) -WorkingDirectory $dest
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
     $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Highest
     # Queue: a change asked for while the helper is still applying the last one runs right
@@ -41,7 +48,7 @@ try {
         -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
     # Watchdog: every minute, fans back to driver auto if the server stopped driving them.
     $wAction = New-ScheduledTaskAction -Execute $Pythonw `
-        -Argument ('-I -B "{0}" watchdog' -f (Join-Path $dest 'gpu_helper.py')) -WorkingDirectory $dest
+        -Argument ('{0} "{1}" watchdog' -f $py, (Join-Path $dest 'gpu_helper.py')) -WorkingDirectory $dest
     $wTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date) `
         -RepetitionInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName 'PC Monitor GPU watchdog' -Action $wAction -Trigger $wTrigger `

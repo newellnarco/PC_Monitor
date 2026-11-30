@@ -22,32 +22,23 @@ function Test-AdminOnlyItem([string]$Path) {
     return $null
 }
 
-# Cache files (.pyc) written by an elevated Python run belong to the person who ran it, since
-# Windows makes the creator the owner, and an owner can always change a file's permissions.
-# Setup (already elevated) gives such items to Administrators. It changes only the owner,
-# never the permissions, and logs each one; anything a non-administrator can write to is
-# still refused by Test-AdminOnlyTree (PCM-GPU-011, found on the Office PC: 17 .pyc files).
-function Repair-AdminOnlyOwners([string]$Dir) {
-    foreach ($p in @($Dir) + @(Get-ChildItem -LiteralPath $Dir -Recurse -Force | ForEach-Object FullName)) {
-        $owner = (Get-Acl -LiteralPath $p).Owner
-        $sid = (New-Object Security.Principal.NTAccount $owner).Translate([Security.Principal.SecurityIdentifier]).Value
-        if ($script:Trusted -contains $sid) { continue }
-        & icacls.exe $p /setowner '*S-1-5-32-544' /Q | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "could not give $p to Administrators" }
-        "owner of $p changed from $owner to Administrators"
-    }
+# The folder and everything under it that the helper's Python can load: pythonw.exe, the
+# standard library and DLLs. A child can carry its own ACL or owner, so each item is checked,
+# not just the folder. Links are refused: their targets would need checking too. Skipped,
+# because the helper's Python never loads them (gpu_setup.ps1 starts it with -S and a
+# pycache_prefix): every __pycache__ folder (an elevated Python run writes cache files there
+# that belong to the person, PCM-GPU-011) and Lib\site-packages.
+function Test-AdminOnlyTree([string]$Dir) {
+    return Test-AdminOnlyTreeUnder $Dir (Join-Path $Dir 'Lib\site-packages')
 }
 
-# The folder and everything under it (pythonw.exe, the standard library, DLLs and
-# site-packages, whose .pth files run at startup even with -I). A child can carry its own
-# ACL, so each item is checked, not just the folder. Links are refused: their targets
-# would need checking too.
-function Test-AdminOnlyTree([string]$Dir) {
+function Test-AdminOnlyTreeUnder([string]$Dir, [string]$Site) {
     $why = Test-AdminOnlyItem $Dir
     if ($why) { return $why }
-    foreach ($i in Get-ChildItem -LiteralPath $Dir -Recurse -Force) {
+    foreach ($i in Get-ChildItem -LiteralPath $Dir -Force) {
         if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { return "$($i.FullName) is a link" }
-        $why = Test-AdminOnlyItem $i.FullName
+        if ($i.PSIsContainer -and ($i.Name -eq '__pycache__' -or $i.FullName -eq $Site)) { continue }
+        if ($i.PSIsContainer) { $why = Test-AdminOnlyTreeUnder $i.FullName $Site } else { $why = Test-AdminOnlyItem $i.FullName }
         if ($why) { return $why }
     }
     return $null

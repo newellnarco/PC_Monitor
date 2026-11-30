@@ -3654,3 +3654,5 @@ change what it checks (`edited`, `ready_for_review`).
   always has (PCM-READ-004).
 - When a shared file gets a lock, every reader takes it, not only the one in the finding
   (PCM-GPU-012).
+- Don't "repair" a file you can't verify (a new owner doesn't undo old changes); make the
+  elevated process stop loading it instead (PCM-GPU-011 correction).

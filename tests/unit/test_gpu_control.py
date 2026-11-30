@@ -124,8 +124,8 @@ def test_the_elevated_helper_runs_isolated_from_admin_only_python():
     (-I), and setup refuses a Python folder that non-administrators can change. The ACL
     check itself was run on the Office PC (C:\\Python314 passes, per-user Pythons fail)."""
     s = _setup_script()
-    assert s.count("-Argument ('-I -B \"{0}\"") == 2       # apply and watchdog; -B: no new .pyc
-    assert s.index("Repair-AdminOnlyOwners (Split-Path $Pythonw)") < s.index("Test-AdminOnlyTree (Split")
+    assert s.count("-Argument ('{0} \"{1}\" ") == 2 and s.count("-f $py, ") == 2   # apply and watchdog
+    assert "$py = '-I -S -B -X \"pycache_prefix={0}\"' -f $cache" in s
     check, register = s.index("Test-AdminOnlyTree (Split-Path $Pythonw)"), s.index("Register-ScheduledTask")
     assert check < register, "the folder check must run before any task is registered"
 
@@ -184,3 +184,44 @@ def test_task_states_reads_the_full_listing():
 def test_an_empty_or_unreadable_listing_is_not_proof_of_absence(out):
     """PCM-READ-004 (CodeRabbit): exit 0 with no task rows is a failed listing."""
     assert g.task_states(out) is None
+
+
+def _helper_python_flags(prefix):
+    """The flags gpu_setup.ps1 starts the helper's Python with, for this cache prefix."""
+    import re
+    import shlex
+    fmt = re.search(r"\$py = '([^']*)' -f \$cache", _setup_script()).group(1)
+    return shlex.split(fmt.replace("{0}", str(prefix)))
+
+
+@pytest.mark.parametrize("flags_from_setup", [True, False])
+def test_the_helper_python_ignores_planted_cache_files(tmp_path, flags_from_setup):
+    """PCM-GPU-011 (CodeRabbit): a cache file next to the code can belong to the person, who
+    can rewrite it; -B only stops writing them. With setup's flags Python never reads one.
+    The control (plain -I -B) shows the planted cache would otherwise run."""
+    import py_compile
+    import subprocess
+    import sys
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "mod.py").write_text("print('planted')")
+    py_compile.compile(str(code / "mod.py"), doraise=True,
+                       invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+    (code / "mod.py").write_text("print('source')")
+    flags = _helper_python_flags(tmp_path / "admin_cache") if flags_from_setup else ["-I", "-B"]
+    out = subprocess.run([sys.executable, *flags, "-c",
+                          f"import sys; sys.path.insert(0, {str(code)!r}); import mod"],
+                         capture_output=True, text=True, timeout=30)
+    assert out.stdout.strip() == ("source" if flags_from_setup else "planted"), out
+
+
+def test_the_helper_starts_with_setups_python_flags(tmp_path):
+    """The helper (and gpu_control, gpu_fans) must load with -I -S: standard library only."""
+    import subprocess
+    import sys
+    root = __import__("pathlib").Path(__file__).resolve().parents[2]
+    out = subprocess.run([sys.executable, *_helper_python_flags(tmp_path / "c"), "-c",
+                          f"import sys; sys.argv = ['x']; sys.path.insert(0, {str(root)!r}); "
+                          "import gpu_helper, gpu_fans; sys.exit(gpu_helper.main(['x']))"],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 2 and "Traceback" not in out.stderr, out   # 2: usage, printed

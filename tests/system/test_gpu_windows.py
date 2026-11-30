@@ -66,28 +66,29 @@ def test_a_writable_item_under_an_admin_only_folder_is_refused(protected, child)
     assert _ps(f". '{acl}'; if (Test-AdminOnlyItem '{protected}') {{ 'X' }} else {{ 'OK' }}") == "OK"
 
 
-def test_a_cache_file_owned_by_the_person_is_given_to_administrators(protected):
-    """PCM-GPU-011: on the Office PC 17 .pyc files in the Python folder belonged to the person
-    (an elevated run made them; the creator owns a file and can change its permissions).
-    Setup gives them to Administrators, changing only the owner, and then the tree passes."""
-    pyc = protected / "Lib" / "site.cpython-314.pyc"
-    pyc.write_bytes(b"")
+def _owned_by_me(path):
     me = subprocess.run(["whoami"], capture_output=True, text=True, check=True).stdout.strip()
-    subprocess.run(["icacls", str(pyc), "/setowner", me], check=True, capture_output=True)
+    subprocess.run(["icacls", str(path), "/setowner", me], check=True, capture_output=True)
+
+
+def test_a_person_owned_file_the_helper_loads_is_refused(protected):
+    """PCM-GPU-011: the owner of a file can always make it writable, so it is refused (never
+    "repaired": its content could already have been changed)."""
+    _owned_by_me(protected / "Lib" / "site.py")
     r = _tree_check(protected)
     assert r.startswith("REFUSED") and "is owned by" in r, r
-    acl = str(ROOT / "gpu_acl.ps1")
-    log = _ps(f". '{acl}'; Repair-AdminOnlyOwners '{protected}'")
-    assert "site.cpython-314.pyc" in log and log.count("changed") == 1, log
+
+
+def test_cache_folders_and_site_packages_are_not_checked(protected):
+    """PCM-GPU-011: on the Office PC 17 .pyc files belonged to the person. The helper's Python
+    never reads __pycache__ folders or site-packages (-S and a pycache_prefix, see
+    tests/unit test_the_helper_python_ignores_planted_cache_files), so they don't block setup."""
+    for d in (protected / "Lib" / "__pycache__", protected / "Lib" / "site-packages"):
+        d.mkdir()
+        (d / "x.cpython-314.pyc").write_bytes(b"")
+        _owned_by_me(d / "x.cpython-314.pyc")
+        _owned_by_me(d)
     assert _tree_check(protected) == "OK"
-
-
-def test_repair_leaves_a_writable_item_refused(protected):
-    subprocess.run(["icacls", str(protected / "pythonw.exe"), "/grant", "*S-1-5-32-545:(M)"],
-                   check=True, capture_output=True)
-    acl = str(ROOT / "gpu_acl.ps1")
-    _ps(f". '{acl}'; Repair-AdminOnlyOwners '{protected}'")
-    assert "can change" in _tree_check(protected)
 
 
 def test_a_link_under_the_python_folder_is_refused(protected, tmp_path):
@@ -145,6 +146,12 @@ Register-ScheduledTask -TaskName '{name}' -Action $a -Principal $p -Settings $se
         deadline = time.monotonic() + 30           # one run takes about 4 s
         while time.monotonic() < deadline and log.read_text().count("done") < 2:
             time.sleep(0.5)
+        if log.read_text().count("done") == 2:     # after the runs ended: a start runs again
+            (d / "request.json").write_text(json.dumps({"preset": "silent"}))
+            subprocess.run(["schtasks", "/Run", "/TN", name], check=True, capture_output=True)
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and "done silent" not in log.read_text():
+                time.sleep(0.5)
         return log.read_text().split()
     finally:
         _ps(f"Unregister-ScheduledTask -TaskName '{name}' -Confirm:$false")
@@ -152,9 +159,11 @@ Register-ScheduledTask -TaskName '{name}' -Action $a -Principal $p -Settings $se
 
 def test_a_change_saved_while_the_helper_runs_is_applied_after_it(tmp_path):
     """PCM-GPU-006 (CodeRabbit follow-up): with setup's own task settings, a second start
-    during a run queues, and the queued run reads the newest request (latest wins)."""
+    during a run queues, the queued run reads the newest request (latest wins), and a start
+    after the runs ended runs again."""
     log = _run_two_starts(tmp_path, _settings_from_setup())
-    assert log == ["run", "gaming", "done", "gaming", "run", "performance", "done", "performance"], log
+    assert log == ["run", "gaming", "done", "gaming", "run", "performance", "done", "performance",
+                   "run", "silent", "done", "silent"], log
 
 
 def test_the_queue_test_can_tell_a_dropped_start(tmp_path):

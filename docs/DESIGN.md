@@ -850,3 +850,10 @@ as failed. The fan loop reads the saved request under the request lock too; whil
 being started it keeps its last setting. Tests: unit empty-listing cases; integration
 `test_an_empty_listing_blocks_changes_in_the_server_and_the_helper` and
 `test_the_fans_never_follow_a_choice_whose_start_failed`.
+
+*Changes 2026-11-30 (F20, PCM-GPU-011 correction):* setup no longer changes owners in the Python
+folder. The helper's Python runs `-I -S -B -X pycache_prefix=<Program Files\PC Monitor\pycache>`,
+so it never reads `__pycache__` folders or site-packages; the admin-only check skips those and
+refuses anything else a non-administrator owns or can write. Tests: unit planted-cache and
+helper-start checks (any OS); Windows CI person-owned file refused, cache folders and
+site-packages skipped, Queue test including a start after the runs ended.

@@ -1357,3 +1357,32 @@ the branch is cut.
 | [Empty listing with exit code 0](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740519536) | Yes, fixed | PCM-READ-004 | `read-status` |
 | [Fan loop reads the request without the lock](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740534465) | Yes, fixed | PCM-GPU-012 | `gpu-controls` |
 | [Latest wins accepted; queueing to be checked on Windows](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740533553) | Yes, covered by the Windows queue test in 66f2ad1 | PCM-GPU-006 follow-up | `gpu-controls` |
+
+## 2026-11-30: Correction to PCM-GPU-011 — owners are no longer "repaired"; cache files are never read
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740597106](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740597106)).
+- **What was wrong with the first fix:** giving a person-owned file to Administrators does not
+  undo a change the owner may already have made to it, and `-B` only stops Python writing cache
+  files, not reading them. Other elevated Python runs can also create person-owned cache files
+  after setup.
+- **Fix:** `Repair-AdminOnlyOwners` is removed; setup changes nothing in the Python folder. The
+  helper's Python starts with `-I -S -B -X pycache_prefix=<Program Files\PC Monitor\pycache>`:
+  `pycache_prefix` makes it ignore every `__pycache__` folder next to the code (now or created
+  later), and `-S` keeps site-packages and `.pth` files out. `Test-AdminOnlyTree` therefore
+  skips `__pycache__` folders and `Lib\site-packages` and refuses any other item a
+  non-administrator owns or can write, without changing it.
+- **Prevention:** unit `test_the_helper_python_ignores_planted_cache_files` (a planted
+  unchecked-hash `.pyc` runs under plain `-I -B` and is ignored under setup's flags, which the
+  test reads from `gpu_setup.ps1`; mutation-checked by dropping the prefix),
+  `test_the_helper_starts_with_setups_python_flags`; Windows CI
+  `test_a_person_owned_file_the_helper_loads_is_refused` and
+  `test_cache_folders_and_site_packages_are_not_checked`. Queue test also checks a start after
+  the runs ended ([r4740593469](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740593469)).
+- **Still not covered:** a later elevated run that changes the standard library itself
+  (`Lib\*.py`, `DLLs`). Setup checks once; re-running setup checks again.
+- **Lesson:** don't repair what you can't verify; stop loading it instead.
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (fourth follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Owner repair doesn't establish file integrity; later caches](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740597106) | Yes, fixed (cache files never read) | PCM-GPU-011 correction | `gpu-controls` |
+| [Queue test: a start after the helper exits](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740593469) | Yes, added | PCM-GPU-006 follow-up | `gpu-controls` |
