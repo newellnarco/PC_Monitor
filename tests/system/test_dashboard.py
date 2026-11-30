@@ -1231,6 +1231,24 @@ def test_the_power_supply_button_keeps_focus_and_reports_a_failed_save(open_page
     page.wait_for_function("document.getElementById('toast').textContent.includes('Could not save')", timeout=5000)
 
 
+def test_the_power_supply_button_says_so_when_the_answer_is_lost(open_page):
+    """CodeRabbit PR #14 (PCM-GPU-022): with no answer the server may still have saved the
+    change, so the page does not claim the warning stays."""
+    def settings(route):
+        if route.request.method == "POST":
+            return route.abort()
+        return route.continue_()
+
+    def setup(page):
+        _gpu_routes(dict(GPU_READY, performance_warning=True), [])(page)
+        page.route(BASE + "/api/settings", settings)
+    page = open_page(setup=setup)
+    page.wait_for_selector("#gPsu", timeout=15000)
+    page.click("#gPsu")
+    page.wait_for_function("document.getElementById('toast').textContent.includes('Could not confirm')",
+                           timeout=5000)
+
+
 def test_the_power_supply_button_saves_the_change(open_page):
     """PCM-GPU-019: the shut-off warning offers "I replaced the power supply", which saves the
     time; the real settings are not touched (the POST is answered here)."""

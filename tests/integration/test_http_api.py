@@ -134,6 +134,27 @@ def test_a_settings_save_that_fails_changes_nothing(api, srv, tmp_path, monkeypa
     assert srv.settings == before
 
 
+def test_a_settings_write_that_fails_midway_keeps_the_old_file(api, srv, monkeypatch):
+    """CodeRabbit PR #14 (PCM-DATA-004): the file was opened in write mode, so a write that
+    failed partway left a half file and the next start fell back to defaults."""
+    hdr = {"Content-Type": "application/json", "Origin": f"http://{srv.HOST}:{srv.PORT}"}
+    with open(srv.SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(srv.settings, f, indent=2)
+    with open(srv.SETTINGS_FILE, encoding="utf-8") as f:
+        on_disk = f.read()
+    real_dump = json.dump
+
+    def half_dump(obj, f, **kw):
+        f.write('{"interval": ')                   # the disk fills partway through
+        raise OSError("no space left on device")
+    monkeypatch.setattr(srv.json, "dump", half_dump)
+    status, _, _ = api("POST", "/api/settings", json.dumps({"events_shown": 9}), hdr)
+    monkeypatch.setattr(srv.json, "dump", real_dump)
+    assert status == 400
+    with open(srv.SETTINGS_FILE, encoding="utf-8") as f:
+        assert f.read() == on_disk
+
+
 def test_a_power_supply_time_is_never_stored_in_the_future(srv):
     """CodeRabbit PR #14: a time up to 60 s ahead is accepted but stored as now, so a shut-off
     right after the click still counts."""

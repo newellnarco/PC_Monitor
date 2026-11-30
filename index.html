@@ -939,8 +939,10 @@ $('gSetup').onclick = () => postGpu('/api/gpu/setup');
 $('gmsgs').addEventListener('click', async e => {
   if (!e.target.closest('#gPsu')) return;
   const r = await postSettings({psu_replaced_at: Date.now() / 1000}).catch(() => null);
-  toast(r && r.ok ? 'Earlier shut-offs no longer count toward the warning'
-                  : 'Could not save the power supply change; the warning stays');
+  // no answer at all: the server may still have saved it (PCM-GPU-022)
+  toast(!r ? 'Could not confirm the power supply change; the card shows what was saved'
+        : r.ok ? 'Earlier shut-offs no longer count toward the warning'
+        : 'Could not save the power supply change; the warning stays');
   loadGpu();
 });
 const postSettings = body => fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});

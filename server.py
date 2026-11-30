@@ -1674,9 +1674,14 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size))
             before = json.loads(json.dumps(settings))
             apply_settings(body if isinstance(body, dict) else {})
+            tmp = SETTINGS_FILE + ".tmp"
             try:
-                with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+                # temp file then swap: a failed write never leaves a half file (PCM-DATA-004)
+                with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(settings, f, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                _durable_replace(tmp, SETTINGS_FILE)
             except OSError:
                 # not saved: nothing changes, so the page's "not saved" is true (PCM-INPUT-004)
                 settings.clear()

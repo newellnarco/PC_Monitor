@@ -1106,3 +1106,13 @@ checked in the crowded layout too. Tests: `test_fans_left_manual_are_restored_af
 `test_the_power_supply_warning_without_card_limits`,
 `test_the_power_supply_button_keeps_focus_and_reports_a_failed_save`,
 `test_the_fan_message_fits_a_crowded_layout`.
+
+*Changes 2026-12-01 (settings save, CodeRabbit follow-ups on PR #14):* a settings save that
+fails leaves the running settings and `settings.json` as they were: the file is written to
+`settings.json.tmp`, flushed, then swapped in with the same written-through replace as the
+active-issues file; the power supply time is capped at the server clock. When the power supply
+button gets no answer at all, the page says it could not confirm the change instead of saying the
+warning stays. Tests: `test_a_settings_save_that_fails_changes_nothing`,
+`test_a_settings_write_that_fails_midway_keeps_the_old_file`,
+`test_a_power_supply_time_is_never_stored_in_the_future`,
+`test_the_power_supply_button_says_so_when_the_answer_is_lost`.

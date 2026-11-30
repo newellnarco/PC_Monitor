@@ -1986,3 +1986,26 @@ the branch is cut.
 |---|---|---|---|
 | [A failed settings save still changes memory](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744414207) | Yes, fixed | PCM-INPUT-004 | `input-validation` (CodeRabbit suggested `test-isolation`; the defect is in the handler, not the tests) |
 | [Cap the stored replacement time at now (server.py:196)](https://github.com/newellnarco/PC_Monitor/pull/14#pullrequestreview-6118993585) | Yes, fixed | PCM-INPUT-005 | `input-validation` |
+
+## 2026-12-01: PCM-DATA-004 — a settings write that failed partway could leave a half file
+- **Family:** `data-durability` (same as PCM-DATA-003)
+- **Discovered:** CodeRabbit on PR #14 ([r4744499300](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300)).
+- **Symptom:** none seen. `settings.json` was opened in write mode, so a full disk or power cut mid-write left it truncated, and the next start ignored it and used defaults (every saved preference lost).
+- **Root cause:** the settings save never moved to the temp-file-and-swap pattern PCM-DATA-003 gave the other state files.
+- **Fix:** write `settings.json.tmp`, fsync, then the written-through `_durable_replace`.
+- **Prevention:** integration `test_a_settings_write_that_fails_midway_keeps_the_old_file` (mutation-checked).
+- **Lesson:** every file the app writes in place needs the same swap, not only the newest one.
+
+## 2026-12-01: PCM-GPU-022 — a lost answer was reported as a refused power supply save
+- **Family:** `gpu-controls`
+- **Discovered:** CodeRabbit on PR #14 ([r4744499300](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300), first part).
+- **Symptom:** none seen. If the request reached the server but the answer was lost, the page said "the warning stays" though the change might be saved.
+- **Fix:** no answer says "Could not confirm the power supply change; the card shows what was saved"; only a refusal says the warning stays.
+- **Prevention:** system `test_the_power_supply_button_says_so_when_the_answer_is_lost` (mutation-checked).
+- **Lesson:** a network failure is "unknown", not "failed".
+
+## 2026-12-01: CodeRabbit findings index for PR #14 (second follow-ups)
+| CodeRabbit finding (PR #14) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [A lost answer is reported as "the warning stays"](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300) | Yes, fixed | PCM-GPU-022 | `gpu-controls` (CodeRabbit suggested `test-isolation`; the defect is in the page) |
+| [Write settings with a temp file and atomic replace](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300) | Yes, fixed | PCM-DATA-004 | `data-durability` (CodeRabbit suggested `test-isolation`) |
