@@ -1678,6 +1678,67 @@ the branch is cut.
 | PCM-READ-004 | UPS reading and its reason came from two reads |
 | PCM-ISO-012 | Test checks that could pass without the behaviour |
 
+## 2026-12-01: PCM-GPU-017 — the power slider showed the card's default, not its current limit
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, the person's screenshot of the new GPU card on the Office PC.
+- **Symptom:** the card said "Power limit now 300 W" while the Power limit slider sat at 450 W.
+- **Root cause:** with no saved choice the page filled the slider with `limits.power_default`
+  (450 W) instead of what the card reported (`now.power_limit`).
+- **Fix:** no saved choice: the slider shows the current limit; a saved "default" still means
+  the default.
+- **Prevention:** system test `test_power_slider_starts_at_the_cards_current_limit`
+  (mutation-checked: fails on the old page).
+- **Lesson:** a control's starting value is what the hardware does now, not what it would do.
+
+## 2026-12-01: PCM-GPU-018 — the server wrote "fans on auto" without the rights to, then showed a cut-off error
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, the same screenshot: "Fan control: NVAPI fan control write failed (status …".
+- **Symptom:** with nothing chosen, the card showed a fan error, cut off by an ellipsis. The
+  full text was "NVAPI fan control write failed (status -137)".
+- **Root cause:** -137 is `NVAPI_INVALID_USER_PRIVILEGE`: fan writes need administrator rights,
+  reads don't. The fan loop started assuming the fans might be manual and wrote "auto" on its
+  first pass from the non-elevated server, every second, failing each time. The fan line used
+  the `.sub` style, which never wraps. The integration fake accepted every write, so the
+  missing rights never showed in tests; F20 listed "NVAPI fan writes without admin" as not yet
+  verified on the PC, and it turned out false.
+- **Fix:** the loop reads the coolers first and writes "auto" only if one is manual; -137 reads
+  "needs administrator rights"; the fan line wraps.
+- **Prevention:** integration `test_fans_already_on_auto_are_left_alone` (a fake that refuses
+  every write, as NVAPI does for a non-admin process), `test_fans_left_manual_are_put_back_on_auto`;
+  unit `test_a_privilege_failure_says_administrator`; system `test_the_fan_line_shows_the_whole_message`.
+  All mutation-checked.
+- **Still open:** manual fan settings need the fan loop inside the elevated helper (DESIGN.md F20,
+  2026-12-01 note).
+- **Lesson:** a fake that accepts every write hides permission failures; fakes for privileged
+  calls should be able to refuse.
+
+## 2026-12-01: PCM-GPU-019 — the shut-off warning kept counting shut-offs from the old power supply
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30; the person replaced the power supply (now an MSI 850 W ATX 3.x unit)
+  that morning, and the card still warned about shut-offs from before.
+- **Root cause:** the warning counted every hard shut-off in 30 days, with no way to say the
+  hardware behind them was gone.
+- **Fix:** an "I replaced the power supply" button saves `psu_replaced_at`; shut-offs that ended
+  before it no longer count. A new shut-off brings the warning back.
+- **Prevention:** unit `test_performance_warning_ignores_shut_offs_before_the_power_supply_change`,
+  `test_settings_accept_only_a_past_power_supply_change`; system
+  `test_the_power_supply_button_saves_the_change`. All mutation-checked.
+- **Lesson:** a warning based on history needs a way to mark that the cause was fixed.
+
+## 2026-12-01: PCM-PROC-005 — a deploy restart stopped another app on the PC
+- **Family:** `process`
+- **Discovered:** 2026-11-30, deploying PR #11 to the Office PC.
+- **Symptom:** the restart step also stopped the person's MRC Publisher
+  (`C:\Dev\MRC\Publisher\app.py`); it was started again within a minute.
+- **Root cause:** the restart matched every `pythonw.exe` whose command line contained
+  `app.py`, not only PC Monitor's.
+- **Fix:** restarts match only command lines that name `C:\Users\jason\pc-monitor` or run
+  `C:\Python314\pythonw.exe` with that folder as the working directory, and list what they will
+  stop before stopping it.
+- **Prevention:** none automated (the restart runs by hand on the PC); recorded here and in the
+  project notes.
+- **Lesson:** on a shared PC, match processes by full path, never by a bare script name.
+
 ## 2026-11-30: PCM-POWER-001 — short switches to battery and UPS warnings left no trace
 - **Family:** `power-visibility`
 - **Discovered:** 2026-11-30, shutdown investigation (project thread "Find cause of PC
@@ -1862,3 +1923,89 @@ the branch is cut.
 | [Don't judge battery-time voltage as mains](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857565) | Yes, fixed | PCM-POWER-005 | `power-visibility` |
 | [Deterministic clock in the loop test](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857578) | Yes, fixed | PCM-ISO-016 | `test-isolation` |
 | [Trigger test must read past comments](https://github.com/newellnarco/PC_Monitor/pull/16#discussion_r4743857589) | Yes, fixed | PCM-CICHECK-007 | `ci-check-accuracy` |
+
+## 2026-12-01: PCM-GPU-020 — a failed recovery marked unknown fans as "auto"
+- **Family:** `gpu-controls`
+- **Discovered:** CodeRabbit on PR #14 ([r4744299871](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299871)).
+- **Symptom:** none seen. Fans left manual by an earlier server, then three failed reads: `restore_auto` wrote nothing (state unknown) but still set the state to auto, so the first read that worked no longer put the fans back on auto.
+- **Root cause:** `manual = False` ran whether or not the auto write happened.
+- **Fix:** the state becomes auto only after the write; unknown stays unknown.
+- **Prevention:** integration `test_fans_left_manual_are_restored_after_reads_recover` (bounded, mutation-checked).
+- **Lesson:** record a state change only when the change was made.
+
+## 2026-12-01: PCM-PAGE-011 — the shut-off warning read card limits that can be missing
+- **Family:** `page-startup`
+- **Discovered:** CodeRabbit on PR #14 ([r4744299889](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889)).
+- **Symptom:** none seen. With the card unreadable (`limits` null) and a recent shut-off, the GPU card's render threw before showing anything.
+- **Fix:** the warning says "Full GPU power" when the limits are unknown and keeps its button.
+- **Prevention:** system `test_the_power_supply_warning_without_card_limits` (mutation-checked).
+- **Lesson:** every field a degraded answer can null needs a guard where it is read.
+
+## 2026-12-01: PCM-LAYOUT-015 — the power supply button lost keyboard focus on each refresh
+- **Family:** `layout-interaction` (same as PCM-LAYOUT-014)
+- **Discovered:** CodeRabbit on PR #14 ([r4744299889](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889), second part).
+- **Fix:** the GPU card puts focus back on `#gPsu` after rebuilding its messages.
+- **Prevention:** system `test_the_power_supply_button_keeps_focus_and_reports_a_failed_save` (mutation-checked).
+- **Lesson:** a new control in a refreshed area needs the same focus rule as its neighbours.
+
+## 2026-12-01: PCM-GPU-021 — the power supply button confirmed a save the server refused
+- **Family:** `gpu-controls`
+- **Discovered:** CodeRabbit on PR #14 ([r4744299904](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299904)).
+- **Fix:** the toast checks the response; a refused or failed save says the warning stays.
+- **Prevention:** the same system test as PCM-LAYOUT-015 (a 400 answer shows "Could not save").
+- **Lesson:** check `response.ok` before telling the person something was saved.
+
+## 2026-12-01: CodeRabbit findings index for PR #14
+| CodeRabbit finding (PR #14) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Keep the fan state unknown when recovery performs no reset](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299871) | Yes, fixed | PCM-GPU-020 | `gpu-controls` |
+| [Handle warnings when GPU limits are unavailable](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889) | Yes, fixed | PCM-PAGE-011 | `page-startup` |
+| [Preserve focus on the replacement button](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889) | Yes, fixed | PCM-LAYOUT-015 | `layout-interaction` |
+| [Check the save response before confirming success](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299904) | Yes, fixed | PCM-GPU-021 | `gpu-controls` |
+| [Add the required crowded-layout case](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299926) | Yes, test added (`test_the_fan_message_fits_a_crowded_layout`); no failure, so no entry | PCM-GPU-018 follow-up | `layout-interaction` |
+
+## 2026-12-01: PCM-INPUT-004 — a settings save that failed to write still changed the running settings
+- **Family:** `input-validation`
+- **Discovered:** CodeRabbit on PR #14 ([r4744414207](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744414207)).
+- **Symptom:** none seen. When `settings.json` could not be written, POST /api/settings answered 400 but the new values were already applied in memory, so the page's "the warning stays" message after a failed power supply save could be untrue until the next restart.
+- **Root cause:** `apply_settings` changed the live dictionary before the file write, and nothing put it back when the write raised.
+- **Fix:** the handler copies the settings first and restores them if the write fails.
+- **Prevention:** integration `test_a_settings_save_that_fails_changes_nothing` (mutation-checked).
+- **Lesson:** a save that reports failure must leave every copy of the state as it was.
+
+## 2026-12-01: PCM-INPUT-005 — a power supply time slightly in the future was stored as is
+- **Family:** `input-validation`
+- **Discovered:** CodeRabbit on PR #14 (review body, [server.py:196](https://github.com/newellnarco/PC_Monitor/pull/14#pullrequestreview-6118993585)).
+- **Symptom:** none seen. A time up to 60 s ahead of the server clock was saved, so a hard shut-off ending in that window would not bring the warning back.
+- **Fix:** the stored time is capped at the server's current time.
+- **Prevention:** integration `test_a_power_supply_time_is_never_stored_in_the_future` (mutation-checked).
+- **Lesson:** clamp a client clock to the server clock before using it as a cut-off.
+
+## 2026-12-01: CodeRabbit findings index for PR #14 (follow-ups)
+| CodeRabbit finding (PR #14) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [A failed settings save still changes memory](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744414207) | Yes, fixed | PCM-INPUT-004 | `input-validation` (CodeRabbit suggested `test-isolation`; the defect is in the handler, not the tests) |
+| [Cap the stored replacement time at now (server.py:196)](https://github.com/newellnarco/PC_Monitor/pull/14#pullrequestreview-6118993585) | Yes, fixed | PCM-INPUT-005 | `input-validation` |
+
+## 2026-12-01: PCM-DATA-004 — a settings write that failed partway could leave a half file
+- **Family:** `data-durability` (same as PCM-DATA-003)
+- **Discovered:** CodeRabbit on PR #14 ([r4744499300](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300)).
+- **Symptom:** none seen. `settings.json` was opened in write mode, so a full disk or power cut mid-write left it truncated, and the next start ignored it and used defaults (every saved preference lost).
+- **Root cause:** the settings save never moved to the temp-file-and-swap pattern PCM-DATA-003 gave the other state files.
+- **Fix:** write `settings.json.tmp`, fsync, then the written-through `_durable_replace`.
+- **Prevention:** integration `test_a_settings_write_that_fails_midway_keeps_the_old_file` (mutation-checked).
+- **Lesson:** every file the app writes in place needs the same swap, not only the newest one.
+
+## 2026-12-01: PCM-GPU-022 — a lost answer was reported as a refused power supply save
+- **Family:** `gpu-controls`
+- **Discovered:** CodeRabbit on PR #14 ([r4744499300](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300), first part).
+- **Symptom:** none seen. If the request reached the server but the answer was lost, the page said "the warning stays" though the change might be saved.
+- **Fix:** no answer says "Could not confirm the power supply change; the card shows what was saved"; only a refusal says the warning stays.
+- **Prevention:** system `test_the_power_supply_button_says_so_when_the_answer_is_lost` (mutation-checked).
+- **Lesson:** a network failure is "unknown", not "failed".
+
+## 2026-12-01: CodeRabbit findings index for PR #14 (second follow-ups)
+| CodeRabbit finding (PR #14) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [A lost answer is reported as "the warning stays"](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300) | Yes, fixed | PCM-GPU-022 | `gpu-controls` (CodeRabbit suggested `test-isolation`; the defect is in the page) |
+| [Write settings with a temp file and atomic replace](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744499300) | Yes, fixed | PCM-DATA-004 | `data-durability` (CodeRabbit suggested `test-isolation`) |

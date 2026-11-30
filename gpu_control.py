@@ -142,11 +142,14 @@ def gputweak_conflict(process_names, task_enabled):
     return {"gputweak_running": running, "gputweak_autostart": bool(task_enabled)}
 
 
-def performance_warning(power_log, now, days=30):
-    """True if a hard shut-off was logged in the last `days` days."""
+def performance_warning(power_log, now, days=30, since=None):
+    """True if a hard shut-off was logged in the last `days` days, after `since` (when the
+    power supply was replaced, PCM-GPU-019: shut-offs before it say nothing about the new one)."""
     for e in power_log:
         try:
-            if "hard shut off" in e.get("msg", "") and now - float(e["end"]) < days * 86400:
+            end = float(e["end"])
+            if "hard shut off" in e.get("msg", "") and now - end < days * 86400 \
+                    and (since is None or end > since):
                 return True
         except (AttributeError, KeyError, TypeError, ValueError):
             continue

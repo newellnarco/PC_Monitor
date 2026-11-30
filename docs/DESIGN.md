@@ -963,6 +963,29 @@ Kernel-Power 41 query itself (F7, injected in tests).
   `tests/unit/test_readings_log.py` (ledger PCM-DATA-003, PCM-READ-003/004, PCM-ISO-012).
   Not yet covered: the write-through rename under a real power cut.
 
+*Changes 2026-12-01 (F20 follow-up, PCM-GPU-017, PCM-GPU-018, PCM-GPU-019), from the first look at
+the card on the Office PC:*
+- **Power slider starts at the card's current limit.** With no saved choice, the Power limit
+  slider shows `now.power_limit` (what nvidia-smi reports), not the card's default. A saved
+  choice still sets it. Test: `test_power_slider_starts_at_the_cards_current_limit` (system).
+- **No fan write unless needed, and a plain reason when one fails.** NVAPI fan writes need
+  administrator rights (status -137, `NVAPI_INVALID_USER_PRIVILEGE`); reads do not. The fan loop
+  no longer writes "driver auto" on its first pass when every cooler already reads auto, so the
+  non-elevated server makes no fan write until a fan setting is chosen. A -137 failure reads
+  "needs administrator rights". The card's fan line wraps instead of being cut off. Tests:
+  `test_fans_already_on_auto_are_left_alone`, `test_fans_left_manual_are_put_back_on_auto`
+  (integration), `test_a_privilege_failure_says_administrator` (unit),
+  `test_the_fan_line_shows_the_whole_message` (system).
+- **Known gap, next step:** manual fan settings still fail from the non-elevated server. The
+  fix is to run the fan loop inside the elevated helper; until then a preset with a fan curve
+  sets power and clocks, and the card says fan changes need administrator rights.
+- **"I replaced the power supply".** The shut-off warning has a button that saves
+  `psu_replaced_at` (settings.json, a Unix time no later than now). Hard shut-offs that ended
+  before it no longer count toward the 30-day warning. Tests:
+  `test_performance_warning_ignores_shut_offs_before_the_power_supply_change` (unit),
+  `test_settings_accept_only_a_past_power_supply_change` (unit),
+  `test_the_power_supply_button_saves_the_change` (system).
+
 ## F21. UPS anomaly alerts (added 2026-11-30)
 
 **Why.** The PC keeps losing power suddenly (9 times on 2026-11-29, again at 5:33 AM on
@@ -1075,3 +1098,21 @@ sends status changes faster than 0.25 s polling sees them.
   `tests/integration/test_ups_alerts_loop.py` and
   `test_power_card_colours_a_weak_charged_battery` (ledger PCM-POWER-002 to 005, PCM-ISO-016,
   PCM-CICHECK-007).
+
+*Changes 2026-12-01 (F20, CodeRabbit on PR #14):* the fan loop marks the fans "auto" only after
+writing it; the shut-off warning works without card limits; the power supply button keeps
+keyboard focus across refreshes and only confirms a save the server accepted; the fan message is
+checked in the crowded layout too. Tests: `test_fans_left_manual_are_restored_after_reads_recover`,
+`test_the_power_supply_warning_without_card_limits`,
+`test_the_power_supply_button_keeps_focus_and_reports_a_failed_save`,
+`test_the_fan_message_fits_a_crowded_layout`.
+
+*Changes 2026-12-01 (settings save, CodeRabbit follow-ups on PR #14):* a settings save that
+fails leaves the running settings and `settings.json` as they were: the file is written to
+`settings.json.tmp`, flushed, then swapped in with the same written-through replace as the
+active-issues file; the power supply time is capped at the server clock. When the power supply
+button gets no answer at all, the page says it could not confirm the change instead of saying the
+warning stays. Tests: `test_a_settings_save_that_fails_changes_nothing`,
+`test_a_settings_write_that_fails_midway_keeps_the_old_file`,
+`test_a_power_supply_time_is_never_stored_in_the_future`,
+`test_the_power_supply_button_says_so_when_the_answer_is_lost`.
