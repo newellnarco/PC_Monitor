@@ -628,3 +628,119 @@ INPUT = `input-validation`.
 | PCM-PROC-003 | Two non-draft PRs open at once |
 | PCM-LAYOUT-007 | Widening a card at the screen edge moved it left |
 | PCM-ISO-005 | Drag tests waited on a timer, not on the page's updates |
+## 2026-11-30: PCM-PROC-004 — two sessions edited the same checkout at once
+- **Family:** `process`
+- **Discovered:** 2026-11-30, while building the Motherboard card (F17) in `C:\Github\PC_Monitor`.
+- **Symptom:** `git diff` showed changes I hadn't made (the PCM-LAYOUT-004 "dropped card snaps
+  back" fix in `index.html`, `test_app_window.py` and `test_dashboard.py`), in a checkout that
+  was on my branch `feat/motherboard-card`. Staging whole files would have put another
+  session's half-finished fix into this PR.
+- **Root cause:** a second session started work in the same folder instead of its own worktree.
+- **Fix:** flagged it; the other session moved to its own worktree
+  (`C:\Github\PC_Monitor-wt\layout`) and took its changes with it. This PR's files were checked
+  hunk by hunk before staging.
+- **Prevention:** process rule (`best_practices.md` `process`): before committing in a shared
+  folder, read `git diff` for hunks you didn't write; parallel work goes in its own worktree.
+- **Lesson:** "stage by name" (PCM-GIT-001) is not enough when someone else edits the same file.
+
+## 2026-11-30: PCM-CICHECK-005 — new failure tests passed before the code existed
+- **Family:** `ci-check-accuracy` (a check that lets bad code through)
+- **Discovered:** 2026-11-30, writing F17's tests first: 5 of `test_read_board_failures_raise_without_the_output`
+  passed with no `read_board` at all, because `pytest.raises(Exception)` also caught the
+  `AttributeError` of the missing function.
+- **Fix:** `read_board` raises its own `BoardQueryError`, and the tests expect exactly that type.
+  After the change every new test failed before the code was written, as test-first requires.
+- **Prevention:** `tests/unit/test_board.py` (now fails without the code); `best_practices.md`
+  rule below: never `pytest.raises(Exception)`.
+- **Lesson:** when writing tests first, check they all fail for the right reason.
+
+## 2026-11-30: PCM-ISO-006 — sampler integration test is timing-sensitive (open)
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, local run while building F17: `test_sampler_snapshot_and_issues`
+  failed once in three runs with no `net_offline` issue; the next two runs passed. Not caused by
+  F17 (the board read isn't started in that test).
+- **Root cause (suspected, not confirmed):** the test samples for a fixed 7.5 s and expects an
+  issue that needs 5 s of hold time, so a slow first sampler pass leaves too little margin.
+- **Status:** open, recorded so a repeat in CI is recognised. The fix is to wait for the
+  condition with a deadline instead of a fixed run time (the `test-isolation` rule).
+
+## 2026-11-30: Ids for PR #5 (renumbered at rebase)
+PR #5 was written alongside PR #6, which merged first and used PCM-PROC-003 and PCM-ISO-005.
+PR #5's own entries above were renumbered when it was rebased: its "two sessions edited the
+same checkout" entry is **PCM-PROC-004** and its sampler-timing entry is **PCM-ISO-006**.
+Lesson (`process`): pick ledger ids from the latest `main` right before merging, not when
+the branch is cut.
+
+## 2026-11-30: PCM-READ-001 — a failed WMI class was published as a clean "ok"
+- **Family:** `read-status` (new: a read that failed, or only partly worked, is reported as a
+  clean answer)
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #5
+  ([r4733915977](https://github.com/newellnarco/PC_Monitor/pull/5#discussion_r4733915977)).
+- **Symptom:** with errors silenced in the PowerShell script, a `Get-CimInstance` that failed
+  left its fields empty, the script still exited 0, and `read_board` returned `status: "ok"`.
+  `board_loop` stopped retrying and the card showed fewer details (or "no details") until the
+  server restarted.
+- **Root cause:** "could not read" collapsed into "nothing there", the same class as
+  PCM-CICHECK-004 (fleet F-STATUS-001).
+- **Fix:** each class is read in its own `try/catch` and failures are listed in `failed`;
+  `read_board` returns `status: "partial"` with what was read. A partial result is shown at
+  once, retried, and kept if the last try is no better; a later failed try never replaces it.
+  Found while fixing: a missing `Win32_SystemEnclosure` read as chassis code 0 (`[int]$null`),
+  now ignored (codes must be above 2).
+- **Prevention:** `tests/unit/test_board.py`: `test_one_failed_wmi_class_gives_a_partial_result_keeping_the_rest`,
+  `test_failed_list_is_cleaned`, `test_the_script_reports_each_class_that_fails`,
+  `test_partial_result_is_shown_at_once_and_retried`, `test_still_partial_after_the_last_try_stays_partial`,
+  `test_a_later_failure_keeps_the_earlier_partial_result`, and `[0]` in `test_chassis_codes`;
+  system `test_board_card_partial_result_shows_what_was_read`. Checked against real
+  PowerShell with a bogus class name: `failed` lists it and the other fields are kept.
+- **Lesson:** a query of several sources reports which ones failed; "succeeded with nothing"
+  and "failed" are different answers.
+
+## 2026-11-30: PCM-LAYOUT-008 — Show/Hide dropped keyboard focus
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #5
+  ([r4733915972](https://github.com/newellnarco/PC_Monitor/pull/5#discussion_r4733915972)).
+- **Symptom:** pressing Enter on Show replaced the button, so focus was lost and Enter could not
+  hide the serial again.
+- **Fix:** when the card's HTML changes and the serial button had focus, the new button gets it.
+- **Prevention:** keyboard steps in `test_board_card_masks_serial_until_shown`. Mutation-checked:
+  without the refocus line both variants fail.
+- **Lesson:** a control re-rendered by its own action must keep focus.
+
+## 2026-11-30: PCM-CICHECK-006 — the "starts masked after reload" check reloaded while masked
+- **Family:** `ci-check-accuracy`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #5
+  ([r4733915990](https://github.com/newellnarco/PC_Monitor/pull/5#discussion_r4733915990)).
+- **Symptom:** the test hid the serial before reloading, so a page that saved the reveal choice
+  would still pass.
+- **Fix:** the test reveals the serial, then reloads, then checks it is masked.
+- **Lesson:** a "resets on reload" test must leave the state changed before reloading.
+
+## 2026-11-30: PCM-ISO-007 — real WMI probe in the CI suite; real-window fixture race
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #5
+  ([r4733915982](https://github.com/newellnarco/PC_Monitor/pull/5#discussion_r4733915982)),
+  and CI on PR #5 and on `main` after PR #4.
+- **Symptom:** (1) `test_board_wmi.py` read the runner's own firmware, so the suite depended on
+  the host. (2) `test_real_window_cards_fit_the_screen` errored with `StopIteration` in CI
+  (also on `main`): the DevTools target was listed, but Playwright's connection did not yet
+  show it as a page.
+- **Fix:** (1) the WMI probe runs only with `PC_MONITOR_WMI_TEST=1` (run locally on this PC:
+  passes); parsing and retries are covered with canned output in `tests/unit/test_board.py`.
+  (2) the `page` fixture looks for its page again, with a 20 s deadline, and fails with the
+  page list if it never appears.
+- **Prevention:** the real-window tests themselves. Not mutation-checkable (a race on the CI
+  runner); recorded so a repeat is recognised.
+- **Lesson:** wait for the condition, not for the first look (the `test-isolation` rule again).
+
+## 2026-11-30: CodeRabbit findings index for PR #5
+| CodeRabbit finding (PR #5) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Report failed WMI queries, not "ok"](https://github.com/newellnarco/PC_Monitor/pull/5#discussion_r4733915977) | Yes, fixed | PCM-READ-001 | `read-status` |
+| [Keep focus on the serial button](https://github.com/newellnarco/PC_Monitor/pull/5#discussion_r4733915972) | Yes, fixed | PCM-LAYOUT-008 | `layout-interaction` |
+| [Reveal before the reload in the disclosure test](https://github.com/newellnarco/PC_Monitor/pull/5#discussion_r4733915990) | Yes, fixed | PCM-CICHECK-006 | `ci-check-accuracy` |
+| [Keep the real WMI probe out of the standard suite](https://github.com/newellnarco/PC_Monitor/pull/5#discussion_r4733915982) | Yes, fixed (opt-in) | PCM-ISO-007 | `test-isolation` |
+
+| Family (added 2026-11-30) | What it covers | Family-level guard |
+|---|---|---|
+| `read-status` | A read that failed or only partly worked is reported as a clean answer (empty, "ok"). | `tests/unit/test_board.py` partial-result tests; `test_title_check_fails_closed_without_coderabbit_config` (PCM-CICHECK-004). |

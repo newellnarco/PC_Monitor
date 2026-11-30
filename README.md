@@ -40,6 +40,10 @@ The dashboard is made of panels. Each panel shows a one-line status with a color
 - A live list of the processes using the most RAM, refreshed every 2 seconds. Processes with the same name are added together (for example **chrome.exe × 13**), like Task Manager's grouped view, and sized by working set.
 - The **top** drop-down in the card's title picks how many to list (1 to 20, default 5); the choice is remembered.
 
+### Motherboard
+- Board maker, model and version, BIOS vendor, version and date, system maker and model, and case type (for example Desktop), read once from Windows (WMI) when the monitor starts.
+- The board serial number is masked (only its last four characters show) until you press **Show**; it is masked again on every reload. Windows doesn't report the board's form factor (ATX, Micro-ATX, Mini-ITX), so the card shows the case type instead.
+
 ### Temperature history
 - A rolling one-hour chart of GPU, CPU package and motherboard temperatures, with the current value of each above the chart.
 - A shaded band marks temperatures above the recommended limit (over 176 °F).
@@ -77,6 +81,7 @@ Where each reading comes from:
 | UPS mains/output voltage, load, runtime | CyberPower UPS read directly over USB HID (`hidapi`), falling back to Windows battery info |
 | Internet reachability and latency | TCP probe to 1.1.1.1 and 8.8.8.8 every 2 s |
 | Speed test | `speed.cloudflare.com`, at startup, every 2 hours and on demand |
+| Motherboard, BIOS, system and case details | WMI (`Win32_BaseBoard`, `Win32_BIOS`, `Win32_ComputerSystem`, `Win32_SystemEnclosure`) via PowerShell, once at startup |
 | Events | Windows System event log (critical, error and warning, last 14 days) via PowerShell `Get-WinEvent` |
 
 ## Screenshots
@@ -146,7 +151,7 @@ Settings are stored in `settings.json` in the app folder. It is created and upda
 | Key | Meaning |
 | --- | --- |
 | `interval` | Seconds between temperature readings: 1, 2, 5, 10, 30 or 60. |
-| `hidden` | Cards to hide: any of `issues`, `power`, `net`, `cpu`, `gpu`, `mem`, `fans`, `temps`. |
+| `hidden` | Cards to hide: any of `issues`, `power`, `net`, `cpu`, `gpu`, `mem`, `fans`, `mobo`, `temps`. |
 | `top_procs` | Processes listed on the Memory card, 1 to 20 (default 5). |
 | `events_shown` | Past events listed on the Events card, 1 to 20 (default 5). |
 | `window` | Saved window position and size (`x`, `y`, `width`, `height`). |

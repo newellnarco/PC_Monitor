@@ -49,6 +49,7 @@ def test_sampler_snapshot_and_issues(tmp_path):
     assert res["history"] >= 5
 
     assert set(d) >= {"t", "host", "cpu", "gpu", "mem", "fans", "temps", "net", "power", "issues"}
+    assert d["mobo"] == {"status": "loading"}        # F17: read once by board_loop, not started here
     assert d["temps"] == {"gpu": 95.0, "cpu": 85.0, "zone": 33.0}   # board sensor beats ACPI
     assert d["cpu"]["threads"] >= 1 and 0 <= d["cpu"]["usage"] <= 100
     assert 0 < d["mem"]["percent"] <= 100 and d["mem"]["total"] > 0

@@ -70,7 +70,7 @@ TEMP_LIMIT_C = 80              # same 176 °F ceiling the page marks in red
 # User preferences, edited from the page (Edit / Save) and kept across restarts
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
 LAST_FILE = os.path.join(HERE, "last_sample.json")
-CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "temps")
+CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo", "temps")
 INTERVALS = (1, 2, 5, 10, 30, 60)   # seconds between temperature readings
 LIST_MAX = 20                       # most rows the Memory / Events lists can show
 settings = {"interval": 1, "hidden": [], "window": None, "layout": None,
@@ -571,6 +571,120 @@ def battery_name():
         return None
 
 
+# ------------------------------------------------- motherboard details (F17)
+# Read once at server start (the data can't change while Windows runs), never per sample.
+BOARD_PS = r"""
+# Each class is read on its own: one that fails is named in "failed" and the rest are kept.
+$failed = @()
+function Q($cls) {
+  try { Get-CimInstance $cls -ErrorAction Stop | Select-Object -First 1 }
+  catch { $script:failed += $cls; $null }
+}
+$bb = Q 'Win32_BaseBoard'
+$bi = Q 'Win32_BIOS'
+$cs = Q 'Win32_ComputerSystem'
+$en = Q 'Win32_SystemEnclosure'
+$d = $null
+if ($bi.ReleaseDate) { $d = $bi.ReleaseDate.ToUniversalTime().ToString('yyyy-MM-dd') }
+[pscustomobject]@{
+  board_maker = $bb.Manufacturer; board_model = $bb.Product; board_version = $bb.Version
+  serial = $bb.SerialNumber; bios_vendor = $bi.Manufacturer; bios_version = $bi.SMBIOSBIOSVersion
+  bios_date = $d; system_maker = $cs.Manufacturer; system_model = $cs.Model
+  chassis = @(if ($en) { $en.ChassisTypes | ForEach-Object { [int]$_ } }); failed = @($failed)
+} | ConvertTo-Json -Compress
+"""
+BOARD_CLASSES = ("Win32_BaseBoard", "Win32_BIOS", "Win32_ComputerSystem", "Win32_SystemEnclosure")
+BOARD_TIMEOUT = 30            # seconds for one query
+BOARD_TRIES = 3
+BOARD_RETRY_WAIT = 30         # seconds between tries
+BOARD_TEXT = ("board_maker", "board_model", "board_version", "serial", "bios_vendor",
+              "bios_version", "bios_date", "system_maker", "system_model")
+# strings vendors leave in SMBIOS fields they never filled in (compared lower-case)
+BOARD_PLACEHOLDERS = {
+    "default string", "to be filled by o.e.m.", "system serial number", "base board serial number",
+    "system product name", "system manufacturer", "system version", "not applicable",
+    "not specified", "none", "n/a", "o.e.m.", "chassis serial number", "serial number",
+    "123456789", "0", "invalid", "x.x", ""}
+# SMBIOS chassis types (Win32_SystemEnclosure.ChassisTypes); 1 Other and 2 Unknown say nothing
+CHASSIS = {3: "Desktop", 4: "Low-profile desktop", 5: "Pizza box", 6: "Mini tower", 7: "Tower",
+           8: "Portable", 9: "Laptop", 10: "Notebook", 11: "Handheld", 12: "Docking station",
+           13: "All-in-one", 14: "Sub-notebook", 15: "Space-saving", 16: "Lunch box",
+           17: "Main server chassis", 18: "Expansion chassis", 19: "Sub-chassis",
+           20: "Bus expansion chassis", 21: "Peripheral chassis", 22: "Storage chassis",
+           23: "Rack mount", 24: "Sealed-case PC", 25: "Multi-system chassis",
+           26: "Compact PCI", 27: "Advanced TCA", 28: "Blade", 29: "Blade enclosure",
+           30: "Tablet", 31: "Convertible", 32: "Detachable", 33: "IoT gateway",
+           34: "Embedded PC", 35: "Mini PC", 36: "Stick PC"}
+board_info = {"status": "loading"}     # swapped whole, so a snapshot never holds half a result
+
+
+class BoardQueryError(RuntimeError):
+    """The motherboard query failed. The message never holds its output (it has the serial)."""
+
+
+def parse_board(raw):
+    """Clean the query's JSON: strings only, vendor placeholders and odd values -> None."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = {}
+    for k in BOARD_TEXT:
+        v = raw.get(k)
+        v = v.strip()[:100] if isinstance(v, str) else None
+        out[k] = None if v is None or v.lower() in BOARD_PLACEHOLDERS else v
+    if out["bios_date"] and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", out["bios_date"]):
+        out["bios_date"] = None
+    out["chassis"] = None
+    codes = raw.get("chassis")
+    if isinstance(codes, list):
+        codes = [c for c in codes if isinstance(c, int) and not isinstance(c, bool) and c > 2]
+        known = [c for c in codes if c in CHASSIS]
+        out["chassis"] = CHASSIS[known[0]] if known else f"type {codes[0]}" if codes else None
+    return out
+
+
+def read_board(run=subprocess.run):
+    try:
+        out = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", BOARD_PS],
+                  capture_output=True, text=True, timeout=BOARD_TIMEOUT, creationflags=NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        raise BoardQueryError(f"board query took over {BOARD_TIMEOUT} s") from None
+    except OSError as e:
+        raise BoardQueryError(f"could not run PowerShell ({type(e).__name__})") from None
+    if out.returncode != 0:
+        raise BoardQueryError(f"board query failed (exit {out.returncode})")
+    try:
+        raw = json.loads(out.stdout or "")
+    except ValueError:
+        raise BoardQueryError("board query did not return JSON") from None
+    if not isinstance(raw, dict):
+        raise BoardQueryError("board query did not return an object")
+    failed = raw.get("failed")
+    failed = [c for c in BOARD_CLASSES if c in failed] if isinstance(failed, list) else []
+    if failed:              # some classes failed: keep what was read, and say what wasn't
+        return {"status": "partial", **parse_board(raw), "failed": failed}
+    return {"status": "ok", **parse_board(raw)}
+
+
+def board_loop(read=read_board, sleep=time.sleep):
+    """Read the motherboard details once. A failed or partial read is retried; a partial
+    result is shown meanwhile and kept if the last try is no better. Then it stops until
+    the server restarts."""
+    global board_info
+    for attempt in range(BOARD_TRIES):
+        if attempt:
+            sleep(BOARD_RETRY_WAIT)
+        try:
+            r = read()
+        except Exception as e:      # fail-safe boundary: a background thread must not die silently
+            log_failure("motherboard details", e)
+            continue
+        board_info = r
+        if r.get("status") == "ok":
+            return
+        log_failure("motherboard details", BoardQueryError("WMI classes failed: " + ", ".join(r.get("failed", []))))
+    if board_info.get("status") == "loading":
+        board_info = {"status": "error"}
+
+
 # ---------------------------------------------------------------- main sampler
 def sampler():
     """Keep sampling even if one pass fails; log the failure."""
@@ -765,6 +879,7 @@ def _sampler():
                     "down": down_total, "up": up_total, "ifaces": ifaces,
                     "speed": dict(speed_state)},
             "power": power,
+            "mobo": board_info,
             "issues": {"active": active, "recent": list(issue_log)[:45] + list(power_log)[:45],
                        "events": events_state["items"]},
         }
@@ -927,7 +1042,8 @@ if __name__ == "__main__":
         log.error("port %d already in use, another server is running (%s); exiting", PORT, e)
         raise SystemExit(1)
     check_last_shutdown()
-    for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, events_loop, speed_loop, ups_loop, sampler):
+    for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, events_loop, speed_loop, ups_loop, board_loop,
+               sampler):
         threading.Thread(target=fn, daemon=True).start()
     print(f"PC monitor running at http://{HOST}:{PORT}  (Ctrl+C to stop)")
     httpd.serve_forever()

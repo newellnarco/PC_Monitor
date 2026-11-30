@@ -3592,3 +3592,25 @@ change what it checks (`edited`, `ready_for_review`).
   the window at full-screen size.
 - A card is never smaller than its content: width at least `CARD_W`, a chosen height is a
   minimum, and only the graph card has a fixed height (at least `TEMP_MIN_H`).
+
+### `process` (addition, 2026-11-30, PCM-PROC-004)
+- In a folder another session may share, read `git diff` for hunks you didn't write before
+  staging; parallel work belongs in its own worktree.
+
+### `ci-check-accuracy` (addition, 2026-11-30, PCM-CICHECK-005)
+- A test expects the specific error type the code raises, never `pytest.raises(Exception)`,
+  which also passes on a missing function or a typo. Tests written first must all fail first.
+
+### Personal data on the dashboard (added 2026-11-30, F17)
+- Identifiers of this PC or its owner (serial numbers and similar) are masked on the page by
+  default with an explicit reveal, never saved revealed, and never written to `debug.log`,
+  `last_sample.json` or `settings.json`. Error messages about reading them hold no output.
+
+### `read-status` (added 2026-11-30, PCM-READ-001)
+- A read from Windows, a tool or a file that failed, or only partly worked, is never reported
+  as a clean answer. Keep "nothing there" and "could not read" apart: name what failed
+  (`status: "partial"`, `failed: [...]`, or an error), keep what was read, and retry.
+- Don't silence errors around a query whose result is published; catch each part and report it.
+
+### `layout-interaction` (addition, 2026-11-30, PCM-LAYOUT-008)
+- A control that re-renders itself (Show/Hide) keeps keyboard focus on its replacement.

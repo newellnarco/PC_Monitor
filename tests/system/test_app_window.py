@@ -106,8 +106,18 @@ def app_window(tmp_path_factory):
 def page(app_window):
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
-        b = p.chromium.connect_over_cdp(f"http://127.0.0.1:{CDP}")
-        pg = next(pg for ctx in b.contexts for pg in ctx.pages if f":{PORT}/" in pg.url)
+        # The DevTools target can be listed before Playwright sees it as a page (CI, PCM-ISO-007),
+        # so look for it again, with a deadline, instead of once.
+        b, pg, end = None, None, time.time() + 20
+        while pg is None:
+            b = p.chromium.connect_over_cdp(f"http://127.0.0.1:{CDP}")
+            pg = next((pg for ctx in b.contexts for pg in ctx.pages if f":{PORT}/" in pg.url), None)
+            if pg is None:
+                urls = [pg.url for ctx in b.contexts for pg in ctx.pages]
+                b.close()
+                if time.time() > end:
+                    pytest.fail(f"no page for port {PORT} over DevTools within 20 s; pages: {urls}")
+                time.sleep(0.5)
         pg.wait_for_function(LIVE, timeout=30000)
         pg.wait_for_function("!!api()", timeout=15000)       # the real pywebview bridge is ready
         # the window has fitted its cards once the board's size stops changing

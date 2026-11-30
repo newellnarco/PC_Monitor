@@ -345,3 +345,89 @@ isn't checked against the fleet's copy automatically (CI here can't read the oth
   into Hot spot. The footer line "VRAM x of y GB · fan duty n%" is removed: VRAM is in the
   tile and fan speed is in the Fan tile and on the Fans card. The VRAM bar stays. Test:
   `test_video_card_vram_tile` with the widest values (24.0/24.0 GB, 212 °F, 3500 RPM).
+
+## F17. Motherboard card (added 2026-11-30)
+
+The person asked for a card with the motherboard's details. Design, written before the code:
+
+**What it shows.** Board maker, model and version (revision); the board serial number;
+BIOS vendor, version and release date; system maker and model; and the case type. On this PC
+Windows reports, for example, an MSI "MPG B560I GAMING EDGE WIFI (MS-7D19)" board, version 1.0,
+American Megatrends BIOS 1.90 from 2024-07-06, and a "Desktop" case.
+
+**Where it comes from.** One PowerShell `Get-CimInstance` query (about 25 ms) of
+`Win32_BaseBoard` (Manufacturer, Product, Version, SerialNumber), `Win32_BIOS` (Manufacturer,
+SMBIOSBIOSVersion, ReleaseDate as a UTC `yyyy-MM-dd` date), `Win32_ComputerSystem`
+(Manufacturer, Model) and `Win32_SystemEnclosure` (ChassisTypes), returned as one JSON object.
+The board's form factor (ATX, Micro-ATX, Mini-ITX) is **not reported by Windows**: SMBIOS has
+no such field that Windows exposes, so the card shows the case type from `ChassisTypes`
+(SMBIOS chassis codes, for example 3 = Desktop, 7 = Tower, 10 = Notebook) and does not guess
+a form factor from the model name.
+
+**Read once.** This data does not change while Windows runs, so `server.py` reads it once,
+in its own thread (`board_loop`) at server start, never in the 1 s sampler. If the query fails
+(non-zero exit, timeout after 30 s, not JSON) it tries again 30 s later, at most 3 times in
+all, then stays in the error state until the server restarts. Each failure goes to debug.log
+through `log_failure` with a generic message that never contains the query's output (which
+holds the serial number).
+
+**Cleaning (`parse_board`).** Every field must be a string (explicit type check, so a number,
+bool, list or null becomes "not reported"). Strings are trimmed and capped at 100 characters.
+Vendor placeholder strings are treated as not reported, case-insensitively: "Default string",
+"To be filled by O.E.M.", "System Serial Number", "Base Board Serial Number", "System Product
+Name", "System Manufacturer", "System Version", "Not Applicable", "Not Specified", "None",
+"N/A", "O.E.M.", "Chassis Serial Number", "Serial Number", "123456789", "0", "Invalid" and
+"x.x". The BIOS date must look like `yyyy-mm-dd`. The case type is the name of the first known
+SMBIOS chassis code in the list (ints only, bools rejected); an unknown code shows as
+"type N"; codes 1 and 2 (Other, Unknown) and an empty list mean not reported.
+
+**API.** `/api/now` gains `mobo`: `{"status": "loading"}` until the read finishes, then
+`{"status": "ok", "board_maker", "board_model", "board_version", "serial", "bios_vendor",
+"bios_version", "bios_date", "system_maker", "system_model", "chassis"}` (each a string or
+null), or `{"status": "error"}` after the last try failed. The object is swapped in whole, so
+a snapshot never holds half a result. The card id is `mobo` (`#board` is already the cards'
+container), added to `CARD_IDS` so it can be hidden, moved, resized and saved like the others.
+
+**Card.** Title "Motherboard". A two-column list of label
+and value; long values wrap instead of being cut off, so the card stays at least `CARD_W` wide,
+grows to fit, and follows the F11 rules (Hide button in Edit mode, move, resize, a chosen height
+is a minimum). Rows whose value is not reported are left out. States, each with its own text:
+- no `mobo` in the snapshot (an older server) or `loading`: "Reading motherboard details…"
+- `error`: "Windows did not return motherboard details (the WMI query failed)."
+- `ok` with nothing reported: "Windows reports no motherboard details for this PC."
+
+**Serial number privacy.** The serial identifies this one PC, and the dashboard is easy to
+screenshot and share, so it is **masked by default**: eight dots then its last four
+characters (all dots if it is four characters or fewer), with a "Show" button that reveals it
+and turns into "Hide". The choice is not saved: every page load starts masked. The page only
+re-renders the card when its content changes, so the button is not replaced while it is being
+clicked. The server is already bound to 127.0.0.1, and the serial is never written to
+debug.log, `last_sample.json` or `settings.json`.
+
+Tests:
+- Unit `tests/unit/test_board.py`: placeholders, non-strings, trimming and length cap, BIOS
+  date format, chassis codes (known, unknown, bool, empty, Other/Unknown, not a list),
+  `read_board` with a fake runner (good JSON, non-zero exit, not JSON, not an object, timeout),
+  `board_loop` (stops after the first success, error after 3 failures with 2 waits, never logs
+  the query output), and `mobo` accepted as a card id in hidden and layout settings.
+- Integration `test_sampler.py`: the snapshot carries `mobo` (`loading` while no read ran).
+  `tests/integration/test_board_wmi.py`: the real PowerShell query on Windows returns an `ok`
+  result whose fields are strings or null, within its deadline.
+- System `test_dashboard.py`: the card renders in every mode (`CARDS`); it appears in the
+  card-shrinking and tiny-saved-layout tests; `test_board_card_masks_serial_until_shown`
+  (masked, Show reveals, Hide masks, stays masked across updates, long values wrap without
+  overflow); `test_board_card_states` (missing, loading, error, nothing reported); and `mobo`
+  in `test_page_goes_live_when_a_reading_is_missing`.
+Not yet covered: the retry timing against a real failing WMI service.
+- 2026-11-30 (F17, PR #5 review): **partial reads.** Each WMI class is queried on its own and a
+  class that fails is named in `failed`; `read_board` then returns `status: "partial"` with
+  everything that was read. `board_loop` shows a partial result at once, retries it (3 tries,
+  30 s apart), keeps it if the last try is no better, and never replaces it with a later
+  failure; only nothing at all after 3 tries is `error`. The card shows a partial result's rows
+  plus "Some details could not be read from Windows (class names)". A missing enclosure no
+  longer reads as chassis code 0. Show/Hide keeps keyboard focus on the serial button. The real
+  WMI test is opt-in (`PC_MONITOR_WMI_TEST=1`), so CI's suite doesn't depend on the runner's
+  firmware; in CI it is **Not yet covered**. Tests: the partial-result unit tests in
+  `tests/unit/test_board.py`, `test_board_card_partial_result_shows_what_was_read`, and the
+  keyboard and reveal-then-reload steps in `test_board_card_masks_serial_until_shown` (ledger
+  PCM-READ-001, PCM-LAYOUT-008, PCM-CICHECK-006, PCM-ISO-007).
