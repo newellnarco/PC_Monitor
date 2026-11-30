@@ -1039,7 +1039,24 @@ def test_gpu_presets_and_manual_controls(open_page):
     assert page.text_content("#gpupreset") == "Custom" and page.is_enabled("#gApply")
     page.click("#gApply")
     page.wait_for_timeout(300)
-    assert posts[-1] == ("gpu", {"power_w": 320, "clock_cap": 1700, "fan": {"mode": "auto"}})
+    assert posts[-1] == ("gpu", {"power_w": 320, "clock_cap": 1700,
+                                 "fan": GPU_READY["presets"]["silent"]["fan"]})   # Silent's quiet curve
+    assert page.input_value("#gFanMode") == "quiet" and not page.is_visible("#gFan")
+    page.select_option("#gFanMode", "fixed")
+    assert page.is_visible("#gFan")
+    page.fill("#gFan", "45")
+    page.locator("#gFan").dispatch_event("input")
+    page.click("#gApply")
+    page.wait_for_timeout(300)
+    assert posts[-1][1]["fan"] == {"mode": "fixed", "pct": 45}
+
+
+def test_gpu_card_shows_fan_state_and_heat_override(open_page):
+    state = dict(GPU_READY, fans={"mode": "curve", "pct": 100, "hot": True, "error": None,
+                                  "coolers": [{"id": 1, "rpm": 2900, "level": 100, "min": 30, "max": 100, "manual": True}]})
+    page = open_page(setup=_gpu_routes(state, []))
+    page.wait_for_function("document.getElementById('gfans').textContent.includes('rpm')", timeout=15000)
+    assert "GPU hot" in page.text_content("#gfans") and "2900 rpm" in page.text_content("#gfans")
 
 
 def test_gpu_tweak_conflict_and_setup_states(open_page):

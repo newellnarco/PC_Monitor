@@ -298,6 +298,27 @@ def gpu_loop():
         time.sleep(3)
 
 
+def start_fan_control():
+    """Fan control (DESIGN.md F20 step 2): only with NVAPI (Windows, NVIDIA driver)."""
+    if os.name != "nt":
+        return
+    import atexit
+
+    from gpu_fans import FanLoop, Nvapi
+
+    def gpu_temp():
+        d = gpu_state["data"]
+        return d["temp"] if d and time.time() - gpu_state["at"] < 5 else None
+    try:
+        os.makedirs(os.path.dirname(gpu.heartbeat_file), exist_ok=True)
+    except OSError:
+        pass
+    gpu.fans = FanLoop(Nvapi, gpu.fan_setting, gpu_temp, gpu.heartbeat_file,
+                       log=lambda m: log.info("fans: %s", m))
+    atexit.register(gpu.fans.restore_auto)
+    threading.Thread(target=gpu.fans.run, daemon=True).start()
+
+
 # ------------------------------------------------------------- internet thread
 net_state = {"online": None, "latency_ms": None, "at": 0.0}
 
@@ -1167,6 +1188,10 @@ if __name__ == "__main__":
     except Exception as e:
         log_failure("orphan cleanup", e)
     check_last_shutdown()
+    try:
+        start_fan_control()
+    except Exception as e:
+        log_failure("fan control", e)
     for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, events_loop, speed_loop, ups_loop, board_loop,
                sampler):
         threading.Thread(target=fn, daemon=True).start()

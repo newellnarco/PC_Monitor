@@ -99,7 +99,8 @@
   .gctl { display:grid; grid-template-columns:max-content minmax(0,1fr) 62px; gap:4px 8px;
           align-items:center; font-size:13px; }
   .gctl label { color:var(--dim); }
-  .gctl input[type=range] { width:100%; min-width:0; }
+  .gctl input[type=range], .gctl select { width:100%; min-width:0; }
+  .gctl select { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:5px; font:inherit; }
   .gctl output { text-align:right; }
   .gmsg { font-size:12px; margin-top:6px; overflow-wrap:anywhere; }
   .gmsg.warn { color:var(--warn); } .gmsg.bad { color:var(--bad); }
@@ -232,9 +233,11 @@
     <div class="gctl">
       <label for="gPower">Power limit</label><input type="range" id="gPower" step="5"><output id="gPowerV"></output>
       <label for="gClock">Clock cap</label><input type="range" id="gClock" step="5"><output id="gClockV"></output>
-      <label>Fans</label><span class="sub" style="margin:0">driver auto (fan control is next)</span><span></span>
+      <label for="gFanMode">Fans</label><select id="gFanMode"><option value="auto">Driver auto</option><option value="quiet">Quiet curve</option><option value="cool">Cool curve</option><option value="fixed">Fixed speed</option></select><span></span>
+      <label for="gFan">Fan speed</label><input type="range" id="gFan" min="30" max="100" step="5" value="50"><output id="gFanV"></output>
     </div>
     <div class="presets"><button class="chip" id="gApply" disabled>Apply</button><button class="chip" id="gSetup" style="display:none">Enable GPU controls</button></div>
+    <div class="sub" id="gfans"></div>
     <div id="gmsgs"></div>
   </div></section>
   <section class="card" data-card="mobo"><h2><span class="t">Motherboard</span><span class="x"></span></h2><div id="mobo"></div></section>
@@ -821,9 +824,17 @@ function renderGpuCtl() {
     p.min = g.limits.power_min; p.max = g.limits.power_max;
     p.value = r.power_w === 'default' || r.power_w == null ? g.limits.power_default : r.power_w;
     c.min = 0; c.max = g.limits.clock_max; c.value = r.clock_cap || 0;
+    $('gFanMode').value = fanChoice(r.fan, g);
+    if (r.fan && r.fan.mode === 'fixed') $('gFan').value = r.fan.pct;
   }
+  $('gFanV').textContent = $('gFan').value + ' %';
+  $('gFan').closest('.gctl').querySelectorAll('[for=gFan], #gFan, #gFanV').forEach(e => e.style.visibility = $('gFanMode').value === 'fixed' ? '' : 'hidden');
+  const f = g && g.fans;
+  $('gfans').textContent = !f ? '' : f.error ? 'Fan control: ' + f.error :
+    (f.hot ? 'GPU hot: fans at 100 % · ' : '') + (f.coolers || []).map(c => 'fan ' + c.id + ' ' + c.level + ' % ' + c.rpm + ' rpm').join(' · ') +
+    (f.pct == null ? ' (driver auto)' : '');
   $('gPowerV').textContent = $('gPower').value + ' W'; $('gClockV').textContent = gClockText($('gClock').value);
-  for (const el of [$('gPower'), $('gClock')]) el.disabled = !ready;
+  for (const el of [$('gPower'), $('gClock'), $('gFanMode'), $('gFan')]) el.disabled = !ready;
   $('gApply').disabled = !(ready && gpuEdited);
   $('gSetup').style.display = g && g.available && !g.helper_ready ? '' : 'none';
   let m = '';
@@ -834,9 +845,20 @@ function renderGpuCtl() {
   if (g && g.result && !g.result.ok && g.result.error) m += gpuMsg('bad', 'Last change failed: ' + g.result.error);
   $('gmsgs').innerHTML = m;
 }
+// the fan choices the manual controls offer: driver auto, the two preset curves, or a fixed %
+function fanChoice(fan, g) {
+  if (!fan || fan.mode === 'auto') return 'auto';
+  if (fan.mode === 'fixed') return 'fixed';
+  return JSON.stringify(fan.curve) === JSON.stringify(g.presets.silent.fan.curve) ? 'quiet' : 'cool';
+}
+function fanFromControls(g) {
+  const m = $('gFanMode').value;
+  return m === 'fixed' ? {mode: 'fixed', pct: +$('gFan').value} : m === 'quiet' ? g.presets.silent.fan
+       : m === 'cool' ? g.presets.performance.fan : {mode: 'auto'};
+}
 function presetTitle(p, g) {
   const w = p.power_w === 'default' ? g.limits.power_default : p.power_w;
-  return w + ' W, clock cap ' + gClockText(p.clock_cap || 0) + ', fans ' + (p.fan.mode === 'auto' ? 'auto' : 'curve');
+  return w + ' W, clock cap ' + gClockText(p.clock_cap || 0) + ', fans ' + {auto:'driver auto', quiet:'quiet curve', cool:'cool curve', fixed:'fixed'}[fanChoice(p.fan, g)];
 }
 async function loadGpu() {
   try {
@@ -851,9 +873,9 @@ async function postGpu(path, body) {
   gpuEdited = false; setTimeout(loadGpu, 1500);
 }
 $('gpresets').onclick = e => { const b = e.target.closest('[data-preset]'); if (b && !b.disabled) postGpu('/api/gpu', {preset: b.dataset.preset}); };
-for (const el of [$('gPower'), $('gClock')]) el.oninput = () => { gpuEdited = true; renderGpuCtl(); };
+for (const el of [$('gPower'), $('gClock'), $('gFanMode'), $('gFan')]) el.oninput = () => { gpuEdited = true; renderGpuCtl(); };
 $('gApply').onclick = () => postGpu('/api/gpu', {power_w: +$('gPower').value,
-  clock_cap: +$('gClock').value >= 1000 ? +$('gClock').value : null, fan: {mode: 'auto'}});
+  clock_cap: +$('gClock').value >= 1000 ? +$('gClock').value : null, fan: fanFromControls(gpu)});
 $('gSetup').onclick = () => postGpu('/api/gpu/setup');
 const postSettings = body => fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
 // one "read every" selector on each temperature card, all the same setting (DESIGN.md F18)

@@ -30,6 +30,9 @@ class GpuService:
         self.result_file = os.path.join(data_dir, "gpu_result.json")
         self.helper, self.run = helper, run
         self.processes = processes or self._process_names
+        self.heartbeat_file = os.path.join(data_dir, "fan_heartbeat.json")
+        self._tweak_checked, self._tweak_running = 0.0, False
+        self.fans = None                # FanLoop, when fan control runs (Windows + NVIDIA)
 
     @staticmethod
     def _process_names():
@@ -78,8 +81,27 @@ class GpuService:
               "conflict": g.gputweak_conflict(self.processes(), gt not in (None, "Disabled")),
               "presets": {k: g.PRESETS[k] for k in g.PRESET_ORDER},
               "request": request, "result": result,
-              "performance_warning": g.performance_warning(power_log, time.time())}
+              "performance_warning": g.performance_warning(power_log, time.time()),
+              "fans": self.fans.state if self.fans else None}
         return st
+
+    def fan_setting(self):
+        """The fan setting the fan loop follows: from the saved request (a preset's fans or
+        the manual ones), or None (driver auto) when there is none, it is invalid, or GPU
+        Tweak II is running (two programs must not fight over the fans)."""
+        req = self._read_json(self.request_file)
+        if not isinstance(req, dict):
+            return None
+        fan = g.PRESETS.get(req.get("preset"), {}).get("fan") if "preset" in req else req.get("fan")
+        try:
+            fan = g.validate_fan(fan)
+        except g.Invalid:
+            return None
+        now = time.time()
+        if now - self._tweak_checked > 10:
+            self._tweak_running = g.gputweak_conflict(self.processes(), False)["gputweak_running"]
+            self._tweak_checked = now
+        return None if self._tweak_running else fan
 
     def apply(self, body):
         """Validate, save the request and start the helper. Returns (status, payload)."""

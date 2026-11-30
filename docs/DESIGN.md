@@ -671,3 +671,21 @@ Tests:
   no-NVIDIA state.
 Not yet covered: real `nvidia-smi` and NVAPI writes (CI runners have no NVIDIA GPU); checked by
 hand on the Office PC at switch-over.
+- 2026-11-30 (F20, step 2 built in the same PR, since the drafts queue anyway and rule 8
+  says to fold): **fans.** `gpu_fans.py` wraps the three NVAPI fan calls and runs `FanLoop`
+  in the server: every second it applies `fan_target` (floor 30 %, curve, heat override at
+  80 °C until below 75 °C, 100 % with no temperature) for the saved request's fan setting,
+  writes `fan_heartbeat.json` while fans are manual, and puts them on driver auto when it
+  stops, after three failures in a row (then retries every 30 s), when GPU Tweak II is
+  running, and once at start (an earlier server may have been killed mid-curve). The setup
+  also registers "PC Monitor GPU watchdog" (every minute, `gpu_helper.py watchdog`): fans
+  manual and heartbeat older than 15 s, so driver auto. The card offers Driver auto, Quiet
+  curve (Silent's), Cool curve (Performance's) and Fixed speed (30 to 100 %), and shows each
+  fan's level and rpm and "GPU hot" during the override. A 4-point curve editor is left for
+  later (the API already accepts any valid curve). Whether NVAPI fan writes work from the
+  non-elevated server is checked at switch-over; if not, the card shows the NVAPI error and
+  fans stay on driver auto.
+  Tests: `tests/integration/test_fan_loop.py` (curve and heartbeat, auto written once then only
+  when needed, floor, no temperature, auto on stop, auto after three failures, watchdog rules
+  and the helper's watchdog), system `test_gpu_presets_and_manual_controls` (fan choices) and
+  `test_gpu_card_shows_fan_state_and_heat_override`. Not yet covered: real NVAPI writes.

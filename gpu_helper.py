@@ -1,7 +1,8 @@
 """Elevated GPU helper (DESIGN.md F20). Run by the scheduled task "PC Monitor GPU" from
 the copy installed in Program Files (only administrators can change it).
 
-    gpu_helper.py apply   apply the saved request (server asked, or at logon)
+    gpu_helper.py apply      apply the saved request (server asked, or at logon)
+    gpu_helper.py watchdog   every minute: fans manual but the server stopped -> driver auto
 
 It trusts nothing in the request: it reads the card's limits itself, validates the
 request with gpu_control.validate and runs nvidia-smi with fixed argument lists only.
@@ -18,6 +19,7 @@ import gpu_control as g  # noqa: E402
 DATA_DIR = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "PC Monitor")
 REQUEST_FILE = os.path.join(DATA_DIR, "gpu_request.json")
 RESULT_FILE = os.path.join(DATA_DIR, "gpu_result.json")
+HEARTBEAT_FILE = os.path.join(DATA_DIR, "fan_heartbeat.json")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LIMIT_FIELDS = "power.min_limit,power.max_limit,power.default_limit,clocks.max.graphics"
 
@@ -55,7 +57,30 @@ def apply(request, run=run):
     return res
 
 
+def watchdog(api_factory=None, heartbeat_file=HEARTBEAT_FILE, now=None):
+    """Put the fans back on driver auto if they are manual and the server's heartbeat is
+    stale (the server was killed while it was driving them). Returns True if it did."""
+    import gpu_fans
+    api = (api_factory or gpu_fans.Nvapi)()
+    manual = any(c["manual"] for c in api.status())
+    try:
+        with open(heartbeat_file, encoding="utf-8") as f:
+            beat = json.load(f)
+    except (OSError, ValueError):
+        beat = None
+    if gpu_fans.watchdog_due(beat, time.time() if now is None else now, manual):
+        api.set_level(None)
+        return True
+    return False
+
+
 def main(argv):
+    if argv[1:] == ["watchdog"]:
+        try:
+            watchdog()
+        except OSError:
+            return 1                    # no NVIDIA GPU / NVAPI: nothing to guard
+        return 0
     if argv[1:] != ["apply"]:
         print(__doc__)
         return 2
