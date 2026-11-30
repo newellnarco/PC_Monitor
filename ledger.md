@@ -526,3 +526,39 @@ INPUT = `input-validation`.
   `PC_MONITOR_DEBUG_PORT` (unset in normal use), and the test uses that.
 - **Prevention:** the real-window tests themselves, now in CI.
 - **Lesson:** hook into the tool's own setting, not an environment variable it may override.
+
+## 2026-11-30: PCM-PROC-003 — two sessions edited the same checkout at once
+- **Family:** `process`
+- **Discovered:** 2026-11-30, while building the Motherboard card (F17) in `C:\Github\PC_Monitor`.
+- **Symptom:** `git diff` showed changes I hadn't made (the PCM-LAYOUT-004 "dropped card snaps
+  back" fix in `index.html`, `test_app_window.py` and `test_dashboard.py`), in a checkout that
+  was on my branch `feat/motherboard-card`. Staging whole files would have put another
+  session's half-finished fix into this PR.
+- **Root cause:** a second session started work in the same folder instead of its own worktree.
+- **Fix:** flagged it; the other session moved to its own worktree
+  (`C:\Github\PC_Monitor-wt\layout`) and took its changes with it. This PR's files were checked
+  hunk by hunk before staging.
+- **Prevention:** process rule (`best_practices.md` `process`): before committing in a shared
+  folder, read `git diff` for hunks you didn't write; parallel work goes in its own worktree.
+- **Lesson:** "stage by name" (PCM-GIT-001) is not enough when someone else edits the same file.
+
+## 2026-11-30: PCM-CICHECK-005 — new failure tests passed before the code existed
+- **Family:** `ci-check-accuracy` (a check that lets bad code through)
+- **Discovered:** 2026-11-30, writing F17's tests first: 5 of `test_read_board_failures_raise_without_the_output`
+  passed with no `read_board` at all, because `pytest.raises(Exception)` also caught the
+  `AttributeError` of the missing function.
+- **Fix:** `read_board` raises its own `BoardQueryError`, and the tests expect exactly that type.
+  After the change every new test failed before the code was written, as test-first requires.
+- **Prevention:** `tests/unit/test_board.py` (now fails without the code); `best_practices.md`
+  rule below: never `pytest.raises(Exception)`.
+- **Lesson:** when writing tests first, check they all fail for the right reason.
+
+## 2026-11-30: PCM-ISO-005 — sampler integration test is timing-sensitive (open)
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, local run while building F17: `test_sampler_snapshot_and_issues`
+  failed once in three runs with no `net_offline` issue; the next two runs passed. Not caused by
+  F17 (the board read isn't started in that test).
+- **Root cause (suspected, not confirmed):** the test samples for a fixed 7.5 s and expects an
+  issue that needs 5 s of hold time, so a slow first sampler pass leaves too little margin.
+- **Status:** open, recorded so a repeat in CI is recognised. The fix is to wait for the
+  condition with a deadline instead of a fixed run time (the `test-isolation` rule).

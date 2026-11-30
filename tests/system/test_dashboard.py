@@ -19,7 +19,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PORT = int(os.environ.get("PC_MONITOR_PORT", 8765))   # set to test beside a running install
 BASE = f"http://127.0.0.1:{PORT}"
-CARDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "temps")
+CARDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo", "temps")
 
 FAKE_PYWEBVIEW = """
 window.__calls = [];
@@ -220,13 +220,14 @@ def test_page_recovers_when_its_main_script_never_arrives(browser, server, mode)
     assert _wait_for_log(server, "main script had not started"), _log_text(server)
 
 
-@pytest.mark.parametrize("missing", ["gpu", "mem", "ups", "lhm"])
+@pytest.mark.parametrize("missing", ["gpu", "mem", "ups", "lhm", "mobo"])
 def test_page_goes_live_when_a_reading_is_missing(open_page, missing):
     """No NVIDIA card, no UPS, no LibreHardwareMonitor, or a server without the
     Memory section must not stop the page from rendering."""
     change = {"gpu": lambda d: d.update(gpu=None), "mem": lambda d: d.pop("mem", None),
               "ups": lambda d: d["power"].update(ups=None),
-              "lhm": lambda d: d.update(lhm=False, fans=[], extra_temps=[])}[missing]
+              "lhm": lambda d: d.update(lhm=False, fans=[], extra_temps=[]),
+              "mobo": lambda d: d.pop("mobo", None)}[missing]
 
     def alter(route):
         resp = route.fetch()
@@ -481,14 +482,14 @@ NO_OVERFLOW = """() => {
   return bad;
 }"""
 TINY = {cid: {"x": i * 160, "y": 0, "w": 150, "h": 40} for i, cid in enumerate(
-    ("issues", "power", "net", "cpu", "gpu", "mem", "fans"))}
+    ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo"))}
 TINY["temps"] = {"x": 0, "y": 400, "w": 150, "h": 60}
 
 
 def test_cards_never_get_smaller_than_their_content(open_page, restore_settings):
     page = open_page(app=True)
     page.click("#bEdit")
-    for cid in ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "temps"):
+    for cid in CARDS:
         _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), -250, -250)
     page.wait_for_function(NO_OVERFLOW.replace('return bad;', 'return bad.length === 0;'), timeout=10000)
     assert page.evaluate(NO_OVERFLOW) == []
@@ -530,3 +531,76 @@ def test_graph_card_resizes(open_page, restore_settings):
     _drag(page, corner, 0, -60)
     t1 = page.locator('[data-card="temps"]').bounding_box()
     assert t1["height"] < t0["height"], f"{t0} -> {t1}"
+
+
+# ---- F17 motherboard card: read once, serial masked until the person asks to see it
+BOARD = {"status": "ok", "board_maker": "Micro-Star International Co., Ltd.",
+         "board_model": "MPG B560I GAMING EDGE WIFI (MS-7D19) WITH A VERY LONG TEST MODEL NAME THAT MUST WRAP",
+         "board_version": "1.0", "serial": "TESTSERIAL0000XYZ9",
+         "bios_vendor": "American Megatrends International, LLC.", "bios_version": "1.90",
+         "bios_date": "2024-07-06", "system_maker": "Micro-Star International Co., Ltd.",
+         "system_model": "MS-7D19", "chassis": "Desktop"}
+
+
+def _with_board(board):
+    def alter(route):
+        try:
+            resp = route.fetch()
+        except Exception:          # the page closed while this request was in flight
+            return
+        data = json.loads(resp.text())
+        if data:
+            if board is None:
+                data.pop("mobo", None)
+            else:
+                data["mobo"] = board
+        route.fulfill(response=resp, body=json.dumps(data))
+    return lambda page: page.route(BASE + "/api/now", alter)
+
+
+def _next_update(page):
+    """Wait (with a deadline) for the page to apply one more /api/now update."""
+    before = page.text_content("#status")
+    page.wait_for_function(f"document.getElementById('status').textContent !== {json.dumps(before)}",
+                           timeout=10000)
+
+
+@pytest.mark.parametrize("mode", ["browser", "app-window"])
+def test_board_card_masks_serial_until_shown(open_page, mode):
+    page = open_page(app=MODES[mode][0], setup=_with_board(BOARD))
+    card = page.locator('[data-card="mobo"]')
+    page.wait_for_function("document.getElementById('mobo').textContent.includes('B560I')", timeout=10000)
+    text = card.inner_text()
+    for want in ("Micro-Star", "1.0", "American Megatrends", "1.90", "2024-07-06", "MS-7D19", "Desktop"):
+        assert want in text, (want, text)
+    assert "TESTSERIAL" not in text and "XYZ9" in text      # masked: only the last four show
+    _next_update(page)
+    assert "TESTSERIAL" not in card.inner_text()             # still masked after an update
+
+    page.click("#bSerial")
+    assert "TESTSERIAL0000XYZ9" in card.inner_text()
+    _next_update(page)
+    assert "TESTSERIAL0000XYZ9" in card.inner_text()         # stays shown across updates
+    page.click("#bSerial")
+    assert "TESTSERIAL" not in card.inner_text()
+
+    # long values wrap: nothing cut off or scrolling, and the card keeps its width
+    assert page.evaluate(NO_OVERFLOW) == []
+    assert card.bounding_box()["width"] >= 300
+    page.reload()
+    wait_live(page, open_page.errors)
+    page.wait_for_function("document.getElementById('mobo').textContent.includes('XYZ9')", timeout=10000)
+    assert "TESTSERIAL" not in card.inner_text()             # every load starts masked
+
+
+@pytest.mark.parametrize("board, want", [
+    (None, "Reading motherboard details"),                   # an older server: no mobo at all
+    ({"status": "loading"}, "Reading motherboard details"),
+    ({"status": "error"}, "Windows did not return motherboard details"),
+    ({"status": "ok", **{k: None for k in BOARD if k != "status"}}, "Windows reports no motherboard details"),
+])
+def test_board_card_states(open_page, board, want):
+    page = open_page(setup=_with_board(board))
+    page.wait_for_function(f"document.getElementById('mobo').textContent.includes({json.dumps(want)})",
+                           timeout=10000)
+    assert page.locator("#bSerial").count() == 0

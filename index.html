@@ -149,6 +149,13 @@
   td.r { text-align:right; white-space:nowrap; padding-left:10px; }
   td .dot { display:inline-block; margin-right:7px; width:8px; height:8px; }
   .note { color:var(--dim); font-size:12px; margin-top:6px; }
+  /* Motherboard card: label / value rows; long values wrap rather than being cut off */
+  .kv { display:grid; grid-template-columns:max-content minmax(0,1fr); font-size:13px; margin:0; }
+  .kv dt, .kv dd { margin:0; padding:3px 0; border-top:1px solid var(--line); }
+  .kv dt { color:var(--dim); padding-right:10px; }
+  .kv dd { text-align:right; overflow-wrap:anywhere; }
+  .kv dt:first-child, .kv dt:first-child + dd { border-top:0; }
+  .kv .chip { font-size:11px; padding:0 8px; margin-left:6px; }
   .issue { display:flex; gap:8px; align-items:baseline; padding:3px 0; border-top:1px solid var(--line); }
   .issue:first-child { border-top:0; }
   .issue .dot { width:8px; height:8px; align-self:center; }
@@ -201,6 +208,7 @@
   <section class="card" data-card="gpu"><h2><span class="t">Video card</span><span class="x" id="gpuname"></span></h2><div id="gpu"></div></section>
   <section class="card" data-card="mem"><h2><span class="t">Memory</span><span class="x">top <select id="topprocs" title="How many processes to list"></select> by RAM</span></h2><div id="mem"></div></section>
   <section class="card" data-card="fans"><h2><span class="t">Fans</span><span class="x"></span></h2><div id="fans"></div></section>
+  <section class="card" data-card="mobo"><h2><span class="t">Motherboard</span><span class="x"></span></h2><div id="mobo"></div></section>
   <section class="card" data-card="temps" id="tempcard">
    <h2><span class="t">Temperature — last hour</span><span class="x"><span id="span"></span> · read every <select id="interval" title="How often temperatures are read"></select></span></h2>
    <div class="legend" id="legend"></div>
@@ -215,7 +223,7 @@ const SERIES = [
   {key:'cpu',  label:'CPU package',       color:'#58a6ff'},
   {key:'zone', label:'Motherboard', color:'#a78bfa'},
 ];
-const CARD_NAMES = {issues:'Events', power:'Power', net:'Network', cpu:'CPU', gpu:'Video card', mem:'Memory', fans:'Fans', temps:'Temperature graph'};
+const CARD_NAMES = {issues:'Events', power:'Power', net:'Network', cpu:'CPU', gpu:'Video card', mem:'Memory', fans:'Fans', mobo:'Motherboard', temps:'Temperature graph'};
 const CARD_W = 300, GAP = 8, PAD = 14, TEMP_MIN_H = 240;      // fixed card width, column gap, page padding (px)
 const WINDOW = 3600;
 const hist = {t:[], gpu:[], cpu:[], zone:[]};
@@ -369,6 +377,31 @@ function render(d) {
     f += `<div class="note">LibreHardwareMonitor is connected but reports no CPU or case fan sensors for this motherboard.</div>`;
   if (!d.lhm) f += `<div class="note">CPU and case fan RPM (and CPU temperature) aren't exposed by Windows itself. Run LibreHardwareMonitor with its web server on port 8085 and they appear here automatically.</div>`;
   $('fans').innerHTML = f;
+
+  lastMobo = d.mobo;
+  renderMobo();
+}
+
+// Motherboard (F17): read once by the server. The serial number identifies this PC, so it
+// is masked until "Show" is pressed; that choice is never saved, so every load starts masked.
+let lastMobo = null, showSerial = false, moboHtml = '';
+const maskSerial = s => '••••••••' + (s.length > 4 ? s.slice(-4) : '');
+function renderMobo() {
+  const b = lastMobo, row = (k, v) => v ? `<dt>${k}</dt><dd>${v}</dd>` : '';
+  let h;
+  if (!b || b.status === 'loading') h = '<div class="note">Reading motherboard details…</div>';
+  else if (b.status !== 'ok') h = '<div class="note">Windows did not return motherboard details (the WMI query failed).</div>';
+  else {
+    const bios = [b.bios_version, b.bios_date].filter(Boolean).map(esc).join(' · ');
+    const sys = [b.system_maker, b.system_model].filter(Boolean).map(esc).join(' ');
+    const serial = b.serial && `<span id="serial">${esc(showSerial ? b.serial : maskSerial(b.serial))}</span>` +
+      `<button class="chip" id="bSerial" title="${showSerial ? 'Mask' : 'Reveal'} the board serial number">${showSerial ? 'Hide' : 'Show'}</button>`;
+    h = row('Maker', esc(b.board_maker)) + row('Model', esc(b.board_model)) + row('Version', esc(b.board_version)) +
+        row('Serial', serial) + row('BIOS', esc(b.bios_vendor)) + row('BIOS version', bios) +
+        row('System', sys) + row('Case', esc(b.chassis));
+    h = h ? `<dl class="kv">${h}</dl>` : '<div class="note">Windows reports no motherboard details for this PC.</div>';
+  }
+  if (h !== moboHtml) { moboHtml = h; $('mobo').innerHTML = h; }   // unchanged: keep the button under the pointer
 }
 
 // Full text of a past event on hover. The list is redrawn every second, so the
@@ -735,6 +768,10 @@ $('hiddenlist').onclick = e => {
   const b = e.target.closest('[data-id]'); if (!b) return;
   prefs.hidden = prefs.hidden.filter(id => id !== b.dataset.id); hiddenChanged();
 };
+$('mobo').addEventListener('click', e => {
+  if (!e.target.closest('#bSerial')) return;
+  showSerial = !showSerial; renderMobo(); layout();
+});
 // the Network card is re-rendered every second, so listen on its container
 $('net').addEventListener('click', async e => {
   if (!e.target.closest('#bSpeed')) return;
