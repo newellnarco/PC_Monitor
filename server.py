@@ -783,6 +783,25 @@ def board_loop(read=read_board, sleep=time.sleep):
 
 
 # ---------------------------------------------------------------- main sampler
+# All three temperature series start in the same history row (DESIGN.md F18, PCM-READ-003):
+# rows wait until LibreHardwareMonitor (CPU and board sensors) has answered once, or LHM_WAIT
+# seconds after start if it never does.
+LHM_WAIT = 30
+
+
+def history_ready(now, started, lhm_at):
+    return lhm_at > 0 or now - started >= LHM_WAIT
+
+
+def pick_board_temp(acpi, board, board_seen):
+    """The motherboard temperature: the board's own sensor (via LibreHardwareMonitor) when
+    there is one. Once it has been seen, a missing reading is a gap, never the ACPI thermal
+    zone, which is a different (often frozen) sensor and would put a step in the line."""
+    if board is not None:
+        return board
+    return None if board_seen else acpi
+
+
 def sampler():
     """Keep sampling even if one pass fails; log the failure."""
     while True:
@@ -810,6 +829,7 @@ def _sampler():
 
     psutil.cpu_percent(percpu=True)
     temps, temp_t, saved_t = {"gpu": None, "cpu": None, "zone": None}, 0.0, 0.0
+    started, board_seen = time.time(), False
     prev_io, prev_t = psutil.net_io_counters(pernic=True), time.time()
     next_tick = time.time() + INTERVAL
 
@@ -841,11 +861,11 @@ def _sampler():
         cpu_temp = lhm_state["cpu_temp"] if lhm_ok else None
 
         # Prefer the board's own "System" sensor over the (often frozen) ACPI zone
-        if lhm_ok:
-            board = next((x["value"] for x in lhm_state["temps"]
-                          if x["name"] == "System" and not x["cpu"]), None)
-            if board is not None:
-                zone = board
+        board = next((x["value"] for x in lhm_state["temps"]
+                      if x["name"] == "System" and not x["cpu"]), None) if lhm_ok else None
+        acpi_zone = zone                   # issue detection still checks whatever there is
+        zone = pick_board_temp(zone, board, board_seen)
+        board_seen = board_seen or board is not None
 
         # Fans
         fans = []
@@ -933,9 +953,10 @@ def _sampler():
         if mhz and base and mhz < base * 0.7 and usage > 60:
             found["cpu_throttle"] = ("CPU", "warn", "CPU clock held below base speed under load "
                                      f"({mhz / 1000:.2f} GHz) — possible throttling", 10)
-        if zone is not None and zone > TEMP_LIMIT_C:
+        board_alert = zone if zone is not None else acpi_zone     # safety: any reading counts
+        if board_alert is not None and board_alert > TEMP_LIMIT_C:
             found["board_temp"] = ("Motherboard", "warn",
-                                   f"Motherboard temperature high: {_fmt_f(zone)}", 3)
+                                   f"Motherboard temperature high: {_fmt_f(board_alert)}", 3)
         if not lhm_ok:
             found["board_sensors"] = ("Motherboard", "warn", "Sensor service (LibreHardwareMonitor) "
                                       "not running — CPU temperature unavailable", 20)
@@ -983,7 +1004,7 @@ def _sampler():
         with lock:
             latest.clear()
             latest.update(snap)
-            if fresh:
+            if fresh and history_ready(now, started, lhm_state["at"]):
                 history.append((t, temps["gpu"], temps["cpu"], temps["zone"]))
 
         # Black box: keep the latest readings on disk so they survive a crash

@@ -884,3 +884,31 @@ the branch is cut.
 |---|---|---|---|
 | [Match the production polling arguments before killing a reader](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856249) | Yes, fixed | PCM-INST-004 | `instance-control` |
 | [Run the parent from an isolated server copy](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856264) | Yes, fixed (and the same gap in the other app copies) | PCM-ISO-008 | `test-isolation` |
+
+## 2026-11-30: PCM-READ-003 — temperature cards started at different times, Motherboard line stepped
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, the person: "not all card buffers are staying the same", with a
+  screenshot taken a few minutes after the app restarted.
+- **Symptom:** the GPU line started first; the CPU line about 13 s later; the Motherboard line
+  started at about 82 °F and jumped to about 100 °F. (Id 003: PCM-READ-002 is taken by the
+  open PR #10.)
+- **Root cause:** the server added history rows from its first second. The GPU reading
+  (nvidia-smi) is there at once, but the CPU and board readings come from
+  LibreHardwareMonitor, which answers a few seconds later. Until then the CPU was empty and
+  the Motherboard series was filled from the ACPI thermal zone, a different sensor, so one
+  series showed two sensors with a step between them. The cards' buffers are the same; the
+  readings in them were not.
+- **Fix:** history rows start once LibreHardwareMonitor has answered (or after 30 s), so all
+  three series start in the same row. Once the board's own sensor has been seen, a missing
+  board reading is a gap, never the ACPI zone. The over-limit alert still uses any reading.
+- **Prevention:** unit `test_motherboard_reading_never_mixes_sensors`,
+  `test_history_waits_for_librehardwaremonitor`; integration
+  `test_history_rows_start_with_every_sensor` (LibreHardwareMonitor answers 3 s late, then
+  drops out). Mutation-checked: making `pick_board_temp` fall back to ACPI, or
+  `history_ready` always true, fails them.
+- **Lesson:** one series must come from one sensor; when a source substitutes for another,
+  say so (a gap) instead of splicing them.
+
+| Id | Entry |
+|---|---|
+| PCM-READ-003 | Temperature cards started at different times, Motherboard line stepped |

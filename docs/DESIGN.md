@@ -575,3 +575,23 @@ Not yet covered: the orphan clean-up against a real `nvidia-smi` (CI runners hav
   with; another interval, format or extra argument is left alone. Tests that run the app from a
   folder copy every root module (`APP_FILES`), and the child-process test runs from such a copy
   with factory settings (ledger PCM-INST-004, PCM-ISO-008).
+- 2026-11-30 (F18): **all three temperature cards start at the same moment.** The person:
+  "not all card buffers are staying the same", with a screenshot taken a few minutes after the
+  app restarted: the GPU line started first, the CPU line about 13 s later, and the
+  Motherboard line started at about 82 °F and jumped to about 100 °F a minute later. Cause
+  (ledger PCM-READ-003): the GPU reading comes from nvidia-smi straight away, but the
+  CPU and the board's own "System" sensor come from LibreHardwareMonitor, which answers a few
+  seconds after the server starts (longer after a reboot). Until then the CPU series was empty
+  and the Motherboard series was filled from the Windows ACPI thermal zone, a different and
+  often frozen sensor, so its line stepped when the real sensor arrived. Design:
+  - The server doesn't add rows to the temperature history until LibreHardwareMonitor has
+    answered once, or 30 s after start (`LHM_WAIT`) if it never does. So all three series
+    start in the same row.
+  - Once the board's own sensor has been seen, the Motherboard temperature never falls back
+    to the ACPI zone: while LibreHardwareMonitor is down it shows as a gap, not as readings
+    from another sensor. Before the board sensor is seen (a PC without it), ACPI is used as
+    before. Issue detection still checks whichever motherboard reading there is.
+  - History lost on a restart is a separate matter, handled by the readings log (F19, PR #10).
+  Tests: unit `test_motherboard_reading_never_mixes_sensors`,
+  `test_history_waits_for_librehardwaremonitor`; integration
+  `test_history_rows_start_with_every_sensor` (LibreHardwareMonitor answers 3 s late).
