@@ -414,3 +414,115 @@ INPUT = `input-validation`.
 | CodeRabbit finding (PR #3, continued) | Valid? | Ledger entry | Family |
 |---|---|---|---|
 | [Config read failure must fail the title check](https://github.com/newellnarco/PC_Monitor/pull/3#discussion_r4733578125) | Yes, fixed | PCM-CICHECK-004 | `ci-check-accuracy` |
+
+## 2026-11-29: PCM-LAYOUT-002 — PR #2's drag fix missed the saved layout (the earlier fix guessed wrong)
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-29, the person after PR #2: "resizing is still not working on cards
+  or window, or moving".
+- **Symptom:** in the app window, cards could not be moved or resized, the window could not be
+  resized, and the temperature card's resize corner could not be reached.
+- **Root cause:** PCM-LAYOUT-001 was diagnosed in a browser with a pywebview stand-in and the
+  *automatic* layout. The person's app uses a *saved manual* layout (their `settings.json`):
+  1840 px wide on a 1641 CSS px screen (1920 px at 117 %). PR #2 capped only the automatic
+  layout, so the saved one stayed wider than the screen. The window's minimum size was then the
+  whole screen, the right-hand cards (and the graph's corner at x = 1840) were off screen, and
+  moves were refused. Reproduced this time in the real pywebview window (WebView2 over its
+  DevTools port) with the person's saved layout.
+- **Fix:** a saved layout wider than the screen is not used in the app window; the automatic
+  layout takes over, it is logged, and Save offers to keep it.
+- **Prevention:** `test_saved_layout_wider_than_the_screen_is_replaced` (stand-in, also checks
+  the graph's corner is on screen) and the new real-window tests
+  `tests/system/test_app_window.py` (`test_real_window_cards_fit_the_screen`,
+  `test_real_window_resizes_and_cards_move`), which start the real `app.py` with the person's
+  saved layout. Mutation-checked: with the old `index.html`, the stand-in test and both
+  real-window tests fail.
+- **Lesson:** reproduce a UI bug in the real app with the person's own saved state before
+  declaring it fixed. A stand-in browser with default settings tested a different situation.
+
+## 2026-11-29: PCM-LAYOUT-003 — cards could be resized smaller than their content
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-29, the person: "allows me to make the card smaller than it can show
+  without scrolling and cards don't dynamically adjust", with a screenshot of Power, Network and
+  Fans showing scrollbars and overlapping numbers.
+- **Symptom:** a card could be dragged down to 200 x 70 px. Its content then scrolled inside it
+  or ran together, and a card with a chosen height did not grow when its content did.
+- **Root cause:** the resize handle allowed any size above 200 x 70, and a chosen height was a
+  fixed height with `overflow:auto`, so content that didn't fit scrolled.
+- **Fix:** cards are at least 300 px wide (the width every card is designed for). A chosen
+  height is a minimum (`min-height`), so a card always grows to fit its content and the layout
+  pushes neighbours down. Only the graph card has a fixed height, at least 240 px. Saved
+  layouts with smaller cards are shown at the minimum.
+- **Prevention:** `test_cards_never_get_smaller_than_their_content` (shrinks every card as far
+  as it goes, then checks for content cut off, scrollbars and clipped numbers),
+  `test_saved_layout_with_tiny_cards_is_shown_in_full` (a saved layout of 150 x 40 cards and a
+  long Events list), `test_graph_card_resizes`, and the no-scrollbar check in the real-window
+  test. Mutation-checked: with the old `index.html`, the first two fail.
+- **Lesson:** a size limit has to come from the content, not a fixed small number.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-002 | PR #2's drag fix missed the saved layout |
+| PCM-LAYOUT-003 | Cards could be resized smaller than their content |
+
+## 2026-11-29: PCM-PROC-002 — the real-window test opened its window on the person's desktop
+- **Family:** `process`
+- **Discovered:** 2026-11-29, CodeRabbit review of PR #4
+  ([r4733793439](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793439)).
+- **Symptom:** `tests/system/test_app_window.py` saved the test window at (40, 40), so a local
+  run put a PC Monitor window on the person's screen.
+- **Fix:** the test window is saved at x = -4000 (off every screen).
+- **Prevention:** best_practices `process` rule; reviewed in code. Not testable in CI.
+- **Lesson:** the PCM-PROC-001 rule applies to every new test that opens a window.
+
+## 2026-11-29: PCM-ISO-002 — real-window test could test another install, and leaked its server
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-29, CodeRabbit review of PR #4
+  ([r4733793447](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793447),
+  [r4733793454](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793454)).
+- **Symptom:** if port 8796 already had a PC Monitor server, `app.py` would reuse it and the
+  test would check that install's data. If the window failed to open, the server the app had
+  started was left running.
+- **Fix:** the fixture fails (CI) or skips (locally) when the app or DevTools port is in use,
+  and stops every process from its temp folder in a `finally`, on success or failure. On a
+  failed start it now prints the app's output and its debug.log.
+- **Prevention:** the same fixture pattern as `tests/system/test_dashboard.py::server`.
+- **Lesson:** a fixture that starts processes cleans them up in `finally`, not after `yield`.
+
+## 2026-11-29: PCM-ISO-003 — fixed sleeps in new system tests
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-29, CodeRabbit review of PR #4
+  ([r4733793460](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793460)).
+- **Symptom:** three new tests waited a fixed 0.3 to 2.5 s before asserting, which is slow and
+  can be too short on a busy runner.
+- **Fix:** each waits for the condition it then checks, with a deadline. The real-window
+  fixture waits until the board's size stops changing instead of 1.5 s.
+- **Lesson:** the `test-isolation` rule already said this; check new tests against it.
+
+## 2026-11-29: PCM-PAGE-008 — the escaped-newline slip again (PCM-PAGE-005), this time in a test
+- **Family:** `page-startup` (same mistake as PCM-PAGE-005)
+- **Symptom:** a generated edit to `tests/system/test_app_window.py` turned `"\n"` into a real
+  line break inside a Python string. ruff caught it before commit.
+- **Lesson:** PCM-PAGE-005's lesson holds: use the Edit tool, not generated edits, for any
+  string containing escapes. Recorded so the repeat is visible.
+
+## 2026-11-29: CodeRabbit findings index for PR #4
+| CodeRabbit finding (PR #4) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Open the test window off screen](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793439) | Yes, fixed | PCM-PROC-002 | `process` |
+| [Reject occupied test ports](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793447) | Yes, fixed | PCM-ISO-002 | `test-isolation` |
+| [Clean up the server when startup fails](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793454) | Yes, fixed | PCM-ISO-002 | `test-isolation` |
+| [Replace fixed sleeps with condition waits](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793460) | Yes, fixed | PCM-ISO-003 | `test-isolation` |
+
+## 2026-11-29: PCM-ISO-004 — real-window test couldn't reach the window's DevTools port in CI
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-29, CI on PR #4 (twice; the second run printed the app's debug.log).
+- **Symptom:** on GitHub's Windows runner the app window opened and the page started
+  ("page started (app window)" in debug.log), but no DevTools target appeared, so the
+  real-window tests errored. Locally they passed.
+- **Root cause:** the test asked for the DevTools port with the `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`
+  environment variable, but pywebview sets WebView2's browser arguments itself, which replaces
+  that variable. It happened to work on this PC's WebView2 version, not on the runner's.
+- **Fix:** `app.py` sets pywebview's own `REMOTE_DEBUGGING_PORT` setting from
+  `PC_MONITOR_DEBUG_PORT` (unset in normal use), and the test uses that.
+- **Prevention:** the real-window tests themselves, now in CI.
+- **Lesson:** hook into the tool's own setting, not an environment variable it may override.

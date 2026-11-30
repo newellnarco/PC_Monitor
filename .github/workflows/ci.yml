@@ -112,7 +112,7 @@ jobs:
         with:
           python-version: "3.14"
       - name: Install dependencies
-        run: pip install pytest psutil pillow playwright
+        run: pip install pytest psutil pillow playwright pywebview pystray   # pywebview: real app-window tests
       - name: Unit tests
         run: python -m pytest tests/unit -v
       - name: Integration tests

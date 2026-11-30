@@ -293,3 +293,31 @@ isn't checked against the fleet's copy automatically (CI here can't read the oth
 - 2026-11-29 (F16, review follow-up): the title check fails if `.coderabbit.yaml` can't be
   read, instead of treating it as "no keywords". Test:
   `test_title_check_fails_closed_without_coderabbit_config`.
+- 2026-11-29: **F11 change: a saved card layout wider than the screen.** Why: after PR #2 the
+  person still could not move or resize cards or resize the window. Reproduced in the real
+  pywebview window (WebView2, reached over its DevTools port), not only in a browser: their
+  saved manual layout is 1840 px wide (saved earlier, before the automatic layout was capped),
+  but their screen is 1641 CSS px (1920 px at 117 %). PR #2 capped only the *automatic* layout,
+  so this saved layout was still wider than the screen. Then the window's minimum width was
+  the whole screen (`minW()` = board width, capped at the screen), its minimum height the whole
+  screen, the right-hand cards were cut off, and card moves were refused or slid back. Design:
+  - When a saved layout is wider than the screen in the app window, it is not used: the page
+    switches to the automatic layout (which fits), logs it to debug.log, shows a toast, and
+    shows Save so the person can keep the new layout.
+  - New system test level: `tests/system/test_app_window.py` starts the real `app.py`
+    (pywebview + WebView2) from a temp copy with a DevTools port and drives it over CDP, so
+    the real window bridge, real screen size and real resizing are tested, not a stand-in.
+  Tests: `test_saved_layout_wider_than_the_screen_is_replaced` (browser stand-in, crowded
+  screen) and, in the real window, `test_real_window_resizes_and_cards_move`.
+- 2026-11-29: **F11 change: cards never smaller than their content.** Why: the person could
+  shrink cards until their content scrolled or overlapped (see ledger PCM-LAYOUT-003). Design:
+  cards are at least `CARD_W` (300 px) wide; a height chosen by resizing is a minimum, so a card
+  grows when its content grows and the layout makes room; only the graph card has a fixed
+  height, at least `TEMP_MIN_H` (240 px). Saved layouts with smaller cards are shown at these
+  minimums. The Events card's past-events list keeps its own scroll (max 230 px) because the log
+  can be long. Tests: `test_cards_never_get_smaller_than_their_content`,
+  `test_saved_layout_with_tiny_cards_is_shown_in_full`, `test_graph_card_resizes`, and the
+  real-window `test_real_window_resizes_and_cards_move`.
+- 2026-11-29: F12: `PC_MONITOR_DEBUG_PORT` (environment, unset normally) turns on WebView2's
+  DevTools port through pywebview's `REMOTE_DEBUGGING_PORT` setting, for the real-window tests
+  (ledger PCM-ISO-004).

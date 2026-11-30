@@ -292,6 +292,10 @@ if __name__ == "__main__":
 
     api._window.events.shown += restore_geometry
     api._window.events.loaded += lambda: log.info("page loaded: %s", api._window.get_current_url())
+    # tests drive the real window over WebView2's DevTools port (tests/system/test_app_window.py);
+    # pywebview sets the browser arguments itself, so the WEBVIEW2_* environment variable is ignored
+    if os.environ.get("PC_MONITOR_DEBUG_PORT"):
+        webview.settings["REMOTE_DEBUGGING_PORT"] = int(os.environ["PC_MONITOR_DEBUG_PORT"])
     webview.start()
     log.info("window closed")
     try:

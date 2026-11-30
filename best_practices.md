@@ -3583,3 +3583,12 @@ intended files and `git diff --cached --diff-filter=D` lists only deletions the 
 A check that mirrors another tool's rule reads that tool's own config (for example the title
 check reads `ignore_title_keywords` from `.coderabbit.yaml`), and runs on every event that can
 change what it checks (`edited`, `ready_for_review`).
+
+### `layout-interaction` (added 2026-11-29, PCM-LAYOUT-002/003)
+- Check layout and window changes in the real app window (`tests/system/test_app_window.py`,
+  real pywebview + WebView2) and with a saved manual layout, not only the automatic layout in a
+  browser stand-in.
+- A saved layout must fit the current screen; one that doesn't is replaced, never left to pin
+  the window at full-screen size.
+- A card is never smaller than its content: width at least `CARD_W`, a chosen height is a
+  minimum, and only the graph card has a fixed height (at least `TEMP_MIN_H`).
