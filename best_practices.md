@@ -3672,3 +3672,8 @@ change what it checks (`edited`, `ready_for_review`).
 ### `read-status` (addition, 2026-11-30, PCM-READ-002)
 - A hardware loop that has no reading records why (`err`), logs it once per change and logs
   the recovery; "not found" and "could not read" are different messages.
+
+### `power-visibility` (added 2026-11-30, PCM-POWER-001)
+- Every power condition the UPS reports gets an issue with a `power_` id, so it lands in the
+  permanent power log. Events shorter than the display interval (a switch to battery) are
+  caught by a faster status watch and logged on their own, never only shown live.

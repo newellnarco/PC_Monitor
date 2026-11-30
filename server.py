@@ -438,7 +438,9 @@ def ups_read(hid, dev):
             load_pct=rep(0x13)[1], watts=word(rep(0x19)), max_watts=word(rep(0x18)),
             nominal_v=rep(0x0e)[1], low_v=word(rep(0x10), 1), high_v=word(rep(0x10), 3),
             runtime_s=word(rep(0x08), 2), on_mains=bool(status & 1),
-            discharging=bool(status & 4))
+            discharging=bool(status & 4), input_v_on_mains=bool(status & 1))
+        ups_state.update(parse_ups_extras(rep))
+        _ups_note_status(status, ups_state["input_v"])
     except Exception:
         try:
             dev.close()
@@ -446,6 +448,135 @@ def ups_read(hid, dev):
             pass
         raise
     return dev
+
+
+# F21: more of what this unit reports (from its own HID report descriptor)
+UPS_STATUS_EVERY = 0.25             # s between status-only reads, to catch short switches
+UPS_TEST_TEXT = {1: "passed", 2: "warning", 3: "failed", 4: "aborted", 5: "running",
+                 6: "never run"}
+ups_transfers = deque(maxlen=50)
+
+
+def ups_test_text(code):
+    return UPS_TEST_TEXT.get(code)
+
+
+def parse_ups_extras(rep):
+    """Battery voltage, status flags, AVR boost / overload, self-test and VA. A report that
+    can't be read leaves only its own fields None."""
+    def get(rid, fn):
+        try:
+            return fn(rep(rid))
+        except Exception:
+            return None
+
+    word = lambda r, i=1: r[i] | (r[i + 1] << 8)
+    status = get(0x0b, lambda r: r[1])
+    flags = get(0x17, lambda r: r[1])
+    return {"battery_v": get(0x0a, lambda r: word(r) / 10),
+            "battery_nominal_v": get(0x09, lambda r: word(r) / 10),
+            "charging": None if status is None else bool(status & 2),
+            "fully_charged": None if status is None else bool(status & 16),
+            "boost": None if flags is None else bool(flags & 1),
+            "overload": None if flags is None else bool(flags & 2),
+            "test": get(0x14, lambda r: r[1]),
+            "va": get(0x1d, word)}
+
+
+class UpsTransferWatch:
+    """Turns a stream of status reads into completed switches to battery."""
+
+    def __init__(self):
+        self.start, self.before, self.last_v = None, None, None
+
+    def reset(self):
+        """The UPS stopped answering: an open switch can't be confirmed, so drop it rather
+        than count the communication gap as time on battery."""
+        self.start = None
+
+    def feed(self, status, input_v, t):
+        on_mains = bool(status & 1)
+        if not on_mains and self.start is None:
+            self.start, self.before = t, self.last_v
+        elif on_mains and self.start is not None:
+            tr = {"start": self.start, "end": t, "secs": round(t - self.start, 2),
+                  "input_v": self.before}
+            self.start = None
+            self.last_v = input_v
+            return tr
+        if on_mains:
+            self.last_v = input_v
+        return None
+
+
+_ups_watch = UpsTransferWatch()
+_now = time.time                    # the transfer clock; tests replace it
+
+
+def _ups_note_status(status, input_v):
+    """Feed one status observation (from a full or a status-only read) to the watcher."""
+    tr = _ups_watch.feed(status, input_v, _now())
+    if tr:
+        ups_transfers.append(tr)
+
+
+def _ups_watch_status(dev, seconds, sleep):
+    """Read only the status report until the next full reading is due."""
+    for _ in range(max(1, round(seconds / UPS_STATUS_EVERY))):
+        sleep(UPS_STATUS_EVERY)
+        try:
+            status = dev.get_feature_report(0x0b, 8)[1]
+        except Exception:
+            _ups_watch.reset()
+            try:
+                dev.close()
+            except Exception:
+                pass
+            raise
+        on_mains = bool(status & 1)
+        if on_mains and ups_state.get("input_v_on_mains") is False:
+            # the last full reading was taken on battery; its mains voltage is stale until
+            # the next one, so don't judge it (F21 review, PCM-POWER-005)
+            ups_state["input_v"] = None
+        _ups_note_status(status, ups_state.get("input_v"))
+        ups_state["on_mains"], ups_state["discharging"] = on_mains, bool(status & 4)
+
+
+def drain_ups_transfers():
+    while ups_transfers:
+        tr = ups_transfers.popleft()
+        before = f" (mains was {tr['input_v']} V)" if tr["input_v"] is not None else ""
+        log_power("warn", f"UPS switched to battery for {tr['secs']:g} s{before}", tr["start"])
+
+
+def ups_issues(found, ups):
+    """F21: mains sags and surges, AVR boost, overload, a weak battery, a failed self-test."""
+    if not ups:
+        return
+    v, nom = ups.get("input_v"), ups.get("nominal_v")
+    if ups.get("on_mains") and v is not None:
+        if not ups["low_v"] + 4 <= v <= ups["high_v"] - 4:
+            found["power_volts"] = ("Power", "error", f"Mains voltage out of range: {v} V "
+                                    f"(UPS switches to battery outside {ups['low_v']}–"
+                                    f"{ups['high_v']} V)", 0)
+        elif nom and not round(nom * 0.9) <= v <= round(nom * 1.1):
+            word = "low" if v < nom else "high"
+            found["power_volts"] = ("Power", "warn", f"Mains voltage {word}: {v} V (normal "
+                                    f"{round(nom * 0.9)}–{round(nom * 1.1)} V)", 0)
+    if ups.get("boost"):
+        found["power_boost"] = ("Power", "warn", "UPS is boosting low mains voltage (AVR)", 0)
+    if ups.get("overload"):
+        found["power_overload"] = ("Power", "error", "UPS reports an overload", 0)
+    bv, bnom = ups.get("battery_v"), ups.get("battery_nominal_v")
+    if (ups.get("on_mains") and ups.get("fully_charged") and bv is not None and bnom
+            and bv < round(bnom * 1.08, 1)):
+        found["power_battery_v"] = ("Power", "warn", f"UPS battery voltage low for a charged "
+                                    f"battery: {bv:g} V; the battery may be failing", 60)
+    if ups.get("test") == 2:
+        found["power_selftest"] = ("Power", "warn", "UPS self-test finished with a warning", 0)
+    elif ups.get("test") == 3:
+        found["power_selftest"] = ("Power", "error", "UPS self-test failed; the battery may "
+                                   "need replacing", 0)
 
 
 def ups_loop(load_hid=None, sleep=time.sleep, passes=None):
@@ -462,12 +593,13 @@ def ups_loop(load_hid=None, sleep=time.sleep, passes=None):
             if ups_state.get("err"):
                 log.info("ups reading again")
             ups_state["err"] = None
-            sleep(2)
+            _ups_watch_status(dev, 2, sleep)
         except UpsNotFound:
             _ups_error("no CyberPower UPS found on USB")
             sleep(30)
         except Exception as e:
             _ups_error(f"read failed: {type(e).__name__}: {e}")
+            _ups_watch.reset()
             dev = None
             sleep(10)
 
@@ -1208,6 +1340,25 @@ def board_loop(read=read_board, sleep=time.sleep):
 
 
 # ---------------------------------------------------------------- main sampler
+# All three temperature series start in the same history row (DESIGN.md F18, PCM-READ-008):
+# rows wait until LibreHardwareMonitor (CPU and board sensors) has answered once, or LHM_WAIT
+# seconds after start if it never does.
+LHM_WAIT = 30
+
+
+def history_ready(now, started, lhm_at):
+    return lhm_at > 0 or now - started >= LHM_WAIT
+
+
+def pick_board_temp(acpi, board, board_seen):
+    """The motherboard temperature: the board's own sensor (via LibreHardwareMonitor) when
+    there is one. Once it has been seen, a missing reading is a gap, never the ACPI thermal
+    zone, which is a different (often frozen) sensor and would put a step in the line."""
+    if board is not None:
+        return board
+    return None if board_seen else acpi
+
+
 def sampler():
     """Keep sampling even if one pass fails; log the failure."""
     while True:
@@ -1235,6 +1386,7 @@ def _sampler():
 
     psutil.cpu_percent(percpu=True)
     temps, temp_t, saved_t = {"gpu": None, "cpu": None, "zone": None}, 0.0, 0.0
+    started, board_seen = time.time(), False
     prev_io, prev_t = psutil.net_io_counters(pernic=True), time.time()
     next_tick = time.time() + INTERVAL
 
@@ -1262,21 +1414,24 @@ def _sampler():
         gpu = gpu_state["data"] if now - gpu_state["at"] < 5 else None
 
         # LibreHardwareMonitor extras
-        lhm_ok = lhm_state["ok"] and now - lhm_state["at"] < 6
-        cpu_temp = lhm_state["cpu_temp"] if lhm_ok else None
+        # one view of LibreHardwareMonitor per pass: its thread may answer mid-pass, and a
+        # row must not mix the two (CodeRabbit PR #12, PCM-READ-009)
+        lhm = dict(lhm_state)
+        lhm_ok = lhm["ok"] and now - lhm["at"] < 6
+        cpu_temp = lhm["cpu_temp"] if lhm_ok else None
 
         # Prefer the board's own "System" sensor over the (often frozen) ACPI zone
-        if lhm_ok:
-            board = next((x["value"] for x in lhm_state["temps"]
-                          if x["name"] == "System" and not x["cpu"]), None)
-            if board is not None:
-                zone = board
+        board = next((x["value"] for x in lhm["temps"]
+                      if x["name"] == "System" and not x["cpu"]), None) if lhm_ok else None
+        acpi_zone = zone                   # issue detection still checks whatever there is
+        zone = pick_board_temp(zone, board, board_seen)
+        board_seen = board_seen or board is not None
 
         # Fans
         fans = []
         if lhm_ok:
             fans += [{"name": f["name"], "hw": f["hw"], "rpm": f["rpm"], "pct": None}
-                     for f in lhm_state["fans"]]
+                     for f in lhm["fans"]]
         gpu_rows = [f for f in fans if "nvidia" in f["hw"].lower()]
         for f in gpu_rows:  # LHM has the RPM; add nvidia-smi's duty cycle
             f["pct"] = gpu["fan_pct"] if gpu else None
@@ -1323,9 +1478,8 @@ def _sampler():
 
         # Issues happening right now
         found = {}
-        if ups and ups["on_mains"] and not ups["low_v"] + 4 <= ups["input_v"] <= ups["high_v"] - 4:
-            found["power_volts"] = ("Power", "warn", f"Mains voltage out of range: {ups['input_v']} V "
-                                    f"(UPS switches to battery outside {ups['low_v']}–{ups['high_v']} V)", 0)
+        ups_issues(found, ups)                # F21: sags, surges, AVR, overload, battery
+        drain_ups_transfers()                 # F21: short switches to battery
         if ups and ups["load_pct"] >= 90:
             found["power_load"] = ("Power", "error", f"UPS nearly overloaded: {ups['load_pct']}% "
                                    f"({ups['watts']} W)", 3)
@@ -1339,12 +1493,14 @@ def _sampler():
         if gpu_state["at"] and not gpu:
             found["gpu_silent"] = ("Video card", "error",
                                    "Video card stopped reporting (driver not responding?)", 8)
-        add_temp_issues(found, gpu["temp"] if gpu else None, cpu_temp, zone)
+        # safety: any motherboard reading counts for the alert, even the ACPI zone
+        add_temp_issues(found, gpu["temp"] if gpu else None, cpu_temp,
+                        zone if zone is not None else acpi_zone)
         if gpu and gpu["mem_total"] and gpu["mem_used"] / gpu["mem_total"] > 0.97:
             found["gpu_vram"] = ("Video card", "warn", "Video memory almost full "
                                  f"({gpu['mem_used'] / 1024:.1f} of {gpu['mem_total'] / 1024:.1f} GB)", 10)
         if lhm_ok:
-            for x in lhm_state["temps"]:
+            for x in lhm["temps"]:
                 if x["name"] in ("GPU Hot Spot", "GPU Memory Junction") and x["value"] > 100:
                     found["gpu_" + x["name"]] = ("Video card", "warn",
                                                  f"{x['name']} high: {_fmt_f(x['value'])}", 3)
@@ -1389,7 +1545,7 @@ def _sampler():
                     "temp": cpu_temp},
             "gpu": gpu, "mem": mem, "fans": fans, "temps": temps,
             "extra_temps": [{"name": x["name"], "hw": x["hw"], "value": x["value"]}
-                            for x in lhm_state["temps"]] if lhm_ok else [],
+                            for x in lhm["temps"]] if lhm_ok else [],
             "net": {"online": net_state["online"],
                     "latency_ms": net_state["latency_ms"],
                     "down": down_total, "up": up_total, "ifaces": ifaces,
@@ -1402,7 +1558,7 @@ def _sampler():
         with lock:
             latest.clear()
             latest.update(snap)
-            if fresh:
+            if fresh and history_ready(now, started, lhm["at"]):
                 history.append((t, temps["gpu"], temps["cpu"], temps["zone"]))
 
         # Readings log: every pass, fsynced, so the seconds before a power cut are kept (F23)
