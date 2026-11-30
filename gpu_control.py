@@ -75,7 +75,7 @@ def validate(req, limits):
     if not isinstance(req, dict):
         raise Invalid("body must be an object")
     if "preset" in req:
-        if set(req) != {"preset"} or req["preset"] not in PRESETS:
+        if set(req) != {"preset"} or not isinstance(req["preset"], str) or req["preset"] not in PRESETS:
             raise Invalid("unknown preset")
         name = req["preset"]
         return dict(validate_setting(PRESETS[name], lim), preset=name)

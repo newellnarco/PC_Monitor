@@ -693,3 +693,15 @@ hand on the Office PC at switch-over.
 *Changes 2026-11-30 (F20, PCM-LAYOUT-012):* the GPU controls card loads every 5 s, apart from
 the 1 s update, so it re-runs the card layout itself after it renders. Tested by
 `test_a_card_that_grows_between_updates_never_overlaps_the_next` (system).
+
+*Changes 2026-11-30 (F20, CodeRabbit review of PR #11):* the helper checks for GPU Tweak II
+itself before writing (it also runs at logon); a change whose helper cannot start restores the
+previous saved choice; saves are serialized with their own staging files; a disabled helper task
+or a failed GPU Tweak II check locks the controls with a message; both tasks run `pythonw -I`,
+setup refuses a Python folder that non-administrators can change, and the apply task queues a
+second start instead of dropping it; a failed `/api/gpu` read is shown and logged; preset focus
+survives refreshes; an edit made while a change is sent is kept. Tests: integration
+`test_gpu_api.py` (helper conflict, null/broken request, failed start, disabled task, failed
+check, overlapping saves), unit setup-script checks, system read failure, focus, edit kept,
+check-failed and disabled-task messages. Not yet covered in CI: the ACL check (Windows only,
+run by hand on the Office PC) and Task Scheduler queueing.

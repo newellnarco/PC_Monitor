@@ -21,6 +21,7 @@ REQUEST_FILE = os.path.join(DATA_DIR, "gpu_request.json")
 RESULT_FILE = os.path.join(DATA_DIR, "gpu_result.json")
 HEARTBEAT_FILE = os.path.join(DATA_DIR, "fan_heartbeat.json")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+GPUTWEAK_TASK = "GPU Tweak II"
 LIMIT_FIELDS = "power.min_limit,power.max_limit,power.default_limit,clocks.max.graphics"
 
 
@@ -37,12 +38,32 @@ def read_limits(run=run):
     return g.check_limits(dict(zip(("power_min", "power_max", "power_default", "clock_max"), f)))
 
 
+def gputweak_check(run=run):
+    """Refuse (g.Invalid) while GPU Tweak II runs or starts at logon. The helper checks this
+    itself because it also runs at logon, when the server's check never happened
+    (PCM-GPU-001). It uses tasklist, not psutil: the helper runs isolated (python -I)
+    and sees only the standard library."""
+    out = run(["tasklist", "/FO", "CSV", "/NH"])
+    if out.returncode != 0:
+        raise g.Invalid("could not list running programs to check for GPU Tweak II")
+    names = [ln.split('","')[0].strip('"') for ln in out.stdout.splitlines() if ln.strip()]
+    q = run(["schtasks", "/Query", "/TN", GPUTWEAK_TASK, "/FO", "CSV", "/NH"])
+    state = q.stdout.strip().splitlines()[-1].split('","')[-1].strip('"') \
+        if q.returncode == 0 and q.stdout.strip() else None
+    c = g.gputweak_conflict(names, state not in (None, "Disabled"))
+    if c["gputweak_running"]:
+        raise g.Invalid("GPU Tweak II is running and also controls this GPU; nothing was changed")
+    if c["gputweak_autostart"]:
+        raise g.Invalid("GPU Tweak II starts at logon and would undo these settings; nothing was changed")
+
+
 def apply(request, run=run):
     """Validate and apply one request. Returns the result record (never raises)."""
     res = {"t": time.time(), "ok": False, "applied": None, "error": None, "steps": []}
     try:
         lim = read_limits(run)
         setting = g.validate(request, lim)
+        gputweak_check(run)
         for cmd in g.nvsmi_commands(setting, lim):
             out = run(cmd)
             res["steps"].append({"cmd": " ".join(cmd[1:]), "rc": out.returncode,
@@ -84,19 +105,28 @@ def main(argv):
     if argv[1:] != ["apply"]:
         print(__doc__)
         return 2
+    return apply_file(REQUEST_FILE, RESULT_FILE)
+
+
+def apply_file(request_file, result_file, run=run):
+    """Apply the saved request and write the result. Exit code 0 when applied or when
+    nothing was chosen yet. Whatever parses (even JSON null) goes to apply(), which refuses
+    what is not a valid request; only a file that can't be read or parsed is reported as
+    unreadable (PCM-INPUT-003)."""
     try:
-        with open(REQUEST_FILE, encoding="utf-8") as f:
+        with open(request_file, encoding="utf-8") as f:
             request = json.load(f)
     except FileNotFoundError:
         return 0                        # nothing chosen yet: leave the driver defaults
     except (OSError, ValueError) as e:
-        request, err = None, f"request unreadable: {e}"
-    res = apply(request) if request is not None else {"t": time.time(), "ok": False,
-                                                       "error": err, "steps": []}
-    tmp = RESULT_FILE + ".tmp"
+        res = {"t": time.time(), "ok": False, "applied": None,
+               "error": f"request unreadable: {e}", "steps": []}
+    else:
+        res = apply(request, run)
+    tmp = result_file + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(res, f)
-    os.replace(tmp, RESULT_FILE)
+    os.replace(tmp, result_file)
     return 0 if res["ok"] else 1
 
 

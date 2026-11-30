@@ -3621,3 +3621,17 @@ change what it checks (`edited`, `ready_for_review`).
 
 ### `layout-interaction` (addition, 2026-11-30, PCM-LAYOUT-008)
 - A control that re-renders itself (Show/Hide) keeps keyboard focus on its replacement.
+
+### `gpu-controls` (added 2026-11-30, PCM-GPU-001 to -007)
+- Every path that writes to the video card (server request, helper at logon) checks for other
+  tuning programs itself and refuses when the check fails or cannot run.
+- A change that is refused or cannot be started leaves the saved choice as it was.
+- Files other processes read are published under a lock, through a staging file of their own.
+- Anything run elevated runs isolated (`python -I`) from a folder only administrators can change.
+- A scheduled task started on demand queues instead of dropping a second start.
+- A server answer only clears page state that existed when the request was sent.
+
+### `layout-interaction` (addition, 2026-11-30, PCM-LAYOUT-012/013)
+- A card whose content arrives outside the 1 s update re-runs the layout itself.
+- Every control rebuilt by a refresh keeps keyboard focus on its replacement (not only the one
+  that was fixed first).

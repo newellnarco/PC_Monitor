@@ -905,3 +905,189 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-LAYOUT-012 | GPU controls card grew over the card below it |
+
+---
+| Family (added 2026-11-30) | What it covers | Family-level guard |
+|---|---|---|
+| `gpu-controls` | Changing the video card's power, clocks or fans: what may be applied, by whom, when, and what is left behind when something fails. | `tests/integration/test_gpu_api.py` (server and helper refuse conflicts, failed starts roll back, saves are serialized, broken requests are recorded) and the setup-script checks in `tests/unit/test_gpu_control.py`. |
+
+## 2026-11-30: PCM-GPU-001 — the helper applied settings at logon while GPU Tweak II was set up
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135260](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135260)).
+- **Symptom:** a saved choice is applied again at every logon by the elevated helper, without
+  the server. If GPU Tweak II had been turned back on since, both programs would set the card.
+- **Root cause:** only the server checked for GPU Tweak II, and only when a change was asked for.
+- **Fix:** `gpu_helper.gputweak_check()` checks running programs (`tasklist`, since the helper
+  runs isolated without psutil) and the GPU Tweak II logon task before the first write, and
+  records a refusal instead of applying.
+- **Prevention:** `test_the_helper_itself_refuses_while_gputweak_runs_or_starts_at_logon`.
+  Mutation-checked: without the call it fails.
+- **Lesson:** every path that writes to the card checks the conflicts itself; a check in a
+  caller covers only that caller.
+
+## 2026-11-30: PCM-GPU-002 — a change that could not start was still applied at the next logon
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135323](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135323)).
+- **Symptom:** with Gaming saved, asking for Performance when the helper task could not start
+  returned an error, but the next logon applied Performance (450 W).
+- **Root cause:** the request file was replaced before the task was started and never put back.
+- **Fix:** `GpuService.apply` keeps the previous request and restores it (or removes the new one
+  if there was none) when `schtasks /Run` fails or raises.
+- **Prevention:** `test_a_helper_that_cannot_start_leaves_the_previous_choice` and
+  `test_a_first_choice_that_cannot_start_leaves_no_request`. Mutation-checked.
+- **Lesson:** a refused change leaves the saved state as it was.
+
+## 2026-11-30: PCM-GPU-003 — a disabled helper task counted as ready
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135298](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135298)).
+- **Symptom:** with the "PC Monitor GPU" task disabled in Task Scheduler, the card showed usable
+  controls and changes were accepted but never applied.
+- **Root cause:** readiness only checked that the task existed.
+- **Fix:** `GpuService.helper_ready()` requires an enabled task; the state reports
+  `helper_disabled` and the card says how to turn it back on (it is never re-enabled for the person).
+- **Prevention:** `test_a_disabled_helper_task_is_not_ready` (integration) and
+  `test_gpu_card_explains_a_failed_check_and_a_disabled_task` (system). Mutation-checked.
+- **Lesson:** "exists" is not "will run".
+
+## 2026-11-30: PCM-GPU-004 — overlapping saves could start the helper on another save's request
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135310](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135310)).
+- **Symptom:** two POSTs at once (threaded server) shared one staging file: one could publish the
+  other's content, the other could fail with no HTTP answer.
+- **Root cause:** a fixed staging file name and no lock around write, publish and task start.
+- **Fix:** each save writes its own temporary file (`tempfile.mkstemp` in the same folder) and
+  the write, `os.replace` and `schtasks /Run` happen under one lock.
+- **Prevention:** `test_overlapping_saves_each_start_the_helper_on_their_own_request` (eight
+  saves at once; each helper start sees its own request). Mutation-checked: without the lock it fails.
+- **Lesson:** a file other processes read is published under a lock with a unique staging name.
+
+## 2026-11-30: PCM-GPU-005 — the elevated helper's Python could load code from user-writable places
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135335](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135335)).
+- **Symptom:** the task runs pythonw with highest privileges. Without `-I`, Python reads the
+  user's site-packages (`.pth` files run code at start-up) and `PYTHON*` variables, so a program
+  running as the person could get its code run elevated. A per-user Python (under AppData)
+  has the same problem through its own folder.
+- **Root cause:** the task trusted the interpreter's start-up and folder as given.
+- **Fix:** both tasks run `pythonw -I`. `gpu_setup.ps1` refuses (before registering anything) a
+  Python folder that is not owned by and writable only by SYSTEM, Administrators, CREATOR OWNER
+  or TrustedInstaller. Checked on the Office PC with the script's own function:
+  `C:\Python314` and its `Lib` pass; the per-user Pythons under AppData and `%TEMP%` are refused.
+  The first version also refused `C:\Python314` because composite rights like Modify contain
+  read bits; the check now tests write bits only.
+- **Prevention:** `test_the_elevated_helper_runs_isolated_from_admin_only_python` (static check
+  of the script). Mutation-checked against the old script. Not covered in CI: the ACL check
+  itself (needs Windows ACLs; run by hand on the PC as above).
+- **Lesson:** anything started elevated runs isolated, from files only administrators can change.
+
+## 2026-11-30: PCM-GPU-006 — a change asked for while the helper ran waited until the next logon
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135389](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135389)).
+- **Symptom:** a second change during a helper run returned 200 but was not applied.
+- **Root cause:** the task used `-MultipleInstances IgnoreNew`, which drops the second start.
+- **Fix:** the apply task queues (`Queue`): the second run starts after the first and reads the
+  newest request. The watchdog keeps `IgnoreNew`.
+- **Prevention:** `test_a_change_asked_for_while_the_helper_runs_is_queued_not_dropped`.
+  Mutation-checked. Not covered in CI: Task Scheduler's queueing itself.
+- **Lesson:** a task started on demand queues; one started on a timer may skip.
+
+## 2026-11-30: PCM-GPU-007 — a slider moved while a change was being sent was wiped
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135424](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135424)).
+- **Symptom:** the next refresh put the server's values back and Apply went grey.
+- **Root cause:** the answer to any POST cleared the "edited" flag, including edits made after it was sent.
+- **Fix:** an edit counter; the answer clears the flag only if nothing was edited since sending.
+- **Prevention:** `test_an_edit_made_while_a_change_is_sent_is_kept` (the POST answer is held
+  back while the slider moves). Mutation-checked.
+- **Lesson:** an answer only settles the state it was sent from.
+
+## 2026-11-30: PCM-INPUT-002 — a preset that is a list or object crashed validation
+- **Family:** `input-validation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135249](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135249)).
+- **Symptom:** `{"preset": []}` raised `TypeError` (unhashable) instead of a 400.
+- **Root cause:** a dictionary membership test on an unchecked type. `fan_setting` had the same lookup.
+- **Fix:** the preset must be a string, in `gpu_control.validate` and `GpuService.fan_setting`.
+- **Prevention:** `test_bad_requests_are_refused_not_guessed` now includes `[]`, `{}` and `None`.
+  Mutation-checked.
+- **Lesson:** check the type before using a value as a key.
+
+## 2026-11-30: PCM-INPUT-003 — a request file holding JSON null crashed the helper
+- **Family:** `input-validation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135277](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135277)).
+- **Symptom:** `null` parsed to None, the code then read an unset variable
+  (`UnboundLocalError`) and no result was written.
+- **Root cause:** "parsed to None" and "could not read" shared one branch.
+- **Fix:** `gpu_helper.apply_file`: whatever parses goes to `apply()`, which refuses it; only
+  read or parse failures are "request unreadable". Both write a result.
+- **Prevention:** `test_the_helper_records_a_null_or_broken_request` (null and broken JSON),
+  `test_the_helper_with_no_request_changes_nothing`. Mutation-checked: the old `main` raises
+  `UnboundLocalError` on null.
+- **Lesson:** a successful parse and a failed read take different paths.
+
+## 2026-11-30: PCM-READ-002 — a timed-out GPU Tweak II check counted as "no GPU Tweak II"
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135292](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135292)).
+- **Symptom:** if `schtasks` hung or failed to start, the logon-task check read as "absent" and
+  changes were allowed.
+- **Root cause:** `task_state` returned None for both "no such task" and "query failed".
+- **Fix:** `QUERY_FAILED` for a failed query; the state reports `conflict.check_failed`, changes
+  are refused (409) and the card says so.
+- **Prevention:** `test_a_failed_gputweak_task_query_blocks_changes_and_is_reported`
+  (integration) and the card test above. Mutation-checked.
+- **Lesson:** same as PCM-READ-001; a safety check that cannot run blocks, it doesn't pass.
+
+## 2026-11-30: PCM-PAGE-010 — a failed GPU controls read was silent
+- **Family:** `page-startup`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135413](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135413)).
+- **Symptom:** if `/api/gpu` failed or timed out, the card stayed on "Reading the video card…"
+  and nothing reached `debug.log`.
+- **Root cause:** the catch set the state to "not loaded" and nothing else; HTTP errors weren't checked.
+- **Fix:** non-OK answers throw; the card shows "Could not read the GPU controls (reason); trying
+  again", and each new reason goes to `console.error` (and so to `debug.log`). The 5 s retry stays.
+- **Prevention:** `test_gpu_read_failure_is_shown_and_logged_then_retried`. Mutation-checked.
+- **Lesson:** a poll that fails says so on screen and in the log.
+
+## 2026-11-30: PCM-LAYOUT-013 — preset buttons lost keyboard focus every refresh
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135401](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135401)).
+- **Symptom:** a focused preset button was replaced every 5 s and focus went to the page.
+- **Root cause:** the buttons are rebuilt with innerHTML (the PCM-LAYOUT-008 rule, missed here).
+- **Fix:** remember the focused preset and focus its replacement.
+- **Prevention:** `test_preset_focus_survives_the_refresh`. Mutation-checked.
+- **Lesson:** every re-rendered control keeps focus, not only the one that was fixed before.
+
+## 2026-11-30: PCM-ISO-009 — the "no NVIDIA card" test used the machine's real card
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135437](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135437)).
+- **Symptom:** on a PC with an NVIDIA card (the owner's) the test would see real controls and fail.
+- **Root cause:** the test relied on CI having no NVIDIA card.
+- **Fix:** it serves `GPU_NONE`, as do the layout tests that need a small GPU card.
+- **Prevention:** the test itself. Not mutation-checked: needs an NVIDIA machine to fail.
+- **Lesson:** a test about "no hardware" fakes the absence.
+
+## 2026-11-30: PCM-ISO-010 — GPU tests checked POSTs after a fixed 300 ms wait
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #11 ([r4740135452](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135452)).
+- **Symptom:** on a slow runner the check could read a missing or previous POST.
+- **Root cause:** `wait_for_timeout(300)` and an always-true wait instead of waiting for the request.
+- **Fix:** `_post_gpu()` waits for the POST's response.
+- **Prevention:** all GPU POST checks use it.
+- **Lesson:** wait on the event, never on a time (rule already in best_practices.md).
+
+## 2026-11-30: CodeRabbit findings index for PR #11
+| CodeRabbit finding (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Validate the preset value before dictionary lookup](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135249) | Yes, fixed | PCM-INPUT-002 | `input-validation` |
+| [Check GPU Tweak II conflicts in the helper](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135260) | Yes, fixed | PCM-GPU-001 | `gpu-controls` |
+| [Handle a saved JSON null](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135277) | Yes, fixed | PCM-INPUT-003 | `input-validation` |
+| [Keep task-query failures separate from an absent task](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135292) | Yes, fixed | PCM-READ-002 | `read-status` |
+| [Do not report a disabled helper task as ready](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135298) | Yes, fixed | PCM-GPU-003 | `gpu-controls` |
+| [Unique staging file and serialized publication](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135310) | Yes, fixed | PCM-GPU-004 | `gpu-controls` |
+| [Do not keep a failed dispatch as the logon choice](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135323) | Yes, fixed | PCM-GPU-002 | `gpu-controls` |
+| [Start the elevated helper with -I; admin-only interpreter](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135335) | Yes, fixed | PCM-GPU-005 | `gpu-controls` |
+| [Requests saved while the helper runs wait for logon](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135389) | Yes, fixed | PCM-GPU-006 | `gpu-controls` |
+| [Preserve keyboard focus on preset buttons](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135401) | Yes, fixed | PCM-LAYOUT-013 | `layout-interaction` |
+| [Report GPU refresh failures](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135413) | Yes, fixed | PCM-PAGE-010 | `page-startup` |
+| [Keep a slider edit made during a GPU request](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135424) | Yes, fixed | PCM-GPU-007 | `gpu-controls` |
+| [Mock the no-NVIDIA state](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135437) | Yes, fixed | PCM-ISO-009 | `test-isolation` |
+| [Wait for the GPU request instead of sleeping](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740135452) | Yes, fixed | PCM-ISO-010 | `test-isolation` |

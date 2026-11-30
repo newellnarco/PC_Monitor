@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 import gpu_control as g
@@ -13,6 +15,7 @@ GPUTWEAK_TASK = "GPU Tweak II"
 DATA_DIR = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "PC Monitor")
 HELPER_INSTALLED = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"),
                                 "PC Monitor", "gpu_helper.py")
+QUERY_FAILED = "query failed"      # task_state: schtasks itself failed, nothing is known
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 NOW_FIELDS = "power.limit,power.min_limit,power.max_limit,power.default_limit,clocks.max.graphics"
 
@@ -33,6 +36,7 @@ class GpuService:
         self.heartbeat_file = os.path.join(data_dir, "fan_heartbeat.json")
         self._tweak_checked, self._tweak_running = 0.0, False
         self.fans = None                # FanLoop, when fan control runs (Windows + NVIDIA)
+        self._apply_lock = threading.Lock()
 
     @staticmethod
     def _process_names():
@@ -54,11 +58,12 @@ class GpuService:
             return None, f"GPU read failed: {e}"
 
     def task_state(self, name):
-        """'Ready', 'Running', 'Disabled'..., or None if the task doesn't exist."""
+        """'Ready', 'Running', 'Disabled'..., None if the task doesn't exist, or
+        QUERY_FAILED if schtasks could not be run or timed out (PCM-READ-002)."""
         try:
             out = self.run(["schtasks", "/Query", "/TN", name, "/FO", "CSV", "/NH"])
         except (OSError, subprocess.SubprocessError):
-            return None
+            return QUERY_FAILED
         if out.returncode != 0 or not out.stdout.strip():
             return None
         return out.stdout.strip().splitlines()[-1].split('","')[-1].strip('"')
@@ -70,15 +75,27 @@ class GpuService:
         except (OSError, ValueError):
             return None
 
+    def _conflict(self):
+        """GPU Tweak II running or starting at logon; `check_failed` when its task could
+        not be queried, which blocks changes like a conflict does."""
+        gt = self.task_state(GPUTWEAK_TASK)
+        c = g.gputweak_conflict(self.processes(), gt not in (None, "Disabled", QUERY_FAILED))
+        c["check_failed"] = gt == QUERY_FAILED
+        return c
+
+    def helper_ready(self):
+        """Installed and its task exists and is enabled (a Disabled task never runs)."""
+        return os.path.exists(self.helper) and self.task_state(TASK) not in (None, "Disabled", QUERY_FAILED)
+
     def state(self, power_log=()):
         lim, now = self.read_card()
-        gt = self.task_state(GPUTWEAK_TASK)
         request = self._read_json(self.request_file)
         result = self._read_json(self.result_file)
         st = {"available": lim is not None, "error": None if lim else now,
               "limits": lim, "now": now if lim else None,
-              "helper_ready": os.path.exists(self.helper) and self.task_state(TASK) is not None,
-              "conflict": g.gputweak_conflict(self.processes(), gt not in (None, "Disabled")),
+              "helper_ready": self.helper_ready(),
+              "helper_disabled": self.task_state(TASK) == "Disabled",
+              "conflict": self._conflict(),
               "presets": {k: g.PRESETS[k] for k in g.PRESET_ORDER},
               "request": request, "result": result,
               "performance_warning": g.performance_warning(power_log, time.time()),
@@ -92,7 +109,9 @@ class GpuService:
         req = self._read_json(self.request_file)
         if not isinstance(req, dict):
             return None
-        fan = g.PRESETS.get(req.get("preset"), {}).get("fan") if "preset" in req else req.get("fan")
+        preset = req.get("preset")
+        fan = (g.PRESETS.get(preset, {}).get("fan") if isinstance(preset, str) else None) \
+            if "preset" in req else req.get("fan")
         try:
             fan = g.validate_fan(fan)
         except g.Invalid:
@@ -112,22 +131,55 @@ class GpuService:
             setting = g.validate(body, lim)
         except g.Invalid as e:
             return 400, {"error": str(e)}
-        conflict = g.gputweak_conflict(self.processes(), self.task_state(GPUTWEAK_TASK) not in (None, "Disabled"))
+        conflict = self._conflict()
+        if conflict["check_failed"]:
+            return 409, {"error": "could not check whether GPU Tweak II starts at logon; try again"}
         if any(conflict.values()):
             return 409, {"error": "GPU Tweak II also controls this GPU; turn it off first"}
-        if not (os.path.exists(self.helper) and self.task_state(TASK) is not None):
+        if not self.helper_ready():
             return 409, {"error": "GPU controls are not enabled yet"}
         request = {"preset": setting["preset"]} if setting["preset"] else {
             k: setting[k] for k in ("power_w", "clock_cap", "fan")}
-        os.makedirs(os.path.dirname(self.request_file), exist_ok=True)
-        tmp = self.request_file + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(request, f)
-        os.replace(tmp, self.request_file)
-        out = self.run(["schtasks", "/Run", "/TN", TASK])
-        if out.returncode != 0:
-            return 500, {"error": "the GPU helper task could not be started"}
+        # One save at a time (the server is threaded): each helper run reads the request its
+        # own save published, and a failed start puts the previous choice back, so the next
+        # logon never applies a choice that was refused (PCM-GPU-002, PCM-GPU-004).
+        with self._apply_lock:
+            previous = self._read_bytes(self.request_file)
+            self._publish(json.dumps(request).encode())
+            try:
+                out = self.run(["schtasks", "/Run", "/TN", TASK])
+                started = out.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                started = False
+            if not started:
+                if previous is None:
+                    os.remove(self.request_file)
+                else:
+                    self._publish(previous)
+                return 500, {"error": "the GPU helper task could not be started"}
         return 200, {"request": request}
+
+    @staticmethod
+    def _read_bytes(path):
+        try:
+            with open(path, "rb") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+
+    def _publish(self, data):
+        """Write the request file atomically through a staging file of its own."""
+        d = os.path.dirname(self.request_file)
+        os.makedirs(d, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=d, prefix="gpu_request.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(tmp, self.request_file)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
 
     def setup(self, app_dir):
         """Start the one-time elevated setup (shows a Windows approval prompt)."""
