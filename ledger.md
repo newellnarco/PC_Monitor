@@ -1473,3 +1473,17 @@ the branch is cut.
   also protects setup on the Office PC.
 - **Lesson:** a check that reports "not trusted" must fail loudly when it can't read at all;
   and the earlier entry guessed at a cause before the error was visible: get the error first.
+
+## 2026-11-30: PCM-GPU-016 — the private-copy test counted the helper's own folder as outside
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, Windows CI on 2b4b704 (PR #11), the first run where the ACL tests
+  could read ACLs at all.
+- **Symptom:** `test_the_private_copy_is_admin_only_and_runs_the_helper` failed with the helper
+  imported fine (exit 0) but the repo folder listed as a path outside the copy.
+- **Root cause:** the test put the repo at `sys.path[0]` and then skipped index 0, but
+  `gpu_helper` inserts its own folder at index 0 again, pushing the test's entry to index 1.
+  A test bug: the real task's extra entry is `Program Files\PC Monitor`, which setup checks.
+- **Fix:** the test leaves out every entry equal to the helper's folder, by value not position.
+- **Prevention:** the same test, now passing on Windows CI; it still lists any other entry.
+- **Lesson:** filter lists by what an entry is, not where it was put; code under test can
+  reorder it.

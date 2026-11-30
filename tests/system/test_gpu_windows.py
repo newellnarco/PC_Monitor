@@ -121,8 +121,11 @@ def test_the_private_copy_is_admin_only_and_runs_the_helper(tmp_path):
     rt = tmp_path / "rt"
     _ps(f". '{acl}'; Copy-PrivatePython '{pathlib.Path(sys.executable).parent}' '{rt}'", timeout=600)
     assert _tree_check(rt) == "OK"
-    code = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); import gpu_helper, gpu_fans; "
-            f"print([p for p in sys.path[1:] if not p.lower().startswith({str(rt).lower()!r})])")
+    # gpu_helper puts its own folder (here the repo, in setup Program Files) first again, so
+    # the repo can appear more than once: leave out every copy of it, not just index 0.
+    code = (f"import os, sys; sys.path.insert(0, {str(ROOT)!r}); import gpu_helper, gpu_fans; "
+            f"print([p for p in sys.path if os.path.normcase(p) != os.path.normcase({str(ROOT)!r})"
+            f" and not p.lower().startswith({str(rt).lower()!r})])")
     out = subprocess.run([str(rt / "python.exe"), "-I", "-S", "-B", "-c", code],
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0 and out.stdout.strip() == "[]", out
