@@ -23,8 +23,9 @@ def srv(tmp_path, monkeypatch):
     """server module with its data files pointed at a temp folder and state reset."""
     for name, fname in (("SETTINGS_FILE", "settings.json"), ("LAST_FILE", "last_sample.json"),
                         ("ISSUE_LOG_FILE", "event_log.jsonl"),
-                        ("POWER_LOG_FILE", "power_log.jsonl")):
-        monkeypatch.setattr(server, name, str(tmp_path / fname))
+                        ("POWER_LOG_FILE", "power_log.jsonl"),
+                        ("ACTIVE_FILE", "active_issues.json"), ("READINGS_DIR", "readings")):
+        monkeypatch.setattr(server, name, str(tmp_path / fname), raising=False)
     server.settings.clear()
     server.settings.update(copy.deepcopy(FACTORY_SETTINGS))
     server._pending.clear()

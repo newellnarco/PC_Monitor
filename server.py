@@ -12,12 +12,14 @@ Sources
                             http://127.0.0.1:8085) - Windows exposes neither
                             without a kernel driver.
 """
+import atexit
 import ctypes
 import http.client
 import json
 import logging
 import os
 import re
+import signal
 import socket
 import subprocess
 import threading
@@ -256,41 +258,85 @@ def internet_loop():
 # ------------------------------------------------------- UPS over USB (HID)
 # CyberPower units (USB vendor 0x0764) report mains and load figures that
 # Windows' battery driver doesn't pass on. Report IDs follow NUT's cps-hid map.
+# "err" says why there is no reading (F19): "no UPS" and "could not read it" stay apart.
 ups_state = {"at": 0.0}
 
 
-def ups_loop():
-    try:
-        import hid
-    except ImportError:
-        return
-    dev = None
-    while True:
+class UpsNotFound(RuntimeError):
+    pass
+
+
+def _ups_error(msg):
+    """Record why the UPS can't be read; log it once per change, never silently."""
+    if ups_state.get("err") != msg:
+        log.warning("ups: %s", msg)
+    ups_state["err"] = msg
+
+
+def ups_read(hid, dev):
+    """Open the UPS if needed and take one reading into ups_state; returns the device."""
+    if dev is None:
+        info = next((d for d in hid.enumerate(0x0764) if d.get("usage_page") == 0x84), None)
+        if info is None:
+            raise UpsNotFound()
+        dev = hid.device()
         try:
-            if dev is None:
-                info = next(d for d in hid.enumerate(0x0764) if d.get("usage_page") == 0x84)
-                dev = hid.device()
-                dev.open_path(info["path"])
-            rep = lambda rid, size=8: dev.get_feature_report(rid, size)
-            word = lambda r, i=1: r[i] | (r[i + 1] << 8)
-            status = rep(0x0b)[1]
-            ups_state.update(
-                at=time.time(), input_v=word(rep(0x0f)), output_v=word(rep(0x12)),
-                load_pct=rep(0x13)[1], watts=word(rep(0x19)), max_watts=word(rep(0x18)),
-                nominal_v=rep(0x0e)[1], low_v=word(rep(0x10), 1), high_v=word(rep(0x10), 3),
-                runtime_s=word(rep(0x08), 2), on_mains=bool(status & 1),
-                discharging=bool(status & 4))
-            time.sleep(2)
-        except StopIteration:
-            time.sleep(30)          # no such UPS attached
+            dev.open_path(info["path"])
+        except Exception:
+            dev.close()
+            raise
+    rep = lambda rid, size=8: dev.get_feature_report(rid, size)
+    word = lambda r, i=1: r[i] | (r[i + 1] << 8)
+    try:
+        status = rep(0x0b)[1]
+        ups_state.update(
+            at=time.time(), input_v=word(rep(0x0f)), output_v=word(rep(0x12)),
+            load_pct=rep(0x13)[1], watts=word(rep(0x19)), max_watts=word(rep(0x18)),
+            nominal_v=rep(0x0e)[1], low_v=word(rep(0x10), 1), high_v=word(rep(0x10), 3),
+            runtime_s=word(rep(0x08), 2), on_mains=bool(status & 1),
+            discharging=bool(status & 4))
+    except Exception:
+        try:
+            dev.close()
+        except Exception:
+            pass
+        raise
+    return dev
+
+
+def ups_loop(load_hid=None, sleep=time.sleep, passes=None):
+    try:
+        hid = load_hid() if load_hid else __import__("hid")
+    except ImportError:
+        _ups_error("hidapi not installed, so the UPS can't be read (pip install hidapi)")
+        return
+    dev, n = None, 0
+    while passes is None or n < passes:
+        n += 1
+        try:
+            dev = ups_read(hid, dev)
+            if ups_state.get("err"):
+                log.info("ups reading again")
+            ups_state["err"] = None
+            sleep(2)
+        except UpsNotFound:
+            _ups_error("no CyberPower UPS found on USB")
+            sleep(30)
         except Exception as e:
-            log_failure("ups", e)
-            try:
-                dev and dev.close()
-            except Exception:
-                pass
+            _ups_error(f"read failed: {type(e).__name__}: {e}")
             dev = None
-            time.sleep(10)
+            sleep(10)
+
+
+def ups_problem(now):
+    """Why the snapshot has no UPS reading, or None when it has a fresh one."""
+    if now - ups_state["at"] < 10:
+        return None
+    if ups_state.get("err"):
+        return ups_state["err"]
+    if ups_state["at"]:
+        return f"no UPS reading for {now - ups_state['at']:.0f} s"
+    return "no UPS reading yet"
 
 
 # ------------------------------------------------------- internet speed test
@@ -542,6 +588,222 @@ def log_power(sev, msg, t=None):
         pass
 
 
+# ----------------------------------- readings log: survives power cuts (F19)
+READINGS_DIR = os.path.join(HERE, "readings")
+READINGS_KEEP_DAYS = 7
+_READINGS_NAME = re.compile(r"^readings-(\d{4}-\d{2}-\d{2})\.jsonl$")
+readings = None                    # the running server's ReadingsLog (set in __main__)
+
+
+class ReadingsLog:
+    """Append-only per-day JSON-lines file. Every line is flushed and fsynced before
+    write() returns, so a power cut loses at most the line being written."""
+
+    def __init__(self, folder, keep_days=READINGS_KEEP_DAYS, fsync=os.fsync, clock=time.time):
+        self.folder, self.keep_days, self.fsync, self.clock = folder, keep_days, fsync, clock
+        self._f, self._day, self._closed = None, None, False
+        self._lock = threading.Lock()
+
+    def _open(self, day):
+        os.makedirs(self.folder, exist_ok=True)
+        f = open(os.path.join(self.folder, f"readings-{day}.jsonl"), "ab")
+        try:
+            if f.tell():       # a line torn by a power cut must not swallow the next one
+                with open(f.name, "rb") as r:
+                    r.seek(-1, os.SEEK_END)
+                    if r.read(1) != b"\n":
+                        f.write(b"\n")
+        except OSError:
+            f.close()
+            raise
+        return f
+
+    def write(self, rec):
+        with self._lock:
+            if self._closed:
+                return False
+            try:
+                day = time.strftime("%Y-%m-%d", time.localtime(self.clock()))
+                if day != self._day:
+                    if self._f:
+                        self._f.close()
+                    self._f, self._day = None, None
+                    self._f, self._day = self._open(day), day
+                    self.prune()
+                self._f.write(json.dumps(rec, separators=(",", ":")).encode() + b"\n")
+                self._f.flush()
+                self.fsync(self._f.fileno())
+                return True
+            except (OSError, ValueError) as e:
+                log_failure("readings log", e)
+                if self._f:
+                    try:
+                        self._f.close()
+                    except OSError:
+                        pass
+                self._f, self._day = None, None
+                return False
+
+    def prune(self):
+        """Delete readings files more than keep_days days old (only names we write)."""
+        cutoff = _local_day(self.clock() - self.keep_days * 86400, "0000-00-00")
+        gone = []
+        try:
+            names = os.listdir(self.folder)
+        except OSError:
+            return gone
+        for name in names:
+            m = _READINGS_NAME.match(name)
+            if m and m.group(1) < cutoff:
+                try:
+                    os.remove(os.path.join(self.folder, name))
+                    gone.append(name)
+                except OSError as e:
+                    log_failure("readings prune", e)
+        return gone
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            if self._f:
+                try:
+                    self._f.close()
+                except OSError:
+                    pass
+            self._f = None
+
+
+def _readings_files(folder):
+    try:
+        return sorted(n for n in os.listdir(folder) if _READINGS_NAME.match(n))
+    except OSError:
+        return []
+
+
+def _rec_t(rec):
+    return rec["t"] if "t" in rec else rec.get("to")
+
+
+def _parse_lines(path):
+    out = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue          # a line torn by a power cut, or damage
+                if isinstance(rec, dict) and isinstance(_rec_t(rec), (int, float)):
+                    out.append(rec)
+    except OSError:
+        pass
+    return out
+
+
+def _local_day(t, fallback):
+    try:          # Windows' localtime refuses times before 1970 or far in the future
+        return time.strftime("%Y-%m-%d", time.localtime(t))
+    except (OSError, OverflowError, ValueError):
+        return fallback
+
+
+def load_readings(folder, since, until):
+    """Records with since <= t <= until, oldest first, from the files for those days."""
+    first, last = _local_day(since - 86400, "0000-00-00"), _local_day(until, "9999-99-99")
+    out = []
+    for name in _readings_files(folder):
+        if first <= _READINGS_NAME.match(name).group(1) <= last:
+            out += [r for r in _parse_lines(os.path.join(folder, name))
+                    if since <= _rec_t(r) <= until]
+    out.sort(key=_rec_t)
+    return out
+
+
+def last_record(folder, sample=False):
+    """The newest record (sample=True: the newest reading, skipping run markers)."""
+    for name in reversed(_readings_files(folder)):
+        recs = [r for r in _parse_lines(os.path.join(folder, name)) if not sample or "ev" not in r]
+        if recs:
+            return recs[-1]
+    return None
+
+
+def begin_run(rlog, boot_time, now=None):
+    """Mark the start of a run. If the previous run did not end with a clean "stop",
+    write a "gap" from its last record to now first, and return it."""
+    now = rlog.clock() if now is None else now
+    prev, gap = last_record(rlog.folder), None
+    if prev is not None and prev.get("ev") != "stop":
+        last_t = _rec_t(prev)
+        gap = {"ev": "gap", "from": last_t, "to": now, "rebooted": last_t < boot_time}
+        rlog.write(gap)
+    rlog.write({"ev": "start", "t": now, "pid": os.getpid()})
+    return gap
+
+
+def end_run(rlog):
+    rlog.write({"ev": "stop", "t": rlog.clock()})
+    rlog.close()
+
+
+def _r(v, nd=1):
+    return round(v, nd) if isinstance(v, (int, float)) else None
+
+
+def reading_row(t, cpu_t, gpu, board_t, usage, mhz, fans, ups, ups_err):
+    """One readings-log line: compact keys, rounded values (DESIGN.md F19)."""
+    gpu = gpu or {}
+    return {"t": round(t, 2), "cpu_t": _r(cpu_t), "gpu_t": _r(gpu.get("temp")),
+            "board_t": _r(board_t), "cpu_pct": _r(usage), "cpu_mhz": _r(mhz, None),
+            "gpu_pct": _r(gpu.get("util")), "gpu_w": _r(gpu.get("power")),
+            "gpu_mhz": _r(gpu.get("clock"), None),
+            "fans": {f["name"]: round(f["rpm"]) for f in fans if f.get("rpm") is not None},
+            "ups": {"in_v": ups["input_v"], "out_v": ups["output_v"], "load": ups["load_pct"],
+                    "w": ups["watts"], "on_bat": not ups["on_mains"], "rt": ups["runtime_s"]}
+            if ups else None,
+            "ups_err": ups_err}
+
+
+def load_history(folder, now, window, interval):
+    """Saved temperatures for the chart history: (t, gpu, cpu, zone), thinned to interval."""
+    rows, last = [], float("-inf")
+    for r in load_readings(folder, now - window, now):
+        if "ev" in r or r["t"] - last < interval - 0.05:
+            continue
+        rows.append((r["t"], r.get("gpu_t"), r.get("cpu_t"), r.get("board_t")))
+        last = r["t"]
+    return rows
+
+
+# ------------------- open issues on disk, so one in progress survives a power cut (F19)
+ACTIVE_FILE = os.path.join(HERE, "active_issues.json")
+
+
+def save_active(active):
+    """Write the open issues: temp file, fsync, then swap in, so it is never half written."""
+    tmp = ACTIVE_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(active, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, ACTIVE_FILE)
+    except OSError as e:
+        log_failure("active issues file", e)
+
+
+def read_active():
+    try:
+        with open(ACTIVE_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    return {k: v for k, v in d.items() if isinstance(v, dict) and isinstance(v.get("msg"), str)
+            and isinstance(v.get("since"), (int, float)) and v.get("sev") in ("error", "warn", "info")}
+
+
 def _span(seconds):
     return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min"
 
@@ -555,8 +817,25 @@ def _fmt_f(c):
     return f"{c * 9 / 5 + 32:.0f} °F"
 
 
+def _record_cleared(done, now, why=""):
+    """Move an issue that ended into the Events record; power trouble to the permanent one."""
+    done["end"] = round(now)
+    if done["id"].startswith("power_"):
+        log_power(done["sev"], f"{done['msg']} — lasted {_span(now - done['since'])}{why}",
+                  done["since"])
+    else:
+        done["msg"] += why
+        issue_log.appendleft(done)
+        try:
+            with open(ISSUE_LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(json.dumps(done) + chr(10))
+        except OSError:
+            pass
+
+
 def track_issues(now, found):
     """found: {id: (category, severity, message, hold_seconds)} true right now."""
+    before = set(_active)
     for key in list(_pending):
         if key not in found:
             del _pending[key]
@@ -565,20 +844,10 @@ def track_issues(now, found):
         if now - first >= hold:
             cur = _active.setdefault(key, {"id": key, "since": round(first)})
             cur.update(cat=cat, sev=sev, msg=msg)
-    for key in list(_active):
-        if key not in found:
-            done = _active.pop(key)
-            done["end"] = round(now)
-            if key.startswith("power_"):   # power trouble goes in the permanent record
-                log_power(done["sev"], f"{done['msg']} — lasted {_span(now - done['since'])}",
-                          done["since"])
-            else:
-                issue_log.appendleft(done)
-                try:
-                    with open(ISSUE_LOG_FILE, "a", encoding="utf-8") as f:
-                        f.write(json.dumps(done) + chr(10))
-                except OSError:
-                    pass
+    for key in [k for k in _active if k not in found]:
+        _record_cleared(_active.pop(key), now)
+    if set(_active) != before:         # on disk the moment one starts or ends (F19)
+        save_active(_active)
     order = {"error": 0, "warn": 1, "info": 2}
     return sorted(_active.values(), key=lambda i: (order[i["sev"]], i["since"]))
 
@@ -830,7 +1099,9 @@ def _sampler():
                          secs_left=secs)
 
         ups = dict(ups_state) if now - ups_state["at"] < 10 else None
+        ups_err = ups_problem(now)
         power["ups"] = ups
+        power["ups_err"] = ups_err
 
         # Issues happening right now
         found = {}
@@ -922,6 +1193,10 @@ def _sampler():
             latest.update(snap)
             if fresh:
                 history.append((t, temps["gpu"], temps["cpu"], temps["zone"]))
+
+        # Readings log: every pass, fsynced, so the seconds before a power cut are kept (F19)
+        if readings is not None:
+            readings.write(reading_row(now, cpu_temp, gpu, zone, usage, mhz, fans, ups, ups_err))
 
         # Black box: keep the latest readings on disk so they survive a crash
         if now - saved_t >= 2:
@@ -1033,31 +1308,68 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
 
-def check_last_shutdown():
-    """If the PC went down since the last saved readings, and Windows says it was
-    not a clean shutdown, record a hard shut-off with those final readings."""
+def kernel_power_41_since(t):
+    """True if Windows logged an unexpected power loss (Kernel-Power 41) since about t,
+    False if not, None if the event log could not be read."""
+    try:
+        since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t - 60))
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             "@(Get-WinEvent -FilterHashtable @{LogName='System';"
+             "ProviderName='Microsoft-Windows-Kernel-Power';Id=41;"
+             f"StartTime=[datetime]'{since}'}} -ErrorAction SilentlyContinue).Count"],
+            capture_output=True, text=True, timeout=40, creationflags=NO_WINDOW)
+        return int(out.stdout.strip() or 0) >= 1
+    except Exception as e:
+        log_failure("kernel-power query", e)
+        return None
+
+
+def _last_readings(rlog):
+    """The newest saved readings, in last_sample.json's shape: the black-box file or the
+    readings log, whichever is newer (the log is fsynced, the black box is not)."""
     try:
         with open(LAST_FILE, encoding="utf-8") as f:
             d = json.load(f)
-        t = float(d["t"])
+        d["t"] = float(d["t"])
     except (OSError, ValueError, KeyError, TypeError):
+        d = None
+    r = last_record(rlog.folder, sample=True) if rlog else None
+    if r and (d is None or r["t"] > d["t"]):
+        d = {"t": float(r["t"]), "cpu": r.get("cpu_t"), "gpu": r.get("gpu_t"),
+             "usage": round(r["cpu_pct"]) if isinstance(r.get("cpu_pct"), (int, float)) else None,
+             "gpu_power": r.get("gpu_w"),
+             "mains_v": (r.get("ups") or {}).get("in_v") if isinstance(r.get("ups"), dict) else None}
+    return d
+
+
+def check_last_shutdown(rlog=None, boot_time=None, kp41=kernel_power_41_since, threaded=True):
+    """Find out how the previous run ended. If the PC went down since the last saved readings
+    and Windows says it was not a clean shutdown, record a hard shut-off with those final
+    readings. Issues that were still open then are closed with the reason (F19)."""
+    open_issues = read_active()          # read before the sampler saves its own
+    if open_issues:
+        save_active({})
+    d = _last_readings(rlog)
+    boot = psutil.boot_time() if boot_time is None else boot_time
+    if d is None or d["t"] >= boot - 5:  # same Windows session: only the monitor restarted
+        end = d["t"] if d else time.time()
+        for issue in open_issues.values():
+            _record_cleared(issue, max(end, issue["since"]), " — interrupted when the monitor stopped")
         return
-    if t >= psutil.boot_time() - 5:
-        return                      # same Windows session: only the monitor restarted
+    t = d["t"]
 
     def worker():
-        try:
-            since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t - 60))
-            out = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                 "@(Get-WinEvent -FilterHashtable @{LogName='System';"
-                 "ProviderName='Microsoft-Windows-Kernel-Power';Id=41;"
-                 f"StartTime=[datetime]'{since}'}} -ErrorAction SilentlyContinue).Count"],
-                capture_output=True, text=True, timeout=40, creationflags=NO_WINDOW)
-            if int(out.stdout.strip() or 0) < 1:
-                return              # Windows shut down normally
-        except Exception:
+        lost = kp41(t)
+        lost = None if lost is None else bool(lost)
+        why = {True: " — interrupted by power loss", False: " — interrupted by a Windows restart",
+               None: " — interrupted when the PC went down (cause unknown)"}[lost]
+        for issue in open_issues.values():
+            _record_cleared(issue, max(t, issue["since"]), why)
+        if not lost:
             return
+        if rlog is not None:
+            rlog.write({"ev": "power_loss", "t": rlog.clock(), "last": t})
         parts = [f"mains {d['mains_v']} V" if d.get("mains_v") is not None else None,
                  f"CPU {_fmt_f(d['cpu'])}" if d.get("cpu") is not None else None,
                  f"GPU {_fmt_f(d['gpu'])}" if d.get("gpu") is not None else None,
@@ -1066,7 +1378,14 @@ def check_last_shutdown():
         log_power("error", "PC hard shut off (power cut, reset or freeze). Last readings: "
                   + ", ".join(p for p in parts if p), t)
 
-    threading.Thread(target=worker, daemon=True).start()
+    if threaded:
+        threading.Thread(target=worker, daemon=True).start()
+    else:
+        worker()
+
+
+def _stop_cleanly(*_):
+    raise SystemExit(0)                  # unwinds serve_forever, then atexit writes "stop"
 
 
 if __name__ == "__main__":
@@ -1076,7 +1395,17 @@ if __name__ == "__main__":
     except OSError as e:
         log.error("port %d already in use, another server is running (%s); exiting", PORT, e)
         raise SystemExit(1)
-    check_last_shutdown()
+    readings = ReadingsLog(READINGS_DIR)
+    readings.prune()
+    check_last_shutdown(readings)        # reads the last readings before this run adds any
+    if begin_run(readings, psutil.boot_time()):
+        log.warning("previous run ended without a clean stop (power cut, crash or kill)")
+    history.extend(load_history(READINGS_DIR, time.time(), HISTORY_SECONDS, settings["interval"]))
+    log.info("reloaded %d saved temperature readings", len(history))
+    atexit.register(end_run, readings)
+    for sig in ("SIGTERM", "SIGBREAK"):
+        if hasattr(signal, sig):
+            signal.signal(getattr(signal, sig), _stop_cleanly)
     for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, events_loop, speed_loop, ups_loop, board_loop,
                sampler):
         threading.Thread(target=fn, daemon=True).start()
