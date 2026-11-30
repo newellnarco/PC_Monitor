@@ -431,8 +431,118 @@ Not yet covered: the retry timing against a real failing WMI service.
   `tests/unit/test_board.py`, `test_board_card_partial_result_shows_what_was_read`, and the
   keyboard and reveal-then-reload steps in `test_board_card_masks_serial_until_shown` (ledger
   PCM-READ-001, PCM-LAYOUT-008, PCM-CICHECK-006, PCM-ISO-007).
+## F18. Three temperature cards (added 2026-11-30)
 
-## F18. Helper processes end with the server (added 2026-11-30)
+**Why.** The person: the "Temperature — last hour" card put GPU, CPU package and motherboard
+on one shared °F axis, so a cool sensor was a flat line squashed under a scale set by the
+hottest one (and by the 176 °F limit, which the old scale always kept in view). They asked
+for three separate cards, GPU, CPU and Motherboard temperature, each with its own chart and
+its own scale fitted to that sensor, "and same red band of bad" on each. This replaces the
+single graph card of F13 (F13 stays as the record of what it was).
+
+**Design.**
+- Three cards, `temp_gpu`, `temp_cpu` and `temp_board` (titles "GPU temperature",
+  "CPU temperature", "Motherboard temperature"), each drawing one series (`gpu`, `cpu`,
+  `zone`) over the last hour. They share the one history the page already keeps, so nothing
+  changes on the server's sampling side or in `/api/history`.
+- **Own scale.** `tempScale(values)` fits the axis to that card's readings: 2 °F of room
+  above and below, rounded out to 5 °F, at least 10 °F tall, grid step 2, 5, 10 or 20 °F
+  depending on the span. No sensor's scale depends on another's.
+- **Same red band on every card.** Each card shades everything above the recommended limit
+  (`LIMIT`, 176 °F) in the same light red with the same dashed line and label. When the
+  readings come within 10 °F of the limit, the scale stretches to include it so the band
+  sits at its true height. When they are far below it (a motherboard at 90 °F), the axis is
+  not stretched to 176 °F, since that would flatten the line again; instead a fixed 18 px red
+  strip across the top of the plot stands for "over 176 °F", labelled "off this scale".
+  The threshold itself is unchanged (one limit for all three, as before).
+- **Stochastic** (14-3-3 on 15 s bars, right-hand 0 to 100 scale) stays, on the CPU card
+  only, computed from CPU readings only. It no longer falls back to the GPU when there is no
+  CPU reading, since that would draw a GPU indicator on the CPU card.
+- **Read every.** Each card's title bar has the "read every" selector and the sample count.
+  They are the same setting: changing one changes all three and saves once.
+- **Hover** shows the time and that sensor's reading. The big number above each chart is
+  the latest reading, coloured with `tempColor`.
+- **Cards like the others.** Each can be moved, resized and hidden on its own in Edit mode,
+  and shows up in the hidden-cards list under its own name. They keep the graph card rules:
+  fixed height once resized, never shorter than `TEMP_MIN_H` (240 px), never narrower than
+  `CARD_W` (300 px).
+- **Automatic layout.** The other cards are packed into columns as before; the three
+  temperature cards go below them, side by side, sharing the width of the columns (with
+  one column they stack). If that is taller than the screen, more columns are used first;
+  as a last resort the temperature cards share the height that is left, down to
+  `TEMP_MIN_H`, and past that the window scrolls.
+- **Saved settings from before the split** (`server.py`, `apply_settings`): a hidden
+  `temps` card becomes all three hidden; a saved `temps` position becomes three cards in the
+  same place, side by side when it was at least three cards wide, otherwise stacked. The
+  page's usual overlap rules then settle them. Settings that already name the new cards are
+  left alone.
+
+**Tests** (written before the build):
+- Unit `tests/unit/test_server_logic.py`: `test_old_hidden_temps_card_hides_all_three`,
+  `test_old_wide_temps_layout_splits_side_by_side`,
+  `test_old_narrow_temps_layout_stacks`, `test_new_temperature_cards_win_over_old_temps`,
+  and the existing hidden/layout tests with the new ids.
+- System `tests/system/test_dashboard.py`: every card renders (now with the three new
+  ids, in browser and app-window modes); `test_each_temperature_card_has_its_own_scale`
+  (fed readings of about 150, 120 and 90 °F: each axis fits its own sensor, the motherboard
+  axis is not stretched to the limit); `test_red_band_on_every_temperature_card` (reads the
+  canvas pixels at the top of each plot); `test_stochastic_only_on_the_cpu_card`;
+  `test_read_every_selector_is_shared_by_the_temperature_cards`;
+  `test_each_temperature_card_hides_on_its_own`; `test_graph_card_resizes` and the
+  drag/resize/overflow tests for each of the three cards;
+  `test_old_temps_layout_shows_three_cards_without_overlap`.
+- Real window `tests/system/test_app_window.py`: the saved layout used there is the
+  person's real pre-split one (with `temps`); the three cards appear, fit the screen,
+  resize and move.
+
+Not yet covered: how the cards look (checked by eye in the real window, screenshot in the PR).
+- 2026-11-30 (F18, change while building): **no stochastic on the temperature cards.** The
+  person, after the design above was written: "remove stochastic from temp cards". So the
+  stochastic overlay (14-3-3 on 15 s bars), its right-hand 0 to 100 scale, its 20 % and 80 %
+  lines and its legend are gone from every temperature card, the CPU card included, and the
+  code that computed it was removed. The plot uses the room the right-hand scale took. The
+  design bullet above that keeps it on the CPU card no longer applies. Test:
+  `test_no_stochastic_on_the_temperature_cards` (replaces the planned
+  `test_stochastic_only_on_the_cpu_card`), and the real-window test checks the same.
+- 2026-11-30 (F18, change while building): **the time shown follows the card's width.** The
+  person: "change chart to show as much time as resized to for all temps gauges". Each
+  temperature card no longer shows a fixed last hour. Its window is the plot width times
+  `SECS_PER_PX` (6 s per pixel), so a 300 px card shows about 25 minutes, a card a third of a
+  1600 px screen about 50 minutes, and a full-width card about 2.5 hours. It changes live
+  while the card is resized, and the card's title says what it shows ("GPU temperature ·
+  last 25 min"). The time-axis labels are spaced to the window. The sample count is no longer
+  in the title bar ("read every" stays).
+  - **History kept long enough for the widest card.** A card can't be wider than the screen
+    in the app window, and 6 s/px across a 3840 px (4K at 100 %) screen is 6.4 hours, so the
+    server now keeps 8 hours (`HISTORY_SECONDS` 3600 to 28800, one reading per second at
+    most: about 29 000 rows, under 1 MB of JSON once at page load). `/api/settings` reports it
+    as `history_seconds` and the page keeps the same amount, so the two can't disagree. A
+    window wider than the history kept is capped at it.
+  - **Drawing cost.** With up to 28 800 points per card, each line is drawn with one low and
+    one high point per pixel column, which looks the same and stays cheap at one redraw a
+    second.
+  Tests: integration `test_history_drops_rows_older_than_the_history_kept` (was
+  `..._older_than_an_hour`, which encoded the old 1 h), `test_settings_get_includes_choices`
+  (now also `history_seconds`); system `test_time_shown_follows_the_card_width` (drag a card
+  wider: its window grows by 6 s per extra pixel and its title changes),
+  `test_history_kept_covers_the_widest_card`.
+- 2026-11-30 (F18, found in the real window): at 300 px the title bar could not hold the
+  card name, "last 22 min", "read every" and its selector, so the selector was cut off. The
+  title bar now holds the name and the time shown ("last 22 min"); "read every" and its
+  selector sit at the right of the row with the current reading. The off-scale band label is
+  shortened to "Over 176°F (above this scale)" so it fits a 300 px card.
+- 2026-11-30 (F18): the selector's label is "every" (not "read every") so the reading row
+  fits one line at 300 px; its tooltip still says "How often temperatures are read". Ledger
+  PCM-LAYOUT-009.
+- 2026-11-30 (F18, CodeRabbit review of PR #7): "within 10 °F of the limit" is measured from
+  the highest reading itself, not from the padded and rounded top of the scale (ledger
+  PCM-LAYOUT-010). The band's lower edge is kept inside the plot, so when every reading is
+  above the limit the whole plot is shaded (PCM-LAYOUT-011). Tests:
+  `test_each_temperature_card_has_its_own_scale` (164 °F and 166 °F cases),
+  `test_red_band_stays_inside_the_plot_above_the_limit`.
+
+
+## F19. Helper processes end with the server (added 2026-11-30)
 The server starts helper programs: `nvidia-smi -l 1` (streams GPU readings for as long as it
 runs) and short PowerShell queries. Windows does not end a program's children when the program
 is stopped, so each time the server was restarted (killed, or its window closed by `app.py`'s

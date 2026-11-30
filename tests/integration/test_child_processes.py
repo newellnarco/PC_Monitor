@@ -1,5 +1,5 @@
 """Integration test (Windows): helper programs the server starts end when the server
-process is killed outright (design F18, ledger PCM-INST-003)."""
+process is killed outright (design F19, ledger PCM-INST-003)."""
 import os
 import subprocess
 import sys

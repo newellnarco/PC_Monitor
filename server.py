@@ -30,7 +30,8 @@ import psutil
 
 HOST, PORT = "127.0.0.1", int(os.environ.get("PC_MONITOR_PORT", 8765))
 INTERVAL = 1.0
-HISTORY_SECONDS = 3600
+# 8 h: enough for a temperature card as wide as a 4K screen at 6 s per pixel (DESIGN.md F18)
+HISTORY_SECONDS = 8 * 3600
 LHM_URL = "http://127.0.0.1:8085/data.json"
 HERE = os.path.dirname(os.path.abspath(__file__))
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -70,15 +71,48 @@ TEMP_LIMIT_C = 80              # same 176 °F ceiling the page marks in red
 # User preferences, edited from the page (Edit / Save) and kept across restarts
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
 LAST_FILE = os.path.join(HERE, "last_sample.json")
-CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo", "temps")
+# One temperature card per sensor (DESIGN.md F18); before 2026-11-30 they were one card, "temps".
+TEMP_CARDS = ("temp_gpu", "temp_cpu", "temp_board")
+CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo") + TEMP_CARDS
+CARD_W, CARD_GAP = 300, 8           # card width and gap, as in index.html
 INTERVALS = (1, 2, 5, 10, 30, 60)   # seconds between temperature readings
 LIST_MAX = 20                       # most rows the Memory / Events lists can show
 settings = {"interval": 1, "hidden": [], "window": None, "layout": None,
             "top_procs": 5, "events_shown": 5}
 
 
+def _split_old_temp_card(new):
+    """Settings saved before the temperature graph became three cards name one card, "temps".
+    Hidden, it hides all three; its saved place is shared by the three, side by side if it
+    was at least three cards wide, otherwise stacked (the page then settles any overlap).
+    Settings that already name one of the new cards are left as they are."""
+    hidden = new.get("hidden")
+    if isinstance(hidden, list) and "temps" in hidden:
+        hidden = [c for c in hidden if c != "temps"]
+        if not any(c in hidden for c in TEMP_CARDS):
+            hidden += TEMP_CARDS
+        new = {**new, "hidden": hidden}
+    lay = new.get("layout")
+    if isinstance(lay, dict) and "temps" in lay:
+        old, lay = lay["temps"], {k: v for k, v in lay.items() if k != "temps"}
+        if (not any(c in lay for c in TEMP_CARDS) and isinstance(old, dict)
+                and all(isinstance(old.get(k), (int, float)) for k in "xyw")):
+            x, y, w, h = int(old["x"]), int(old["y"]), int(old["w"]), old.get("h")
+            if w >= 3 * CARD_W + 2 * CARD_GAP:
+                cw = (w - 2 * CARD_GAP) // 3
+                for i, cid in enumerate(TEMP_CARDS):
+                    lay[cid] = {"x": x + i * (cw + CARD_GAP), "y": y, "w": cw, "h": h}
+            else:
+                step = (h if isinstance(h, (int, float)) else 360) + CARD_GAP
+                for i, cid in enumerate(TEMP_CARDS):
+                    lay[cid] = {"x": x, "y": int(y + i * step), "w": w, "h": h}
+        new = {**new, "layout": lay}
+    return new
+
+
 def apply_settings(new):
     """Merge validated values from `new` into settings."""
+    new = _split_old_temp_card(new)
     if new.get("interval") in INTERVALS:
         settings["interval"] = new["interval"]
     for key in ("top_procs", "events_shown"):     # rows listed on the Memory / Events cards
@@ -160,7 +194,7 @@ class Pdh:
         return v.value if rc == 0 and v.CStatus in (0, 1) else None
 
 
-# ---------------------------------------------------- child processes (F18)
+# ---------------------------------------------------- child processes (F19)
 _job = None   # kept open for the life of the process; closing it ends every child
 
 
@@ -1007,7 +1041,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(body, "application/json")
         elif path == "/api/settings":
             self._send(json.dumps({**settings, "intervals": INTERVALS,
-                                   "list_max": LIST_MAX}).encode(), "application/json")
+                                   "list_max": LIST_MAX,
+                                   "history_seconds": HISTORY_SECONDS}).encode(), "application/json")
         elif path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 self._send(f.read(), "text/html; charset=utf-8")

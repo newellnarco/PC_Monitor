@@ -52,7 +52,7 @@ def test_options_with_values_before_the_script():
     assert not runs_our_script("python.exe", ["python.exe", "-W", "server.py", "other.py"], HERE, HERE)
 
 
-# ------------------------------------------------ orphaned nvidia-smi readers (F18)
+# ------------------------------------------------ orphaned nvidia-smi readers (F19)
 FIELDS = "name,temperature.gpu,utilization.gpu"
 OURS = ["nvidia-smi", f"--query-gpu={FIELDS}", "--format=csv,noheader,nounits", "-l", "1"]
 
