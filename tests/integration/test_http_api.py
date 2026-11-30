@@ -120,3 +120,22 @@ def test_negative_content_length_is_refused(api, srv):
     for path in ("/api/log", "/api/settings"):
         status = api("POST", path, "{}", {"Content-Length": "-1"})[0]
         assert status == 400, path
+
+
+def test_a_settings_save_that_fails_changes_nothing(api, srv, tmp_path, monkeypatch):
+    """CodeRabbit PR #14 (PCM-INPUT-004): settings were changed in memory before the file
+    write; when the write failed the page said "not saved" while the change was live."""
+    hdr = {"Content-Type": "application/json", "Origin": f"http://{srv.HOST}:{srv.PORT}"}
+    monkeypatch.setattr(srv, "SETTINGS_FILE", str(tmp_path))       # a folder: open() fails
+    before = json.loads(json.dumps(srv.settings))
+    body = json.dumps({"psu_replaced_at": time.time() - 5, "events_shown": 9})
+    status, _, _ = api("POST", "/api/settings", body, hdr)
+    assert status == 400
+    assert srv.settings == before
+
+
+def test_a_power_supply_time_is_never_stored_in_the_future(srv):
+    """CodeRabbit PR #14: a time up to 60 s ahead is accepted but stored as now, so a shut-off
+    right after the click still counts."""
+    srv.apply_settings({"psu_replaced_at": time.time() + 30})
+    assert srv.settings["psu_replaced_at"] <= time.time()

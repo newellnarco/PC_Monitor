@@ -194,7 +194,7 @@ def apply_settings(new):
                 settings["temp_targets"][key] = list(tt[key])
     psu = new.get("psu_replaced_at")      # when the power supply was replaced (PCM-GPU-019)
     if isinstance(psu, (int, float)) and not isinstance(psu, bool) and 0 < psu <= time.time() + 60:
-        settings["psu_replaced_at"] = float(psu)
+        settings["psu_replaced_at"] = min(float(psu), time.time())    # never in the future
     win = new.get("window")
     if isinstance(win, dict) and all(isinstance(win.get(k), int) for k in ("x", "y", "width", "height")):
         settings["window"] = {k: win[k] for k in ("x", "y", "width", "height")}
@@ -1672,9 +1672,16 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 <= size <= 1_000_000:          # a negative length would read to EOF
                 return self._send(b"bad length", "text/plain", 400)
             body = json.loads(self.rfile.read(size))
+            before = json.loads(json.dumps(settings))
             apply_settings(body if isinstance(body, dict) else {})
-            with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-                json.dump(settings, f, indent=2)
+            try:
+                with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+                    json.dump(settings, f, indent=2)
+            except OSError:
+                # not saved: nothing changes, so the page's "not saved" is true (PCM-INPUT-004)
+                settings.clear()
+                settings.update(before)
+                raise
         except (ValueError, OSError):
             return self._send(b"bad request", "text/plain", 400)
         self._send(json.dumps(settings).encode(), "application/json")

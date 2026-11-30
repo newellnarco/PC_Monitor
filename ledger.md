@@ -1963,3 +1963,26 @@ the branch is cut.
 | [Preserve focus on the replacement button](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299889) | Yes, fixed | PCM-LAYOUT-015 | `layout-interaction` |
 | [Check the save response before confirming success](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299904) | Yes, fixed | PCM-GPU-021 | `gpu-controls` |
 | [Add the required crowded-layout case](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744299926) | Yes, test added (`test_the_fan_message_fits_a_crowded_layout`); no failure, so no entry | PCM-GPU-018 follow-up | `layout-interaction` |
+
+## 2026-12-01: PCM-INPUT-004 — a settings save that failed to write still changed the running settings
+- **Family:** `input-validation`
+- **Discovered:** CodeRabbit on PR #14 ([r4744414207](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744414207)).
+- **Symptom:** none seen. When `settings.json` could not be written, POST /api/settings answered 400 but the new values were already applied in memory, so the page's "the warning stays" message after a failed power supply save could be untrue until the next restart.
+- **Root cause:** `apply_settings` changed the live dictionary before the file write, and nothing put it back when the write raised.
+- **Fix:** the handler copies the settings first and restores them if the write fails.
+- **Prevention:** integration `test_a_settings_save_that_fails_changes_nothing` (mutation-checked).
+- **Lesson:** a save that reports failure must leave every copy of the state as it was.
+
+## 2026-12-01: PCM-INPUT-005 — a power supply time slightly in the future was stored as is
+- **Family:** `input-validation`
+- **Discovered:** CodeRabbit on PR #14 (review body, [server.py:196](https://github.com/newellnarco/PC_Monitor/pull/14#pullrequestreview-6118993585)).
+- **Symptom:** none seen. A time up to 60 s ahead of the server clock was saved, so a hard shut-off ending in that window would not bring the warning back.
+- **Fix:** the stored time is capped at the server's current time.
+- **Prevention:** integration `test_a_power_supply_time_is_never_stored_in_the_future` (mutation-checked).
+- **Lesson:** clamp a client clock to the server clock before using it as a cut-off.
+
+## 2026-12-01: CodeRabbit findings index for PR #14 (follow-ups)
+| CodeRabbit finding (PR #14) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [A failed settings save still changes memory](https://github.com/newellnarco/PC_Monitor/pull/14#discussion_r4744414207) | Yes, fixed | PCM-INPUT-004 | `input-validation` (CodeRabbit suggested `test-isolation`; the defect is in the handler, not the tests) |
+| [Cap the stored replacement time at now (server.py:196)](https://github.com/newellnarco/PC_Monitor/pull/14#pullrequestreview-6118993585) | Yes, fixed | PCM-INPUT-005 | `input-validation` |
