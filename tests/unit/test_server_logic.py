@@ -2,6 +2,8 @@
 issue tracking and the permanent power log."""
 import json
 
+import pytest
+
 
 # ------------------------------------------------------------ apply_settings
 def test_interval_accepts_only_known_values(srv):
@@ -91,6 +93,134 @@ def test_unrelated_keys_leave_settings_alone(srv):
     before = dict(srv.settings)
     srv.apply_settings({"something": 1})
     assert srv.settings == before
+
+
+# ------------------------------------------------------------ fan_ranges (F21)
+def test_fan_ranges_default(srv):
+    assert srv.FAN_RANGES == {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
+    assert srv.settings["fan_ranges"] == srv.FAN_RANGES
+
+
+def test_fan_ranges_accept_valid_lists(srv):
+    srv.apply_settings({"fan_ranges": {"pump": [1500, 2500, 4000, 5000], "cpu_fan": [0, 0, 3000, 3000]}})
+    assert srv.settings["fan_ranges"] == {"pump": [1500, 2500, 4000, 5000], "cpu_fan": [0, 0, 3000, 3000]}
+
+
+def test_fan_ranges_reject_bad_lists(srv):
+    before = json.loads(json.dumps(srv.settings["fan_ranges"]))
+    for bad in ([1, 2, 3], [1, 2, 3, 4, 5], [True, 2, 3, 4], [1.0, 2, 3, 4], ["1", 2, 3, 4],
+                [-1, 2, 3, 4], [1, 2, 3, 20001], [1, 3, 2, 4], "1,2,3,4", None, {"a": 1}):
+        srv.apply_settings({"fan_ranges": {"pump": bad, "cpu_fan": bad}})
+    for bad in ("x", [1, 2, 3, 4], None, 5):
+        srv.apply_settings({"fan_ranges": bad})
+    assert srv.settings["fan_ranges"] == before
+    srv.apply_settings({"fan_ranges": {"gpu": [1, 2, 3, 4]}})     # unknown kind: ignored
+    assert srv.settings["fan_ranges"] == before
+
+
+def test_fan_ranges_one_kind_at_a_time(srv):
+    srv.apply_settings({"fan_ranges": {"pump": [1000, 2000, 3000, 4000]}})
+    assert srv.settings["fan_ranges"] == {"pump": [1000, 2000, 3000, 4000], "cpu_fan": [1, 400, 2200, 2800]}
+    assert srv.FAN_RANGES["pump"] == [2000, 2600, 4200, 6000], "the defaults must not change"
+
+
+def _fans(pump, cpu):
+    out = [{"name": "System Fan #1", "rpm": 900}]
+    if pump is not None:
+        out.append({"name": "Pump Fan", "rpm": pump})
+    if cpu is not None:
+        out.append({"name": "CPU Fan", "rpm": cpu})
+    return out
+
+
+@pytest.mark.parametrize("pump, cpu, swapped", [
+    (1623, 3183, True),        # the readings before the cables were swapped back
+    (3269, 1581, False),       # after
+    (None, 3183, False),       # no pump sensor
+    (1623, None, False),
+    (0, 3183, False),          # a stopped pump has its own event, not "swapped"
+    (2599, 2201, True),        # just past both yellow edges
+    (2600, 2201, False),
+    (2599, 2200, False),
+])
+def test_fans_look_swapped(srv, pump, cpu, swapped):
+    assert srv.fans_look_swapped(_fans(pump, cpu)) is swapped
+
+
+def test_fans_swapped_follows_saved_ranges(srv):
+    srv.apply_settings({"fan_ranges": {"cpu_fan": [1, 400, 3500, 4000]}})
+    assert not srv.fans_look_swapped(_fans(1623, 3183))
+
+
+def test_swapped_issue_raised_only_when_swapped(srv):
+    found = {}
+    srv.add_fan_issues(found, _fans(1623, 3183))
+    cat, sev, msg, hold = found["fans_swapped"]
+    assert (cat, sev, hold) == ("CPU", "warn", 5)
+    assert "swapped" in msg and "CPU_FAN" in msg and "PUMP_FAN" in msg
+    found = {}
+    srv.add_fan_issues(found, _fans(3269, 1581))
+    assert found == {}
+
+
+# ------------------------------------------------------------ temp_targets (F22)
+def test_temp_targets_default(srv):
+    assert srv.TEMP_TARGETS == {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}
+    assert srv.settings["temp_targets"] == srv.TEMP_TARGETS
+
+
+def test_temp_targets_accept_valid(srv):
+    srv.apply_settings({"temp_targets": {"gpu": [150, 170], "cpu": [32, 250], "zone": [120, 120]}})
+    assert srv.settings["temp_targets"] == {"gpu": [150, 170], "cpu": [32, 250], "zone": [120, 120]}
+
+
+def test_temp_targets_reject_bad(srv):
+    before = json.loads(json.dumps(srv.settings["temp_targets"]))
+    for bad in ([150], [150, 160, 170], [True, 160], [150.0, 160], ["150", 160], [31, 160],
+                [150, 251], [170, 160], "150,160", None, {"t": 1}):
+        srv.apply_settings({"temp_targets": {"gpu": bad, "cpu": bad, "zone": bad}})
+    for bad in ("x", [150, 160], None, 5):
+        srv.apply_settings({"temp_targets": bad})
+    srv.apply_settings({"temp_targets": {"hotspot": [150, 160]}})     # unknown sensor: ignored
+    assert srv.settings["temp_targets"] == before
+
+
+def test_temp_targets_one_sensor_at_a_time(srv):
+    srv.apply_settings({"temp_targets": {"zone": [100, 120]}})
+    assert srv.settings["temp_targets"] == {"gpu": [167, 176], "cpu": [158, 176], "zone": [100, 120]}
+    assert srv.TEMP_TARGETS["zone"] == [113, 131], "the defaults must not change"
+
+
+def _c(f):
+    return (f - 32) * 5 / 9
+
+
+def test_temp_events_use_each_sensors_limit(srv):
+    """Coordinator, PR #9: Events must use the same per-sensor limits as the page (F22)."""
+    found = {}
+    srv.add_temp_issues(found, _c(175), _c(175), _c(130))      # all at or below their limits
+    assert found == {}
+    srv.add_temp_issues(found, _c(177), _c(177), _c(132))
+    assert set(found) == {"gpu_temp", "cpu_temp", "board_temp"}
+    assert found["board_temp"][:2] == ("Motherboard", "warn")
+    assert found["gpu_temp"][1] == "warn" and found["cpu_temp"][1] == "warn"
+    found = {}
+    srv.add_temp_issues(found, 91, 96, None)                    # the error levels are unchanged
+    assert found["gpu_temp"][1] == "error" and found["cpu_temp"][1] == "error"
+
+
+def test_temp_events_follow_saved_limits(srv):
+    srv.apply_settings({"temp_targets": {"zone": [100, 120], "gpu": [150, 160]}})
+    found = {}
+    srv.add_temp_issues(found, _c(161), _c(170), _c(121))
+    assert set(found) == {"gpu_temp", "board_temp"}
+
+
+def test_factory_settings_match_the_server_defaults(srv):
+    """CodeRabbit PR #9 (PCM-ISO-010): a setting missing from the tests' factory defaults keeps
+    the developer's saved value in every test that resets to them."""
+    from conftest import FACTORY_SETTINGS
+    assert FACTORY_SETTINGS == srv.DEFAULT_SETTINGS
 
 
 # ------------------------------------------------------------ small helpers
@@ -188,7 +318,7 @@ def test_fixture_starts_from_factory_defaults_not_saved_settings(srv):
     assert srv.POWER_LOG_FILE != srv.os.path.join(srv.HERE, "power_log.jsonl")
 
 
-# ---- DESIGN.md F18 (2026-11-30): all three temperature series start together (PCM-READ-003)
+# ---- DESIGN.md F18 (2026-11-30): all three temperature series start together (PCM-READ-008)
 def test_motherboard_reading_never_mixes_sensors(srv):
     pick = srv.pick_board_temp
     assert pick(acpi=27.9, board=None, board_seen=False) == 27.9     # no board sensor: ACPI as before

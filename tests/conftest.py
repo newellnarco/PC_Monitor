@@ -15,7 +15,10 @@ import server  # noqa: E402
 # Factory defaults, written out rather than copied from server.settings: importing
 # server.py loads the developer's own settings.json, which must not leak into tests.
 FACTORY_SETTINGS = {"interval": 1, "hidden": [], "window": None, "layout": None,
-                    "top_procs": 5, "events_shown": 5}
+                    "top_procs": 5, "events_shown": 5,
+                    "fan_ranges": {"pump": [2000, 2600, 4200, 6000],
+                                   "cpu_fan": [1, 400, 2200, 2800]},
+                    "temp_targets": {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}}
 
 
 @pytest.fixture
@@ -23,8 +26,9 @@ def srv(tmp_path, monkeypatch):
     """server module with its data files pointed at a temp folder and state reset."""
     for name, fname in (("SETTINGS_FILE", "settings.json"), ("LAST_FILE", "last_sample.json"),
                         ("ISSUE_LOG_FILE", "event_log.jsonl"),
-                        ("POWER_LOG_FILE", "power_log.jsonl")):
-        monkeypatch.setattr(server, name, str(tmp_path / fname))
+                        ("POWER_LOG_FILE", "power_log.jsonl"),
+                        ("ACTIVE_FILE", "active_issues.json"), ("READINGS_DIR", "readings")):
+        monkeypatch.setattr(server, name, str(tmp_path / fname), raising=False)
     server.settings.clear()
     server.settings.update(copy.deepcopy(FACTORY_SETTINGS))
     server._pending.clear()

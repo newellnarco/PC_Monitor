@@ -12,12 +12,15 @@ Sources
                             http://127.0.0.1:8085) - Windows exposes neither
                             without a kernel driver.
 """
+import atexit
 import ctypes
+import datetime
 import http.client
 import json
 import logging
 import os
 import re
+import signal
 import socket
 import subprocess
 import threading
@@ -28,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
+from gpu_service import GpuService
 from instances import gpu_reader_args, stop_orphan_gpu_readers
 
 HOST, PORT = "127.0.0.1", int(os.environ.get("PC_MONITOR_PORT", 8765))
@@ -68,19 +72,63 @@ try:
                 pass
 except OSError:
     pass
-TEMP_LIMIT_C = 80              # same 176 °F ceiling the page marks in red
 
 # User preferences, edited from the page (Edit / Save) and kept across restarts
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
 LAST_FILE = os.path.join(HERE, "last_sample.json")
 # One temperature card per sensor (DESIGN.md F18); before 2026-11-30 they were one card, "temps".
 TEMP_CARDS = ("temp_gpu", "temp_cpu", "temp_board")
-CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo") + TEMP_CARDS
+CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "gpuctl", "mem", "fans", "mobo") + TEMP_CARDS
 CARD_W, CARD_GAP = 300, 8           # card width and gap, as in index.html
 INTERVALS = (1, 2, 5, 10, 30, 60)   # seconds between temperature readings
 LIST_MAX = 20                       # most rows the Memory / Events lists can show
-settings = {"interval": 1, "hidden": [], "window": None, "layout": None,
-            "top_procs": 5, "events_shown": 5}
+gpu = GpuService()                  # GPU controls (DESIGN.md F20)
+# Expected RPM per fan kind (F21): [red_below, yellow_below, yellow_above, red_above]
+FAN_RANGES = {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
+FAN_RPM_MAX = 20000
+# Target and limit per temperature series, °F (F22): green <= target, yellow <= limit, red above
+TEMP_TARGETS = {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}
+TEMP_F_MIN, TEMP_F_MAX = 32, 250
+# every setting and its factory value; the tests check theirs match (PCM-ISO-010)
+DEFAULT_SETTINGS = {"interval": 1, "hidden": [], "window": None, "layout": None,
+                    "top_procs": 5, "events_shown": 5,
+                    "fan_ranges": {k: list(v) for k, v in FAN_RANGES.items()},
+                    "temp_targets": {k: list(v) for k, v in TEMP_TARGETS.items()}}
+settings = json.loads(json.dumps(DEFAULT_SETTINGS))      # a deep copy
+
+
+FAN_SWAP_HOLD_S = 5
+
+
+def fans_look_swapped(fans, ranges=None):
+    """F21: the pump reads slow (below its yellow) while the CPU fan reads fast (above its
+    yellow): their cables are probably on each other's header. A stopped pump (0 RPM) has its
+    own event, so it doesn't count as swapped. Same rule as the Fans card."""
+    ranges = ranges or settings["fan_ranges"]
+    rpm = {}
+    for f in fans:
+        low = (f.get("name") or "").lower()
+        kind = "pump" if "pump" in low else "cpu_fan" if "cpu fan" in low else None
+        if kind and f.get("rpm") is not None:
+            rpm.setdefault(kind, f["rpm"])
+    pump, cpu = rpm.get("pump"), rpm.get("cpu_fan")
+    return (pump is not None and cpu is not None and 0 < pump < ranges["pump"][1]
+            and cpu > ranges["cpu_fan"][2])
+
+
+def add_fan_issues(found, fans):
+    """F21: a swap goes to Events too, so it is on record even when nobody is watching."""
+    if fans_look_swapped(fans):
+        found["fans_swapped"] = ("CPU", "warn", "The pump and CPU fan readings look swapped: "
+                                 "check which cable is on the CPU_FAN and PUMP_FAN headers",
+                                 FAN_SWAP_HOLD_S)
+
+
+def _ints_ok(r, n, lo, hi):
+    """n ints (no bools) from lo to hi that never go down."""
+    return (isinstance(r, list) and len(r) == n
+            and all(isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi for v in r)
+            and all(a <= b for a, b in zip(r, r[1:])))
 
 
 def _split_old_temp_card(new):
@@ -133,6 +181,16 @@ def apply_settings(new):
                     ok[cid] = {"x": int(r["x"]), "y": int(r["y"]), "w": int(r["w"]),
                                "h": int(h) if isinstance(h, (int, float)) else None}
         settings["layout"] = ok or None
+    fr = new.get("fan_ranges")
+    if isinstance(fr, dict):      # each kind on its own; a bad list keeps the previous one
+        for kind in FAN_RANGES:
+            if _ints_ok(fr.get(kind), 4, 0, FAN_RPM_MAX):
+                settings["fan_ranges"][kind] = list(fr[kind])
+    tt = new.get("temp_targets")
+    if isinstance(tt, dict):      # [target, limit] per series; a bad pair keeps the previous one
+        for key in TEMP_TARGETS:
+            if _ints_ok(tt.get(key), 2, TEMP_F_MIN, TEMP_F_MAX):
+                settings["temp_targets"][key] = list(tt[key])
     win = new.get("window")
     if isinstance(win, dict) and all(isinstance(win.get(k), int) for k in ("x", "y", "width", "height")):
         settings["window"] = {k: win[k] for k in ("x", "y", "width", "height")}
@@ -296,6 +354,27 @@ def gpu_loop():
         time.sleep(3)
 
 
+def start_fan_control():
+    """Fan control (DESIGN.md F20 step 2): only with NVAPI (Windows, NVIDIA driver)."""
+    if os.name != "nt":
+        return
+    import atexit
+
+    from gpu_fans import FanLoop, Nvapi
+
+    def gpu_temp():
+        d = gpu_state["data"]
+        return d["temp"] if d and time.time() - gpu_state["at"] < 5 else None
+    try:
+        os.makedirs(os.path.dirname(gpu.heartbeat_file), exist_ok=True)
+    except OSError:
+        pass
+    gpu.fans = FanLoop(Nvapi, gpu.fan_setting, gpu_temp, gpu.heartbeat_file,
+                       log=lambda m: log.info("fans: %s", m))
+    atexit.register(gpu.fans.restore_auto)
+    threading.Thread(target=gpu.fans.run, daemon=True).start()
+
+
 # ------------------------------------------------------------- internet thread
 net_state = {"online": None, "latency_ms": None, "at": 0.0}
 
@@ -319,41 +398,92 @@ def internet_loop():
 # ------------------------------------------------------- UPS over USB (HID)
 # CyberPower units (USB vendor 0x0764) report mains and load figures that
 # Windows' battery driver doesn't pass on. Report IDs follow NUT's cps-hid map.
+# "err" says why there is no reading (F23): "no UPS" and "could not read it" stay apart.
 ups_state = {"at": 0.0}
 
 
-def ups_loop():
-    try:
-        import hid
-    except ImportError:
-        return
-    dev = None
-    while True:
+class UpsNotFound(RuntimeError):
+    pass
+
+
+def _ups_error(msg):
+    """Record why the UPS can't be read; log it once per change, never silently."""
+    if ups_state.get("err") != msg:
+        log.warning("ups: %s", msg)
+    ups_state["err"] = msg
+
+
+def ups_read(hid, dev):
+    """Open the UPS if needed and take one reading into ups_state; returns the device."""
+    if dev is None:
+        info = next((d for d in hid.enumerate(0x0764) if d.get("usage_page") == 0x84), None)
+        if info is None:
+            raise UpsNotFound()
+        dev = hid.device()
         try:
-            if dev is None:
-                info = next(d for d in hid.enumerate(0x0764) if d.get("usage_page") == 0x84)
-                dev = hid.device()
-                dev.open_path(info["path"])
-            rep = lambda rid, size=8: dev.get_feature_report(rid, size)
-            word = lambda r, i=1: r[i] | (r[i + 1] << 8)
-            status = rep(0x0b)[1]
-            ups_state.update(
-                at=time.time(), input_v=word(rep(0x0f)), output_v=word(rep(0x12)),
-                load_pct=rep(0x13)[1], watts=word(rep(0x19)), max_watts=word(rep(0x18)),
-                nominal_v=rep(0x0e)[1], low_v=word(rep(0x10), 1), high_v=word(rep(0x10), 3),
-                runtime_s=word(rep(0x08), 2), on_mains=bool(status & 1),
-                discharging=bool(status & 4))
-            time.sleep(2)
-        except StopIteration:
-            time.sleep(30)          # no such UPS attached
+            dev.open_path(info["path"])
+        except Exception:
+            dev.close()
+            raise
+    rep = lambda rid, size=8: dev.get_feature_report(rid, size)
+    word = lambda r, i=1: r[i] | (r[i + 1] << 8)
+    try:
+        status = rep(0x0b)[1]
+        ups_state.update(
+            at=time.time(), input_v=word(rep(0x0f)), output_v=word(rep(0x12)),
+            load_pct=rep(0x13)[1], watts=word(rep(0x19)), max_watts=word(rep(0x18)),
+            nominal_v=rep(0x0e)[1], low_v=word(rep(0x10), 1), high_v=word(rep(0x10), 3),
+            runtime_s=word(rep(0x08), 2), on_mains=bool(status & 1),
+            discharging=bool(status & 4))
+    except Exception:
+        try:
+            dev.close()
+        except Exception:
+            pass
+        raise
+    return dev
+
+
+def ups_loop(load_hid=None, sleep=time.sleep, passes=None):
+    try:
+        hid = load_hid() if load_hid else __import__("hid")
+    except ImportError:
+        _ups_error("hidapi not installed, so the UPS can't be read (pip install hidapi)")
+        return
+    dev, n = None, 0
+    while passes is None or n < passes:
+        n += 1
+        try:
+            dev = ups_read(hid, dev)
+            if ups_state.get("err"):
+                log.info("ups reading again")
+            ups_state["err"] = None
+            sleep(2)
+        except UpsNotFound:
+            _ups_error("no CyberPower UPS found on USB")
+            sleep(30)
         except Exception as e:
-            log_failure("ups", e)
-            try:
-                dev and dev.close()
-            except Exception:
-                pass
+            _ups_error(f"read failed: {type(e).__name__}: {e}")
             dev = None
-            time.sleep(10)
+            sleep(10)
+
+
+def ups_problem(now, state=None):
+    """Why the snapshot has no UPS reading, or None when it has a fresh one."""
+    state = ups_state if state is None else state
+    if now - state["at"] < 10:
+        return None
+    if state.get("err"):
+        return state["err"]
+    if state["at"]:
+        return f"no UPS reading for {now - state['at']:.0f} s"
+    return "no UPS reading yet"
+
+
+def ups_reading(now, state=None):
+    """(reading, reason): from ONE copy of the UPS state, so the two never disagree."""
+    snap = dict(ups_state if state is None else state)
+    return (snap if now - snap["at"] < 10 else None), ups_problem(now, snap)
 
 
 # ------------------------------------------------------- internet speed test
@@ -605,6 +735,265 @@ def log_power(sev, msg, t=None):
         pass
 
 
+# ----------------------------------- readings log: survives power cuts (F23)
+READINGS_DIR = os.path.join(HERE, "readings")
+READINGS_KEEP_DAYS = 7
+_READINGS_NAME = re.compile(r"^readings-(\d{4}-\d{2}-\d{2})\.jsonl$")
+readings = None                    # the running server's ReadingsLog (set in __main__)
+
+
+class ReadingsLog:
+    """Append-only per-day JSON-lines file. Every line is flushed and fsynced before
+    write() returns, so a power cut loses at most the line being written."""
+
+    def __init__(self, folder, keep_days=READINGS_KEEP_DAYS, fsync=os.fsync, clock=time.time):
+        self.folder, self.keep_days, self.fsync, self.clock = folder, keep_days, fsync, clock
+        self._f, self._day, self._closed = None, None, False
+        self._lock = threading.Lock()
+
+    def _open(self, day):
+        os.makedirs(self.folder, exist_ok=True)
+        f = open(os.path.join(self.folder, f"readings-{day}.jsonl"), "ab")
+        try:
+            if f.tell():       # a line torn by a power cut must not swallow the next one
+                with open(f.name, "rb") as r:
+                    r.seek(-1, os.SEEK_END)
+                    if r.read(1) != b"\n":
+                        f.write(b"\n")
+        except OSError:
+            f.close()
+            raise
+        return f
+
+    def write(self, rec, close_after=False):
+        with self._lock:
+            if self._closed:
+                return False
+            if close_after:            # last record: nothing may land after it
+                ok = self._write(rec)
+                self._close()
+                return ok
+            return self._write(rec)
+
+    def _write(self, rec):
+        try:
+            day = time.strftime("%Y-%m-%d", time.localtime(self.clock()))
+            if day != self._day:
+                if self._f:
+                    self._f.close()
+                self._f, self._day = None, None
+                self._f, self._day = self._open(day), day
+                self.prune()
+            self._f.write(json.dumps(rec, separators=(",", ":")).encode() + b"\n")
+            self._f.flush()
+            self.fsync(self._f.fileno())
+            return True
+        except (OSError, ValueError) as e:
+            log_failure("readings log", e)
+            if self._f:
+                try:
+                    self._f.close()
+                except OSError:
+                    pass
+            self._f, self._day = None, None
+            return False
+
+    def prune(self):
+        """Delete readings files more than keep_days days old (only names we write)."""
+        try:          # calendar days, so a daylight-saving change can't shift the cutoff
+            cutoff = str(datetime.date.fromtimestamp(self.clock())
+                         - datetime.timedelta(days=self.keep_days))
+        except (OSError, OverflowError, ValueError):
+            cutoff = "0000-00-00"
+        gone = []
+        try:
+            names = os.listdir(self.folder)
+        except OSError:
+            return gone
+        for name in names:
+            m = _READINGS_NAME.match(name)
+            if m and m.group(1) < cutoff:
+                try:
+                    os.remove(os.path.join(self.folder, name))
+                    gone.append(name)
+                except OSError as e:
+                    log_failure("readings prune", e)
+        return gone
+
+    def close(self):
+        with self._lock:
+            self._close()
+
+    def _close(self):
+        self._closed = True
+        if self._f:
+            try:
+                self._f.close()
+            except OSError:
+                pass
+        self._f = None
+
+
+def _readings_files(folder):
+    try:
+        return sorted(n for n in os.listdir(folder) if _READINGS_NAME.match(n))
+    except OSError:
+        return []
+
+
+def _rec_t(rec):
+    return rec["t"] if "t" in rec else rec.get("to")
+
+
+def _parse_lines(path):
+    out = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue          # a line torn by a power cut, or damage
+                if isinstance(rec, dict) and isinstance(_rec_t(rec), (int, float)):
+                    out.append(rec)
+    except OSError:
+        pass
+    return out
+
+
+def _local_day(t, fallback):
+    try:          # Windows' localtime refuses times before 1970 or far in the future
+        return time.strftime("%Y-%m-%d", time.localtime(t))
+    except (OSError, OverflowError, ValueError):
+        return fallback
+
+
+def load_readings(folder, since, until):
+    """Records with since <= t <= until, oldest first, from the files for those days."""
+    first, last = _local_day(since - 86400, "0000-00-00"), _local_day(until, "9999-99-99")
+    out = []
+    for name in _readings_files(folder):
+        if first <= _READINGS_NAME.match(name).group(1) <= last:
+            out += [r for r in _parse_lines(os.path.join(folder, name))
+                    if since <= _rec_t(r) <= until]
+    out.sort(key=_rec_t)
+    return out
+
+
+def last_record(folder, sample=False):
+    """The newest record (sample=True: the newest reading, skipping run markers)."""
+    for name in reversed(_readings_files(folder)):
+        recs = [r for r in _parse_lines(os.path.join(folder, name)) if not sample or "ev" not in r]
+        if recs:
+            return recs[-1]
+    return None
+
+
+def begin_run(rlog, boot_time, now=None):
+    """Mark the start of a run. If the previous run did not end with a clean "stop",
+    write a "gap" from its last record to now first, and return it."""
+    now = rlog.clock() if now is None else now
+    prev, gap = last_record(rlog.folder), None
+    if prev is not None and prev.get("ev") != "stop":
+        last_t = _rec_t(prev)
+        gap = {"ev": "gap", "from": last_t, "to": now, "rebooted": last_t < boot_time}
+        if not rlog.write(gap):
+            log.warning("could not record the gap after the previous run (%s)", gap)
+            gap = None
+    rlog.write({"ev": "start", "t": now, "pid": os.getpid()})
+    return gap
+
+
+def end_run(rlog):
+    rlog.write({"ev": "stop", "t": rlog.clock()}, close_after=True)
+
+
+def _r(v, nd=1):
+    return round(v, nd) if isinstance(v, (int, float)) else None
+
+
+def reading_row(t, cpu_t, gpu, board_t, usage, mhz, fans, ups, ups_err):
+    """One readings-log line: compact keys, rounded values (DESIGN.md F23)."""
+    gpu = gpu or {}
+    return {"t": round(t, 2), "cpu_t": _r(cpu_t), "gpu_t": _r(gpu.get("temp")),
+            "board_t": _r(board_t), "cpu_pct": _r(usage), "cpu_mhz": _r(mhz, None),
+            "gpu_pct": _r(gpu.get("util")), "gpu_w": _r(gpu.get("power")),
+            "gpu_mhz": _r(gpu.get("clock"), None),
+            "fans": {f["name"]: round(f["rpm"]) for f in fans if f.get("rpm") is not None},
+            "ups": {"in_v": ups["input_v"], "out_v": ups["output_v"], "load": ups["load_pct"],
+                    "w": ups["watts"], "on_bat": not ups["on_mains"], "rt": ups["runtime_s"]}
+            if ups else None,
+            "ups_err": ups_err}
+
+
+def load_history(folder, now, window, interval):
+    """Saved temperatures for the chart history: (t, gpu, cpu, zone), thinned to interval."""
+    rows, last = [], float("-inf")
+    for r in load_readings(folder, now - window, now):
+        if "ev" in r or r["t"] - last < interval - 0.05:
+            continue
+        rows.append((r["t"], r.get("gpu_t"), r.get("cpu_t"), r.get("board_t")))
+        last = r["t"]
+    return rows
+
+
+# ------------------- open issues on disk, so one in progress survives a power cut (F23)
+ACTIVE_FILE = os.path.join(HERE, "active_issues.json")
+
+
+def _durable_replace(src, dst):
+    """os.replace, but on Windows the rename itself is written through to disk
+    (MoveFileEx with MOVEFILE_WRITE_THROUGH), so a power cut can't undo it."""
+    if os.name == "nt":
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        if not k32.MoveFileExW(ctypes.c_wchar_p(src), ctypes.c_wchar_p(dst), 0x1 | 0x8):
+            raise ctypes.WinError(ctypes.get_last_error())
+    else:
+        os.replace(src, dst)
+        fd = os.open(os.path.dirname(dst) or ".", os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _write_json_durably(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    _durable_replace(tmp, path)
+
+
+def save_active(active):
+    """Write the open issues: temp file, fsync, then a written-through swap, so it is never
+    half written. True if saved (the caller retries until it is)."""
+    try:
+        _write_json_durably(ACTIVE_FILE, active)
+        return True
+    except OSError as e:
+        log_failure("active issues file", e)
+        return False
+
+
+def _read_issues(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    return {k: v for k, v in d.items() if isinstance(v, dict) and isinstance(v.get("msg"), str)
+            and isinstance(v.get("since"), (int, float)) and v.get("sev") in ("error", "warn", "info")}
+
+
+def read_active():
+    """Open issues not yet closed: the sampler's file plus any a restart is still closing."""
+    return {**_read_issues(ACTIVE_FILE), **_read_issues(ACTIVE_FILE + ".pending")}
+
+
 def _span(seconds):
     return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min"
 
@@ -618,8 +1007,47 @@ def _fmt_f(c):
     return f"{c * 9 / 5 + 32:.0f} °F"
 
 
+def limit_c(key):
+    """F22: the saved limit for a temperature series ("gpu", "cpu", "zone"), in °C."""
+    return (settings["temp_targets"][key][1] - 32) * 5 / 9
+
+
+def add_temp_issues(found, gpu_c, cpu_c, zone_c):
+    """F22: "temperature high" Events at each sensor's own limit (the page's red), not one
+    shared 80 °C. GPU over 90 °C and CPU over 95 °C stay errors, as before."""
+    if gpu_c is not None and gpu_c > limit_c("gpu"):
+        found["gpu_temp"] = ("Video card", "error" if gpu_c > 90 else "warn",
+                             f"GPU temperature high: {_fmt_f(gpu_c)}", 3)
+    if cpu_c is not None and cpu_c > limit_c("cpu"):
+        found["cpu_temp"] = ("CPU", "error" if cpu_c > 95 else "warn",
+                             f"CPU temperature high: {_fmt_f(cpu_c)}", 3)
+    if zone_c is not None and zone_c > limit_c("zone"):
+        found["board_temp"] = ("Motherboard", "warn",
+                               f"Motherboard temperature high: {_fmt_f(zone_c)}", 3)
+
+
+def _record_cleared(done, now, why=""):
+    """Move an issue that ended into the Events record; power trouble to the permanent one."""
+    done["end"] = round(now)
+    if done["id"].startswith("power_"):
+        log_power(done["sev"], f"{done['msg']} — lasted {_span(now - done['since'])}{why}",
+                  done["since"])
+    else:
+        done["msg"] += why
+        issue_log.appendleft(done)
+        try:
+            with open(ISSUE_LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(json.dumps(done) + chr(10))
+        except OSError:
+            pass
+
+
+_active_saved = True
+
+
 def track_issues(now, found):
     """found: {id: (category, severity, message, hold_seconds)} true right now."""
+    before = set(_active)
     for key in list(_pending):
         if key not in found:
             del _pending[key]
@@ -628,20 +1056,13 @@ def track_issues(now, found):
         if now - first >= hold:
             cur = _active.setdefault(key, {"id": key, "since": round(first)})
             cur.update(cat=cat, sev=sev, msg=msg)
-    for key in list(_active):
-        if key not in found:
-            done = _active.pop(key)
-            done["end"] = round(now)
-            if key.startswith("power_"):   # power trouble goes in the permanent record
-                log_power(done["sev"], f"{done['msg']} — lasted {_span(now - done['since'])}",
-                          done["since"])
-            else:
-                issue_log.appendleft(done)
-                try:
-                    with open(ISSUE_LOG_FILE, "a", encoding="utf-8") as f:
-                        f.write(json.dumps(done) + chr(10))
-                except OSError:
-                    pass
+    for key in [k for k in _active if k not in found]:
+        _record_cleared(_active.pop(key), now)
+    global _active_saved
+    if set(_active) != before:         # on disk the moment one starts or ends (F23)
+        _active_saved = False
+    if not _active_saved:              # a failed save is retried on the next pass
+        _active_saved = save_active(_active)
     order = {"error": 0, "warn": 1, "info": 2}
     return sorted(_active.values(), key=lambda i: (order[i["sev"]], i["since"]))
 
@@ -783,7 +1204,7 @@ def board_loop(read=read_board, sleep=time.sleep):
 
 
 # ---------------------------------------------------------------- main sampler
-# All three temperature series start in the same history row (DESIGN.md F18, PCM-READ-003):
+# All three temperature series start in the same history row (DESIGN.md F18, PCM-READ-008):
 # rows wait until LibreHardwareMonitor (CPU and board sensors) has answered once, or LHM_WAIT
 # seconds after start if it never does.
 LHM_WAIT = 30
@@ -912,8 +1333,9 @@ def _sampler():
             power.update(plugged=bat.power_plugged, percent=bat.percent,
                          secs_left=secs)
 
-        ups = dict(ups_state) if now - ups_state["at"] < 10 else None
+        ups, ups_err = ups_reading(now)
         power["ups"] = ups
+        power["ups_err"] = ups_err
 
         # Issues happening right now
         found = {}
@@ -933,9 +1355,9 @@ def _sampler():
         if gpu_state["at"] and not gpu:
             found["gpu_silent"] = ("Video card", "error",
                                    "Video card stopped reporting (driver not responding?)", 8)
-        if gpu and gpu["temp"] is not None and gpu["temp"] > TEMP_LIMIT_C:
-            found["gpu_temp"] = ("Video card", "error" if gpu["temp"] > 90 else "warn",
-                                 f"GPU temperature high: {_fmt_f(gpu['temp'])}", 3)
+        # safety: any motherboard reading counts for the alert, even the ACPI zone
+        add_temp_issues(found, gpu["temp"] if gpu else None, cpu_temp,
+                        zone if zone is not None else acpi_zone)
         if gpu and gpu["mem_total"] and gpu["mem_used"] / gpu["mem_total"] > 0.97:
             found["gpu_vram"] = ("Video card", "warn", "Video memory almost full "
                                  f"({gpu['mem_used'] / 1024:.1f} of {gpu['mem_total'] / 1024:.1f} GB)", 10)
@@ -944,19 +1366,12 @@ def _sampler():
                 if x["name"] in ("GPU Hot Spot", "GPU Memory Junction") and x["value"] > 100:
                     found["gpu_" + x["name"]] = ("Video card", "warn",
                                                  f"{x['name']} high: {_fmt_f(x['value'])}", 3)
-        if cpu_temp is not None and cpu_temp > TEMP_LIMIT_C:
-            found["cpu_temp"] = ("CPU", "error" if cpu_temp > 95 else "warn",
-                                 f"CPU temperature high: {_fmt_f(cpu_temp)}", 3)
         usage = sum(per_core) / len(per_core)
         if usage >= 95:
             found["cpu_pegged"] = ("CPU", "warn", "CPU pinned at full load for over 2 minutes", 120)
         if mhz and base and mhz < base * 0.7 and usage > 60:
             found["cpu_throttle"] = ("CPU", "warn", "CPU clock held below base speed under load "
                                      f"({mhz / 1000:.2f} GHz) — possible throttling", 10)
-        board_alert = zone if zone is not None else acpi_zone     # safety: any reading counts
-        if board_alert is not None and board_alert > TEMP_LIMIT_C:
-            found["board_temp"] = ("Motherboard", "warn",
-                                   f"Motherboard temperature high: {_fmt_f(board_alert)}", 3)
         if not lhm_ok:
             found["board_sensors"] = ("Motherboard", "warn", "Sensor service (LibreHardwareMonitor) "
                                       "not running — CPU temperature unavailable", 20)
@@ -969,6 +1384,7 @@ def _sampler():
             elif f["name"] in _seen_spinning:
                 what = "CPU coolant pump" if "pump" in f["name"].lower() else "CPU fan"
                 found["cool_" + f["name"]] = ("CPU", "error", f"{what} has stopped ({f['rpm']:.0f} RPM)", 4)
+        add_fan_issues(found, fans)
         if net_state["online"] is False:
             found["net_offline"] = ("Network", "error", "No internet connection", 5)
         active = track_issues(now, found)
@@ -1006,6 +1422,10 @@ def _sampler():
             latest.update(snap)
             if fresh and history_ready(now, started, lhm_state["at"]):
                 history.append((t, temps["gpu"], temps["cpu"], temps["zone"]))
+
+        # Readings log: every pass, fsynced, so the seconds before a power cut are kept (F23)
+        if readings is not None:
+            readings.write(reading_row(now, cpu_temp, gpu, zone, usage, mhz, fans, ups, ups_err))
 
         # Black box: keep the latest readings on disk so they survive a crash
         if now - saved_t >= 2:
@@ -1065,6 +1485,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(json.dumps({**settings, "intervals": INTERVALS,
                                    "list_max": LIST_MAX,
                                    "history_seconds": HISTORY_SECONDS}).encode(), "application/json")
+        elif path == "/api/gpu":                 # GPU controls (DESIGN.md F20)
+            self._send(json.dumps(gpu.state(list(power_log))).encode(), "application/json")
         elif path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 self._send(f.read(), "text/html; charset=utf-8")
@@ -1074,12 +1496,28 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         # Only the dashboard itself may change settings (blocks other web pages)
         origin = self.headers.get("Origin")
-        if self.path not in ("/api/settings", "/api/speedtest", "/api/log") or origin not in (
+        if self.path not in ("/api/settings", "/api/speedtest", "/api/log", "/api/gpu",
+                             "/api/gpu/setup") or origin not in (
                 None, f"http://{HOST}:{PORT}", f"http://localhost:{PORT}"):
             return self._send(b"forbidden", "text/plain", 403)
         if self.path == "/api/speedtest":
             speed_now.set()
             return self._send(b"{}", "application/json")
+        if self.path == "/api/gpu/setup":
+            code, out = gpu.setup(HERE)
+            log.info("GPU controls setup started: %s", out)
+            return self._send(json.dumps(out).encode(), "application/json", code)
+        if self.path == "/api/gpu":
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 <= size <= 20000:          # a negative length would read to EOF
+                    return self._send(b"bad length", "text/plain", 400)
+                body = json.loads(self.rfile.read(size))
+            except ValueError:
+                return self._send(b"bad request", "text/plain", 400)
+            code, out = gpu.apply(body)
+            log.info("GPU change %s -> %d %s", json.dumps(body)[:300], code, out)
+            return self._send(json.dumps(out).encode(), "application/json", code)
         if self.path == "/api/log":            # the page's errors and console output
             try:
                 size = int(self.headers.get("Content-Length", 0))
@@ -1117,31 +1555,89 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
 
-def check_last_shutdown():
-    """If the PC went down since the last saved readings, and Windows says it was
-    not a clean shutdown, record a hard shut-off with those final readings."""
+# Get-WinEvent throws when nothing matches; that one error means 0, any other is a failure.
+KP41_PS = ("try {{ @(Get-WinEvent -FilterHashtable @{{LogName='System';"
+           "ProviderName='Microsoft-Windows-Kernel-Power';Id=41;StartTime=[datetime]'{since}'}}"
+           " -ErrorAction Stop).Count }} catch {{ if ($_.FullyQualifiedErrorId -like"
+           " 'NoMatchingEventsFound*') {{ 0 }} else {{ 'ERR: ' + $_.Exception.Message; exit 1 }} }}")
+
+
+def kernel_power_41_since(t, run=subprocess.run):
+    """True if Windows logged an unexpected power loss (Kernel-Power 41) since about t,
+    False if the query worked and found none, None if the event log could not be read."""
+    try:
+        since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t - 60))
+        out = run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                   KP41_PS.format(since=since)],
+                  capture_output=True, text=True, timeout=40, creationflags=NO_WINDOW)
+        text = (out.stdout or "").strip()
+        if out.returncode != 0 or not text.isdigit():
+            raise RuntimeError(f"exit {out.returncode}: {text[:200]}")
+        return int(text) >= 1
+    except Exception as e:
+        log_failure("kernel-power query", e)
+        return None
+
+
+def _last_readings(rlog):
+    """The newest saved readings, in last_sample.json's shape: the black-box file or the
+    readings log, whichever is newer (the log is fsynced, the black box is not)."""
     try:
         with open(LAST_FILE, encoding="utf-8") as f:
             d = json.load(f)
-        t = float(d["t"])
+        d["t"] = float(d["t"])
     except (OSError, ValueError, KeyError, TypeError):
+        d = None
+    r = last_record(rlog.folder, sample=True) if rlog else None
+    if r and (d is None or r["t"] > d["t"]):
+        d = {"t": float(r["t"]), "cpu": r.get("cpu_t"), "gpu": r.get("gpu_t"),
+             "usage": round(r["cpu_pct"]) if isinstance(r.get("cpu_pct"), (int, float)) else None,
+             "gpu_power": r.get("gpu_w"),
+             "mains_v": (r.get("ups") or {}).get("in_v") if isinstance(r.get("ups"), dict) else None}
+    return d
+
+
+def check_last_shutdown(rlog=None, boot_time=None, kp41=kernel_power_41_since, threaded=True):
+    """Find out how the previous run ended. If the PC went down since the last saved readings
+    and Windows says it was not a clean shutdown, record a hard shut-off with those final
+    readings. Issues that were still open then are closed with the reason (F23)."""
+    open_issues = read_active()          # read before the sampler saves its own
+    pending = ACTIVE_FILE + ".pending"   # kept until every closure is written (PR #10 review)
+    if open_issues:
+        try:
+            _write_json_durably(pending, open_issues)
+            save_active({})
+        except OSError as e:
+            log_failure("pending issues file", e)
+
+    def done():
+        if open_issues:
+            try:
+                os.remove(pending)
+            except OSError:
+                pass
+    d = _last_readings(rlog)
+    boot = psutil.boot_time() if boot_time is None else boot_time
+    if d is None or d["t"] >= boot - 5:  # same Windows session: only the monitor restarted
+        end = d["t"] if d else time.time()
+        for issue in open_issues.values():
+            _record_cleared(issue, max(end, issue["since"]), " — interrupted when the monitor stopped")
+        done()
         return
-    if t >= psutil.boot_time() - 5:
-        return                      # same Windows session: only the monitor restarted
+    t = d["t"]
 
     def worker():
-        try:
-            since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t - 60))
-            out = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                 "@(Get-WinEvent -FilterHashtable @{LogName='System';"
-                 "ProviderName='Microsoft-Windows-Kernel-Power';Id=41;"
-                 f"StartTime=[datetime]'{since}'}} -ErrorAction SilentlyContinue).Count"],
-                capture_output=True, text=True, timeout=40, creationflags=NO_WINDOW)
-            if int(out.stdout.strip() or 0) < 1:
-                return              # Windows shut down normally
-        except Exception:
+        lost = kp41(t)
+        lost = None if lost is None else bool(lost)
+        why = {True: " — interrupted by power loss", False: " — interrupted by a Windows restart",
+               None: " — interrupted when the PC went down (cause unknown)"}[lost]
+        for issue in open_issues.values():
+            _record_cleared(issue, max(t, issue["since"]), why)
+        done()
+        if not lost:
             return
+        if rlog is not None:
+            rlog.write({"ev": "power_loss", "t": rlog.clock(), "last": t})
         parts = [f"mains {d['mains_v']} V" if d.get("mains_v") is not None else None,
                  f"CPU {_fmt_f(d['cpu'])}" if d.get("cpu") is not None else None,
                  f"GPU {_fmt_f(d['gpu'])}" if d.get("gpu") is not None else None,
@@ -1150,7 +1646,22 @@ def check_last_shutdown():
         log_power("error", "PC hard shut off (power cut, reset or freeze). Last readings: "
                   + ", ".join(p for p in parts if p), t)
 
-    threading.Thread(target=worker, daemon=True).start()
+    if threaded:
+        threading.Thread(target=worker, daemon=True).start()
+    else:
+        worker()
+
+
+def start_persistence(rlog, boot_time, kp41=kernel_power_41_since, threaded=True):
+    """Startup order matters: the gap is taken from the previous run's last record BEFORE
+    the shut-off check (which may write a power_loss marker) starts. Returns the gap."""
+    gap = begin_run(rlog, boot_time)
+    check_last_shutdown(rlog, boot_time, kp41=kp41, threaded=threaded)
+    return gap
+
+
+def _stop_cleanly(*_):
+    raise SystemExit(0)                  # unwinds serve_forever, then atexit writes "stop"
 
 
 if __name__ == "__main__":
@@ -1167,7 +1678,20 @@ if __name__ == "__main__":
             log.info("stopped %d GPU reader(s) left running by an earlier server", n)
     except Exception as e:
         log_failure("orphan cleanup", e)
-    check_last_shutdown()
+    readings = ReadingsLog(READINGS_DIR)
+    readings.prune()
+    if start_persistence(readings, psutil.boot_time()):
+        log.warning("previous run ended without a clean stop (power cut, crash or kill)")
+    history.extend(load_history(READINGS_DIR, time.time(), HISTORY_SECONDS, settings["interval"]))
+    log.info("reloaded %d saved temperature readings", len(history))
+    atexit.register(end_run, readings)
+    for sig in ("SIGTERM", "SIGBREAK"):
+        if hasattr(signal, sig):
+            signal.signal(getattr(signal, sig), _stop_cleanly)
+    try:
+        start_fan_control()
+    except Exception as e:
+        log_failure("fan control", e)
     for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, events_loop, speed_loop, ups_loop, board_loop,
                sampler):
         threading.Thread(target=fn, daemon=True).start()

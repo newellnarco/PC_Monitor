@@ -575,11 +575,398 @@ Not yet covered: the orphan clean-up against a real `nvidia-smi` (CI runners hav
   with; another interval, format or extra argument is left alone. Tests that run the app from a
   folder copy every root module (`APP_FILES`), and the child-process test runs from such a copy
   with factory settings (ledger PCM-INST-004, PCM-ISO-008).
+## F21. Pump and CPU fan speed colors (added 2026-11-30)
+
+The person asked for red, yellow and green on the CPU fan and pump readings in the Fans card,
+so that a problem shows at a glance. What happened: the AIO pump and radiator fan cables were
+on each other's headers. "Pump Fan" read about 1,600 RPM (really the radiator fans) and
+"CPU Fan" about 3,200 RPM (really the pump). After the cables were swapped back, the pump
+reads about 3,270 RPM and the fans about 1,580 RPM. Earlier the pump also read 0 RPM. None of
+this stood out on the card. Design, written before the code:
+
+**Which rows.** A fan whose name contains "pump" is a pump; a name containing "cpu fan" is
+the CPU fan (LibreHardwareMonitor names them "Pump Fan" and "CPU Fan" on this MSI board).
+Other fans (system, GPU) are not colored: their normal speeds vary too much to judge.
+
+**Ranges.** Each kind has four thresholds `[red_below, yellow_below, yellow_above, red_above]`
+in RPM. A reading below `red_below` or above `red_above` is red; otherwise below
+`yellow_below` or above `yellow_above` is yellow; otherwise green. Defaults:
+- Pump `[2000, 2600, 4200, 6000]`: AIO pumps run about 2,600 to 4,200 RPM at full speed
+  (this one about 3,270). Under 2,000 is a stalled or failing pump, or a fan on the pump
+  header (the swap read 1,600). 2,000 to 2,600 is a slow pump worth checking.
+- CPU fan `[1, 400, 2200, 2800]`: radiator and CPU fans run about 400 to 2,200 RPM (these
+  about 1,580). 0 is a stopped fan. Above 2,800 is almost always a pump on the CPU fan
+  header (the swap read 3,200). 2,200 to 2,800 is unusually fast.
+
+**Display.** The RPM value of a colored row is shown in green, yellow or red with a colored dot
+before the name, and its tooltip gives the expected range ("expected 2,600 to 4,200 RPM").
+If the pump reads below its `yellow_below` while the CPU fan reads above its `yellow_above`,
+a red note says the two readings look swapped and to check which cable is on the CPU_FAN and
+PUMP_FAN headers.
+
+**Configurable.** `settings.json` gains `fan_ranges: {"pump": [...], "cpu_fan": [...]}`,
+returned by `GET /api/settings` and accepted by `POST /api/settings`. Each list must be four
+ints (bools rejected) from 0 to 20,000 that never go down; a bad list is ignored and the
+previous one stays; one kind can be changed without the other. There is no editor on the page
+yet: the person (or Claude) edits `settings.json` and restarts the server, or POSTs the
+setting. If the page can't load settings it uses the same defaults.
+
+Tests:
+- Unit `test_server_logic.py`: `test_fan_ranges_default`, `test_fan_ranges_accept_valid_lists`,
+  `test_fan_ranges_reject_bad_lists` (wrong length, bool, float, string, negative, over
+  20,000, going down, not a dict), `test_fan_ranges_one_kind_at_a_time`.
+- Integration `test_http_api.py`: `test_settings_get_includes_choices` also checks
+  `fan_ranges`; `test_settings_post_fan_ranges` (valid saved and returned, bad ignored).
+- System `test_dashboard.py`: `test_fan_level_helper` (`fanLevel` edges), and
+  `test_fan_colors` for the swapped readings (both red, swap note), the fixed readings (both
+  green, no note), a stopped pump (red), a slow pump (yellow), a GPU fan left uncolored, and
+  ranges taken from settings.
+Not yet covered: a server-side event (Events card) for a slow pump or swapped cables; only the
+pump-stopped event exists (F4).
+- 2026-11-30 (F21, change while building): **swapped cables also go to Events.** Taken from a
+  parallel branch (`feat/fan-ranges`, built by another thread by mistake, then deleted):
+  `server.py` `fans_look_swapped` uses the same rule as the card, with the saved ranges, and
+  `add_fan_issues` raises a `fans_swapped` warning (category CPU, held 5 s) so a swap is on
+  record even when nobody is watching. A stopped pump (0 RPM) doesn't count as swapped, on the
+  card or in Events, since it has its own "pump has stopped" error. Tests: unit
+  `test_fans_look_swapped`, `test_fans_swapped_follows_saved_ranges`,
+  `test_swapped_issue_raised_only_when_swapped`; system `test_fan_colors` gains the
+  stopped-pump-with-fast-CPU-fan case. Still not covered: a slow-pump event.
+
+## F22. Target temperatures for the GPU, CPU and motherboard (added 2026-11-30)
+
+The person, right after asking for F21: "and with target temp for GPU and for motherboard."
+So each temperature gets the same red, yellow and green, measured against a target and a
+limit for that sensor. Design, written before the code:
+
+**Targets.** Each sensor has `[target, limit]` in °F. At or below the target is green; above
+the target up to the limit is yellow; above the limit is red. Defaults:
+- GPU `[167, 176]`: 75 °C is a normal ceiling for a GPU under load; 80 °C is the limit the
+  app already uses (CLAUDE.md, `LIMIT`).
+- CPU `[158, 176]`: the same as before (yellow from 158 °F, red over 176 °F), now green
+  below 158 °F instead of plain text.
+- Motherboard `[113, 131]`: a board sensor normally reads 30 to 45 °C; over 55 °C means poor
+  case airflow. The shared 176 °F line was far too high to ever warn about a board.
+
+**Where the colors show.** The latest reading on each temperature card (F18), the CPU card's
+Temp and the Video card's Temp. Each has a tooltip "target 167 °F, limit 176 °F". The GPU hot
+spot and memory junction tiles keep the shared `tempColor` (they run hotter by design).
+
+**On the charts.** The red band of each temperature card now starts at that sensor's own
+limit (so the motherboard card's band sits at 131 °F; GPU and CPU stay at 176 °F), with the
+same "on scale within 10 °F, otherwise a strip off the scale" rule as F18. A dashed green
+line marks the target when it falls inside the card's scale (the scale is not stretched for
+it), with no label, so it doesn't crowd the band's label. This changes F18's "same red band
+on every card": the band looks the same on every card but sits at each sensor's limit.
+
+**Configurable.** `settings.json` gains `temp_targets: {"gpu": [t, l], "cpu": [t, l], "zone":
+[t, l]}` (`zone` is the motherboard series), returned by `GET /api/settings` and accepted by
+`POST /api/settings`. Each pair must be two ints (bools rejected) from 32 to 250 °F with the
+target at or below the limit; a bad pair is ignored and the previous one stays; one sensor can
+change without the others. As with F21, no editor on the page yet. If the page can't load
+settings it uses the defaults.
+
+**Not changed.** The server's own Events (F4) still use 80 °C for the GPU, CPU and
+motherboard "temperature high" events.
+
+Tests:
+- Unit `test_server_logic.py`: `test_temp_targets_default`, `test_temp_targets_accept_valid`,
+  `test_temp_targets_reject_bad` (wrong length, bool, float, string, out of range, target
+  above limit, not a dict, unknown sensor), `test_temp_targets_one_sensor_at_a_time`.
+- Integration `test_http_api.py`: `temp_targets` in `GET /api/settings`;
+  `test_settings_post_temp_targets`.
+- System `test_dashboard.py`: `test_temp_level_helper` (edges for each sensor);
+  `test_temperature_colors_follow_targets` (GPU 160 / CPU 170 / board 140 °F gives green,
+  yellow and red on the temperature cards, the CPU card and the Video card, with tooltips);
+  `test_band_and_target_line_follow_each_sensor` (the motherboard band at 131 °F, GPU and CPU
+  at 176 °F; the target line drawn when on the scale); `test_temp_targets_from_settings`.
+Not yet covered: Events at the configured limits (see "Not changed").
+- 2026-11-30 (F18, changed by F22): the red band is no longer at one shared 176 °F on every
+  card; each card's band is at its sensor's limit (F22). The band label names that limit.
+- 2026-11-30 (F22, change while building, at the coordinator's request): **Events use the
+  same limits.** `server.py` `add_temp_issues` raises the GPU, CPU and motherboard
+  "temperature high" events above each sensor's `temp_targets` limit (so the motherboard warns
+  over 131 °F, not 176 °F), replacing the shared `TEMP_LIMIT_C = 80`, which is removed. The
+  error levels are unchanged (GPU over 90 °C, CPU over 95 °C). This replaces the "Not changed"
+  paragraph and its "Not yet covered" line above. Tests: unit
+  `test_temp_events_use_each_sensors_limit`, `test_temp_events_follow_saved_limits`.
+
+## F20. GPU controls: one-click presets and manual settings (added 2026-11-30)
+The person asked (2026-11-30): "There is an RTX GPU app on my pc. can you connect into that to
+allow for adjustments on GPU?", then chose "Everything, including fans" and added: "if you can
+give me similar ability to one-click for best config for each, and manual controls."
+
+The app on the PC is ASUS GPU Tweak II 2.3.8. It has no API or command line, so PC Monitor
+controls the GPU itself and takes over from GPU Tweak II (whose logon start is turned off only
+with the person's OK). Card: NVIDIA RTX 3090 Ti reference board, driver 621.40.
+
+What can be controlled, and how (checked on the Office PC 2026-11-30, read-only):
+| Setting | Range on this card | Method | Admin? |
+|---|---|---|---|
+| Power limit | 100 to 450 W, default 450 | `nvidia-smi -pl <W>` | yes |
+| GPU clock cap | 210 to 2100 MHz max | `nvidia-smi -lgc 210,<MHz>`, reset `-rgc` | yes |
+| Fans (2 coolers) | 30 to 100 %, or driver auto | NVAPI `ClientFanCoolersSetControl` (0xA58971A5), the call LibreHardwareMonitor uses | reads: no; writes: to be checked on first use |
+Not in scope: clock and memory **offsets** (overclocking, GPU Tweak's "+400 MHz memory"). They
+need undocumented NVAPI P-state calls; can be added later as its own feature.
+
+### Presets (one click)
+| Preset | Power limit | Clock cap | Fans |
+|---|---|---|---|
+| Silent | 300 W | 1700 MHz | Quiet curve: 30 % up to 60 °C, 45 % at 70, 65 % at 80, 100 % at 85 |
+| Gaming | 350 W | none | Driver auto |
+| Performance | 450 W | none | Cool curve: 40 % up to 50 °C, 60 % at 60, 80 % at 70, 100 % at 78 |
+| Default | 450 W (driver default) | none (`-rgc`) | Driver auto |
+Gaming's 350 W is the cap suggested to stop the PSU tripping. Performance shows a warning while
+`power_log.jsonl` holds a hard shut-off from the last 30 days. Presets are a table in
+`gpu_control.py`; every value is checked against the card's own limits at start.
+
+### Manual controls
+Power limit slider (card min to max, 5 W steps), clock cap slider (off, or 1000 MHz to the
+card's max, 5 MHz steps), fans: Auto, Fixed % (30 to 100) or Curve (4 points, temperature
+40 to 90 °C and 30 to 100 %, kept rising). Changing any value turns the preset label into
+"Custom". The page shows what the driver reports back, not what was asked for.
+
+### Safety
+- **Limits in two places.** The server clamps and validates every value, and the elevated
+  helper validates again before running anything. Unknown keys, non-numbers and booleans are
+  refused (400), never guessed.
+- **Fan floor and heat override.** Manual fans never go below 30 %. At 80 °C GPU (176 °F, the
+  app's `TEMP_LIMIT_C`) fans go to 100 % until the GPU is below 75 °C, whatever the setting,
+  and an issue is logged.
+- **Fans go back to auto** when the server stops cleanly, when the fan loop fails three times
+  in a row, and by a watchdog: the helper task runs every minute and, if the server's
+  heartbeat file is older than 15 s while fans are manual, sets them to driver auto.
+- **Power limit and clock cap** reset to driver defaults at reboot; the helper re-applies the
+  saved setting at logon. "Default" restores the driver defaults at once.
+- **One tool in charge.** If GPU Tweak II is running, or its logon task is enabled, the card
+  says so and Apply is disabled until it is off (button: "Turn off GPU Tweak II at startup",
+  done by the helper).
+- Every change goes to `debug.log` with the old and new values.
+
+### Elevation
+Power limit and clock cap need admin. A scheduled task "PC Monitor GPU" (highest privileges,
+created once, which shows one Windows approval prompt) runs `gpu_helper.py`. The server writes a
+request (`gpu_request.json` in the app folder: preset values only) and starts the task with
+`schtasks /Run`; the helper validates it, runs `nvidia-smi` with fixed argument lists, and
+writes `gpu_result.json`. The same task runs at logon (re-apply) and every minute (watchdog).
+
+### API
+- `GET /api/gpu`: `{available, helper_ready, limits:{power_min, power_max, power_default,
+  clock_max}, now:{power_limit, clock_cap, fan_mode, fan_pct[]}, preset, custom,
+  conflict:{gputweak_running, gputweak_autostart}, error}`.
+- `POST /api/gpu`: `{preset}` or `{power_w, clock_cap, fan:{mode, pct | curve}}`; same Origin
+  check as `/api/settings`. The choice is kept in the request file (`gpu_request.json` in
+  `%ProgramData%\PC Monitor`), which the helper re-applies at logon; it is GPU state, not a
+  page preference, so it is not in `settings.json`.
+- `POST /api/gpu/setup`: starts the one-time elevated setup (`gpu_setup.ps1`), which copies
+  `gpu_helper.py` and `gpu_control.py` to `%ProgramFiles%\PC Monitor` (only administrators can
+  change them, so the elevated task never runs a file the user account can edit) and registers
+  the task.
+
+### Build steps (one PR each, under about 400 code lines)
+1. This design, `gpu_control.py` (limits, presets, validation, fan curve maths),
+   `GET/POST /api/gpu`, the helper and setup (power limit and clock cap), and the card with
+   presets, power and clock sliders. Fans show "driver auto" until step 2.
+2. Fans (NVAPI, curve loop, heat override, watchdog).
+3. Switch-over from GPU Tweak II, with the person's OK, and the first real writes on the
+   Office PC.
+
+Tests:
+- Unit `tests/unit/test_gpu_control.py`: validation refuses out-of-range, non-number, boolean
+  and unknown keys; every preset is inside the card's limits (and is refused if a card's limits
+  are narrower); curve interpolation, clamping and rising order; fan floor; heat override with
+  its 5 °C hysteresis; exact `nvidia-smi` argument lists; request-file parsing; GPU Tweak II
+  detection with fake process and task lists; the Performance warning from a fake power log.
+- Integration `tests/integration/test_gpu_api.py`: `/api/gpu` GET shape, POST 403 from another
+  origin, 400 for bad bodies, saved to settings; with a fake helper runner, a preset writes the
+  right request and the result shows in GET. Fan loop with a fake NVAPI: heat override, auto on
+  clean stop, auto after three failures.
+- System `tests/system/test_dashboard.py`: the card renders in every mode; a preset click shows
+  the applied values; manual change shows "Custom"; the GPU Tweak II warning disables Apply;
+  no-NVIDIA state.
+Not yet covered: real `nvidia-smi` and NVAPI writes (CI runners have no NVIDIA GPU); checked by
+hand on the Office PC at switch-over.
+- 2026-11-30 (F20, step 2 built in the same PR, since the drafts queue anyway and rule 8
+  says to fold): **fans.** `gpu_fans.py` wraps the three NVAPI fan calls and runs `FanLoop`
+  in the server: every second it applies `fan_target` (floor 30 %, curve, heat override at
+  80 °C until below 75 °C, 100 % with no temperature) for the saved request's fan setting,
+  writes `fan_heartbeat.json` while fans are manual, and puts them on driver auto when it
+  stops, after three failures in a row (then retries every 30 s), when GPU Tweak II is
+  running, and once at start (an earlier server may have been killed mid-curve). The setup
+  also registers "PC Monitor GPU watchdog" (every minute, `gpu_helper.py watchdog`): fans
+  manual and heartbeat older than 15 s, so driver auto. The card offers Driver auto, Quiet
+  curve (Silent's), Cool curve (Performance's) and Fixed speed (30 to 100 %), and shows each
+  fan's level and rpm and "GPU hot" during the override. A 4-point curve editor is left for
+  later (the API already accepts any valid curve). Whether NVAPI fan writes work from the
+  non-elevated server is checked at switch-over; if not, the card shows the NVAPI error and
+  fans stay on driver auto.
+  Tests: `tests/integration/test_fan_loop.py` (curve and heartbeat, auto written once then only
+  when needed, floor, no temperature, auto on stop, auto after three failures, watchdog rules
+  and the helper's watchdog), system `test_gpu_presets_and_manual_controls` (fan choices) and
+  `test_gpu_card_shows_fan_state_and_heat_override`. Not yet covered: real NVAPI writes.
+
+*Changes 2026-11-30 (F20, PCM-LAYOUT-013):* the GPU controls card loads every 5 s, apart from
+the 1 s update, so it re-runs the card layout itself after it renders. Tested by
+`test_a_card_that_grows_between_updates_never_overlaps_the_next` (system).
+
+*Changes 2026-11-30 (F20, CodeRabbit review of PR #11):* the helper checks for GPU Tweak II
+itself before writing (it also runs at logon); a change whose helper cannot start restores the
+previous saved choice; saves are serialized with their own staging files; a disabled helper task
+or a failed GPU Tweak II check locks the controls with a message; both tasks run `pythonw -I`,
+setup refuses a Python folder that non-administrators can change, and the apply task queues a
+second start instead of dropping it; a failed `/api/gpu` read is shown and logged; preset focus
+survives refreshes; an edit made while a change is sent is kept. Tests: integration
+`test_gpu_api.py` (helper conflict, null/broken request, failed start, disabled task, failed
+check, overlapping saves), unit setup-script checks, system read failure, focus, edit kept,
+check-failed and disabled-task messages. Not yet covered in CI: the ACL check (Windows only,
+run by hand on the Office PC) and Task Scheduler queueing.
+
+*Changes 2026-11-30 (F20, CodeRabbit follow-ups on PR #11):* task states come from one listing
+of every task (`schtasks /Query /FO CSV /NH`); a task is absent only when a listing that worked
+lacks it, and a failed listing blocks changes in both the server and the helper (PCM-READ-006,
+PCM-GPU-008). The server and the helper share a file lock (`gpu_request.lock`, opened read-only
+so either side can open it whoever created it): the server holds it while it publishes, starts
+the task and rolls back a failed start; the helper reads the request only under it (PCM-GPU-009,
+-010). Saved requests are **latest wins**: the request file is what the person wants now, and
+with the apply task queued every save is followed by a run that reads it afterwards, so the
+newest choice is applied last and older ones in between may be skipped (correction to
+PCM-GPU-004). Tests: integration `test_a_listing_that_fails_blocks_changes`,
+`test_the_helper_refuses_when_it_cannot_list_tasks`,
+`test_a_running_helper_never_reads_a_choice_whose_start_failed`; unit
+`test_task_states_reads_the_full_listing` and the two request-lock tests. Not yet covered: the
+lock against the Office PC's real `ProgramData` permissions.
+
+*Changes 2026-11-30 (F20, PCM-GPU-011, PCM-GPU-006 follow-up):* the admin-only check moved to
+`gpu_acl.ps1`. Setup gives anything under the Python folder owned by someone else to
+Administrators, changing only the owner and logging each change. It then refuses unless every
+item (folder, `pythonw.exe`, standard library, DLLs, site-packages) is writable only by
+administrators, and refuses links. Both tasks run `pythonw -I -B`. Tests: Windows-only
+`tests/system/test_gpu_windows.py` (ACL tree cases on throwaway folders; Queue against a
+throwaway scheduled task, with an IgnoreNew control). Not yet covered: person-owned cache files
+created by other elevated Python runs after setup.
+
+*Changes 2026-11-30 (F20, PCM-READ-007, PCM-GPU-012):* a task listing with no tasks in it counts
+as failed. The fan loop reads the saved request under the request lock too; while a change is
+being started it keeps its last setting. Tests: unit empty-listing cases; integration
+`test_an_empty_listing_blocks_changes_in_the_server_and_the_helper` and
+`test_the_fans_never_follow_a_choice_whose_start_failed`.
+
+*Changes 2026-11-30 (F20, PCM-GPU-011 correction):* setup no longer changes owners in the Python
+folder. The helper's Python runs `-I -S -B -X pycache_prefix=<Program Files\PC Monitor\pycache>`,
+so it never reads `__pycache__` folders or site-packages; the admin-only check skips those and
+refuses anything else a non-administrator owns or can write. Tests: unit planted-cache and
+helper-start checks (any OS); Windows CI person-owned file refused, cache folders and
+site-packages skipped, Queue test including a start after the runs ended.
+
+*Changes 2026-11-30 (F20, PCM-GPU-013):* setup refuses a virtual environment or `._pth` file,
+checks the installation, copies the interpreter and standard library to
+`Program Files\PC Monitor\python` (admin-only, owned by Administrators), checks the copy and
+runs both tasks from it. Tests: unit order check; Windows CI venv refusal and a real copy of
+the CI Python that loads the helper with nothing outside the copy on `sys.path`.
+
+*Changes 2026-11-30 (F20, PCM-GPU-015):* setup recreates the cache folder empty, gives the whole
+`Program Files\PC Monitor` folder (helper files, Python copy, cache folder) to Administrators
+with admin-only write, and checks all of it before registering the tasks. Windows CI test:
+`test_setup_protects_what_it_wrote_and_empties_the_cache_folder`.
+
+## F23. Readings kept on disk through power cuts (added 2026-11-30)
+
+**Why.** The PC has been losing power suddenly (9 times on 2026-11-29, most likely the power
+supply tripping). PC Monitor kept its readings only in memory, so every reset wiped the data
+from just before it, which is the data that would show the cause. The shutdown investigation
+also found that PC Monitor could not read the UPS for part of the day without saying so
+anywhere, and that a problem still in progress (a stopped pump, a high temperature) was only
+written to the Events list once it ended, so one that was still going when the power died was
+never saved. Asked for (via the project coordinator, 2026-11-30): persist readings
+continuously so they survive a hard power cut, reload recent history at start so the charts
+aren't empty, mark a gap when the previous run did not end cleanly, log UPS read failures,
+and save events as soon as they start.
+
+**Readings log.** `server.py` writes one JSON line per sampler pass (every 1 s) to
+`readings/readings-YYYY-MM-DD.jsonl` in the app folder (local date, so a day's file matches
+the person's day). Each line is written, flushed and `os.fsync`ed before the next pass, so at
+most the line being written when power drops is lost; a torn last line is skipped on read.
+The file stays open between writes (one `open` per day, not per line) to keep writes cheap.
+A line holds, with short keys and rounded values:
+`t` (Unix time), `cpu_t` / `gpu_t` / `board_t` (live °C), `cpu_pct`, `cpu_mhz`, `gpu_pct`,
+`gpu_w`, `gpu_mhz`, `fans` (`{name: rpm}`), `ups` (`{"in_v", "out_v", "load", "w",
+"on_bat", "rt"}` or null) and `ups_err` (why there is no UPS reading, or null). About
+300 bytes a line, roughly 25 MB a day.
+- **Rotation and retention.** A new file starts when the local date changes. Files whose date
+  is more than `READINGS_KEEP_DAYS` (7) days old are deleted at start and at each rotation.
+  Only names matching `readings-YYYY-MM-DD.jsonl` are ever deleted.
+- **Failures never stop sampling.** A failed open, write or fsync is logged once through
+  `log_failure("readings log", …)` and retried on the next pass.
+- **Run markers.** Lines with an `ev` field mark the run: `{"ev": "start", "t", "pid"}` when
+  the server starts, `{"ev": "stop", "t"}` on a clean exit (Ctrl+C, `atexit`, SIGTERM /
+  SIGBREAK). At start, if the last line in the newest file is not a `stop`, the previous run
+  ended without a clean shutdown, and a `{"ev": "gap", "from": last t, "to": now,
+  "rebooted": bool}` line is written. Once the F7 check confirms a Kernel-Power 41 event, a
+  `{"ev": "power_loss", "t": now, "last": last t}` line follows. (Under `pythonw`, a normal
+  Windows shutdown also ends the server without a `stop`, so `gap` alone means "ended
+  uncleanly"; `power_loss` is the confirmed case.)
+
+**History reload.** At start, before the sampler runs, the readings from the last
+`HISTORY_SECONDS` are loaded into `history` as `(t, gpu_t, cpu_t, board_t)`, thinned to the
+saved temperature interval, so `/api/history` and the charts show the time before a restart
+at once. The page already breaks its lines where samples are further apart than a few
+intervals, so the time the PC was off shows as a gap, not a straight line across it.
+
+**Last readings for F7.** The hard shut-off check now takes the newer of `last_sample.json`
+and the last sample line in the readings log, since the log is fsynced and the black-box
+file is not.
+
+**UPS read failures (F9).** `ups_loop` now records why it has no reading in
+`ups_state["err"]` and logs it once per change to debug.log: `hidapi not installed`,
+`no CyberPower UPS found on USB` (previously a silent 30 s wait), or the read error. When
+readings come back it logs `ups reading again` and clears `err`. The snapshot's
+`power.ups_err` and the readings line's `ups_err` carry it, and a reading more than 10 s old
+with no error is reported as `no UPS reading for N s`. "No UPS" and "could not read the UPS"
+stay apart (ledger family `read-status`).
+
+**Events saved as they start (F4).** Whenever the set of active issues changes (one starts
+or one clears), `server.py` rewrites `active_issues.json` (written to a temp file, fsynced,
+then swapped in). At start it reads that file before the sampler runs. Each issue left in it
+was still open when the previous run ended, and is closed into the Events list (power issues
+into `power_log.jsonl`, the rest into `event_log.jsonl`) with its end set to the last saved
+reading's time and a note on why it ended: "interrupted by power loss" when the F7 check
+finds a Kernel-Power 41 event, "interrupted by a Windows restart" when the PC rebooted
+without one, and "interrupted when the monitor stopped" otherwise. The file is then cleared.
+
+Tests:
+- Unit `tests/unit/test_readings_log.py`: one line per write with flush and fsync each time;
+  file named by local date; rotation at midnight; retention deletes only old matching names;
+  load skips a torn last line and bad lines, spans two days, filters by time; last record;
+  start/stop/gap markers (no file, clean stop, unclean end, rebooted flag); a failing folder
+  is logged once and never raises; the row builder carries every field; history reload
+  thins to the interval and keeps the window; UPS step: hidapi missing, no device, read
+  error, recovery (each logged once); active issues saved on start and on clear, and closed
+  with the right reason at start (power loss, restart, monitor stopped); F7 takes the newer
+  last reading.
+- Integration `tests/integration/test_readings_persist.py`: the real `server.py` in a temp
+  folder writes readings lines every second; killed and started again, `/api/history`
+  answers with the earlier readings straight away, and the log holds a `gap` line.
+- System `tests/system/test_history_reload.py`: a server started on a folder seeded with an
+  hour of readings shows them on the temperature chart as soon as the page goes live.
+Not yet covered: a real power cut (fsync's guarantee is the operating system's), and the
+Kernel-Power 41 query itself (F7, injected in tests).
+- 2026-11-30 (F23, PR #10 review): **every step durable.** A failed save of the open issues
+  is retried each pass until it works. The swap is written through to disk on Windows
+  (`MoveFileExW` with `MOVEFILE_WRITE_THROUGH`). At start, the previous run's open issues go to
+  `active_issues.json.pending` and stay there until each closure is written, so a second
+  power cut during recovery can't lose them. `stop` is written and the log closed under one
+  lock. A gap that couldn't be written is logged, not reported. `begin_run` runs before the
+  shut-off check (`start_persistence`), so the gap starts at the previous run's last record.
+  Retention counts calendar days (today minus 7), not 7 x 24 h. The Kernel-Power query
+  reports a failed query as unknown, never as "no power loss". The UPS reading and its
+  reason come from one copy of the UPS state. Tests: the PR #10 review tests in
+  `tests/unit/test_readings_log.py` (ledger PCM-DATA-003, PCM-READ-003/004, PCM-ISO-012).
+  Not yet covered: the write-through rename under a real power cut.
 - 2026-11-30 (F18): **all three temperature cards start at the same moment.** The person:
   "not all card buffers are staying the same", with a screenshot taken a few minutes after the
   app restarted: the GPU line started first, the CPU line about 13 s later, and the
   Motherboard line started at about 82 °F and jumped to about 100 °F a minute later. Cause
-  (ledger PCM-READ-003): the GPU reading comes from nvidia-smi straight away, but the
+  (ledger PCM-READ-008): the GPU reading comes from nvidia-smi straight away, but the
   CPU and the board's own "System" sensor come from LibreHardwareMonitor, which answers a few
   seconds after the server starts (longer after a reboot). Until then the CPU series was empty
   and the Motherboard series was filled from the Windows ACPI thermal zone, a different and
@@ -591,7 +978,7 @@ Not yet covered: the orphan clean-up against a real `nvidia-smi` (CI runners hav
     to the ACPI zone: while LibreHardwareMonitor is down it shows as a gap, not as readings
     from another sensor. Before the board sensor is seen (a PC without it), ACPI is used as
     before. Issue detection still checks whichever motherboard reading there is.
-  - History lost on a restart is a separate matter, handled by the readings log (F19, PR #10).
+  - History lost on a restart is a separate matter, handled by the readings log (PR #10).
   Tests: unit `test_motherboard_reading_never_mixes_sensors`,
   `test_history_waits_for_librehardwaremonitor`; integration
   `test_history_rows_start_with_every_sensor` (LibreHardwareMonitor answers 3 s late).
