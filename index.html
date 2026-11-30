@@ -248,9 +248,9 @@ const CARD_W = 300, GAP = 8, PAD = 14, TEMP_MIN_H = 240;      // fixed card widt
 const SECS_PER_PX = 6;
 let HIST_KEEP = 8 * 3600;
 const hist = {t:[], gpu:[], cpu:[], zone:[]};
-// F19: expected RPM per fan kind, [red_below, yellow_below, yellow_above, red_above]; settings.json can override
+// F21: expected RPM per fan kind, [red_below, yellow_below, yellow_above, red_above]; settings.json can override
 const FAN_RANGES = {pump: [2000, 2600, 4200, 6000], cpu_fan: [1, 400, 2200, 2800]};
-// F20: [target, limit] °F per temperature series; green at or below target, yellow to the limit, red above
+// F22: [target, limit] °F per temperature series; green at or below target, yellow to the limit, red above
 const TEMP_TARGETS = {gpu: [167, 176], cpu: [158, 176], zone: [113, 131]};
 const prefs = {interval:1, hidden:[], layout:null, top_procs:5, events_shown:5, fan_ranges: FAN_RANGES, temp_targets: TEMP_TARGETS};
 let lastOk = 0;
@@ -398,7 +398,7 @@ function render(d) {
   // empty motherboard headers read 0 RPM; keep the pump, CPU fan, GPU fans and anything spinning
   const fanRows = d.fans.filter(x => x.rpm > 0 || x.pct != null || /pump|cpu fan/i.test(x.name));
   const unused = d.fans.length - fanRows.length;
-  // pump and CPU fan rows are colored against their expected range (F19)
+  // pump and CPU fan rows are colored against their expected range (F21)
   const fr = prefs.fan_ranges, rpmOf = k => { const x = fanRows.find(y => fanKind(y.name) === k); return x ? x.rpm : null; };
   const fanRow = x => {
     const k = fanKind(x.name), r = k && fr[k], lv = r ? fanLevel(x.rpm, r) : null;
@@ -501,7 +501,7 @@ function drawChart(c) {
   const win = 'last ' + dur(WINDOW), winEl = c.card.querySelector('.win');
   if (winEl.textContent !== win) winEl.textContent = win;
   const a = hist[c.key];
-  const [target, lim] = prefs.temp_targets[c.key];          // this sensor's own target and limit (F20)
+  const [target, lim] = prefs.temp_targets[c.key];          // this sensor's own target and limit (F22)
   const {lo, hi, step, limitOnScale} = tempScale(a.filter((v, i) => hist.t[i] >= t0), lim);
   const STRIP = 18;                          // the off-scale red strip, when the limit is far above
   const top = limitOnScale ? T : T + STRIP;  // top of the temperature scale
@@ -513,7 +513,7 @@ function drawChart(c) {
   ctx.fillStyle = 'rgba(248,81,73,.13)'; ctx.fillRect(L, T, pw, yLim - T);
   ctx.strokeStyle = 'rgba(248,81,73,.55)'; ctx.lineWidth = 1; ctx.setLineDash([4,4]);
   ctx.beginPath(); ctx.moveTo(L, Math.round(yLim)+.5); ctx.lineTo(W-R, Math.round(yLim)+.5); ctx.stroke(); ctx.setLineDash([]);
-  // dashed green line at the target, only when it is inside this scale (F20)
+  // dashed green line at the target, only when it is inside this scale (F22)
   const targetY = target >= lo && target <= hi ? Math.round(Y(target)) + .5 : null;
   if (targetY != null) {
     ctx.strokeStyle = 'rgba(63,185,80,.6)'; ctx.setLineDash([6,4]);

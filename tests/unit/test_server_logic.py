@@ -95,7 +95,7 @@ def test_unrelated_keys_leave_settings_alone(srv):
     assert srv.settings == before
 
 
-# ------------------------------------------------------------ fan_ranges (F19)
+# ------------------------------------------------------------ fan_ranges (F21)
 def test_fan_ranges_default(srv):
     assert srv.FAN_RANGES == {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
     assert srv.settings["fan_ranges"] == srv.FAN_RANGES
@@ -163,7 +163,7 @@ def test_swapped_issue_raised_only_when_swapped(srv):
     assert found == {}
 
 
-# ------------------------------------------------------------ temp_targets (F20)
+# ------------------------------------------------------------ temp_targets (F22)
 def test_temp_targets_default(srv):
     assert srv.TEMP_TARGETS == {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}
     assert srv.settings["temp_targets"] == srv.TEMP_TARGETS
@@ -196,7 +196,7 @@ def _c(f):
 
 
 def test_temp_events_use_each_sensors_limit(srv):
-    """Coordinator, PR #9: Events must use the same per-sensor limits as the page (F20)."""
+    """Coordinator, PR #9: Events must use the same per-sensor limits as the page (F22)."""
     found = {}
     srv.add_temp_issues(found, _c(175), _c(175), _c(130))      # all at or below their limits
     assert found == {}

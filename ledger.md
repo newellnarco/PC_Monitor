@@ -823,9 +823,70 @@ the branch is cut.
 | PCM-LAYOUT-010 | "Near the limit" measured from the padded scale, not the reading |
 | PCM-LAYOUT-011 | Red band could paint below the plot |
 | PCM-PAGE-009 | The new chart fixture didn't fail on console errors |
+
+## 2026-11-30: PCM-INST-003 — GPU readers kept running after the server stopped
+- **Family:** `instance-control`
+- **Discovered:** 2026-11-30, while checking the GPU tools on the Office PC for the GPU
+  controls request: ten `nvidia-smi --query-gpu=... -l 1` processes were running, eight with
+  no parent.
+- **Symptom:** every server restart left one more `nvidia-smi` streaming GPU readings once a
+  second, forever (until reboot).
+- **Root cause:** Windows does not end a program's children when the program is killed, and
+  the server is stopped with a kill (restart procedure, `app.py` relaunch). `gpu_loop`'s
+  `nvidia-smi -l 1` never exits on its own.
+- **Fix:** `server.py` puts itself in a job object with kill-on-close at start
+  (`tie_children_to_server()`), so every child ends with it; at start it also stops orphaned
+  readers running our exact query (`instances.stop_orphan_gpu_readers`), leaving readers of a
+  live server alone. Design F19.
+- **Prevention:** integration `tests/integration/test_child_processes.py` (guards the whole
+  class: any child of the server, not only `nvidia-smi`, with a control run proving children
+  survive without the job); unit `is_orphan_gpu_reader` tests in `tests/unit/test_instances.py`.
+- **Lesson:** a long-running child needs an owner that Windows enforces; clean-up code in the
+  parent never runs when the parent is killed.
+
+## 2026-11-30: PCM-INST-004 — orphan clean-up matched readers it didn't start
+- **Family:** `instance-control`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #8
+  ([r4739856249](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856249)).
+- **Symptom:** an orphaned `nvidia-smi` with our fields but `-l 60` (or another format, or extra
+  arguments) would have been stopped, though PC Monitor never starts one like that.
+- **Root cause:** the check looked for two arguments anywhere in the command line instead of the
+  exact command the server runs, and the two lists were written separately.
+- **Fix:** `instances.gpu_reader_args()` is the one definition of the reader's arguments;
+  `gpu_loop` starts `nvidia-smi` with it and the clean-up requires an exact match.
+- **Prevention:** `test_other_programs_and_queries_are_never_touched` (slower interval, other
+  format, extra arguments) and `test_the_servers_own_reader_matches_what_the_cleanup_looks_for`.
+  Mutation-checked: with the old "contains" check, the first test fails.
+- **Lesson:** a clean-up that kills processes matches one shared definition of the exact command.
+
+## 2026-11-30: PCM-ISO-008 — test copies of the app listed files by hand
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #8
+  ([r4739856264](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856264)), and
+  while building the GPU controls: `server.py` gained an import of another module, and the
+  system and integration fixtures that copy "server.py and index.html" would have started a
+  server that cannot import it.
+- **Symptom:** (1) `test_child_processes.py` imported `server` from the checkout, so the
+  developer's own `settings.json` and logs reached the test (a `null` settings file stops it).
+  (2) A new module breaks every test that runs the app from a hand-listed copy.
+- **Root cause:** each test made its own list of the app's files, and the subprocess test
+  skipped the copy altogether.
+- **Fix:** every test that runs the app from a folder copies `APP_FILES` (every root `.py` and
+  `.ps1`, plus `index.html`); the child-process test runs from such a copy with factory
+  settings written into it.
+- **Prevention:** `test_the_subprocess_uses_the_copy_not_the_checkout` (the subprocess's
+  `SETTINGS_FILE` is in the temp copy; with `ROOT` instead it fails). The other copies are
+  checked by the suites that use them, now that `server.py` imports `instances.py` at the top.
+- **Lesson:** a test copy of the app is built from what is in the folder, not from a list.
+
+## 2026-11-30: CodeRabbit findings index for PR #8
+| CodeRabbit finding (PR #8) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Match the production polling arguments before killing a reader](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856249) | Yes, fixed | PCM-INST-004 | `instance-control` |
+| [Run the parent from an isolated server copy](https://github.com/newellnarco/PC_Monitor/pull/8#discussion_r4739856264) | Yes, fixed (and the same gap in the other app copies) | PCM-ISO-008 | `test-isolation` |
 ## 2026-11-30: PCM-GIT-002 — a scripted edit turned two CRLF files into LF (caught before commit)
 - **Family:** `commit-hygiene`
-- **Discovered:** 2026-11-30, while building F19 (fan speed colors), from `git diff --stat`.
+- **Discovered:** 2026-11-30, while building F21 (fan speed colors), from `git diff --stat`.
 - **Symptom:** a three-line change to `index.html` and `server.py` showed as about 2,000
   changed lines in each file.
 - **Root cause:** the edit was made with Python's `open().read()` / `write()` in text mode,
@@ -846,8 +907,8 @@ the branch is cut.
   pump also read 0 RPM at times. Nothing on the page said a reading was out of range.
 - **Root cause:** the page and server only checked "spinning or stopped". A reading that is a
   plausible number but wrong for what the sensor measures had no check.
-- **Fix:** F19 (fan ranges, swap note on the Fans card, `fans_swapped` Events warning) and
-  F20 (target and limit per temperature sensor) in PR #9.
+- **Fix:** F21 (fan ranges, swap note on the Fans card, `fans_swapped` Events warning) and
+  F22 (target and limit per temperature sensor) in PR #9.
 - **Prevention:** `test_fan_colors` (swapped, fixed, stalled, slow, stopped cases),
   `test_fans_look_swapped`, `test_swapped_issue_raised_only_when_swapped`,
   `test_temperature_colors_follow_targets`, and the `fan_ranges` / `temp_targets` validation
@@ -859,7 +920,7 @@ the branch is cut.
 |---|---|---|
 | `sensor-sanity` | A sensor reading is shown as a plain number although it is outside what that sensor normally reads, so a wiring or hardware fault looks normal. | `test_fan_level_helper` and `test_temp_level_helper` (every boundary), `test_fans_look_swapped`, and the settings validation tests for `fan_ranges` and `temp_targets`. |
 
-## 2026-11-30: PCM-ISO-008 — five system tests fail on a Linux machine, pass on Windows CI
+## 2026-11-30: PCM-ISO-009 — five system tests fail on a Linux machine, pass on Windows CI
 - **Family:** `test-isolation`
 - **Discovered:** 2026-11-30, running the full suite in the cloud (Linux, Playwright's
   Chromium) while building PR #9. The same tests fail on `main` there without PR #9's change.

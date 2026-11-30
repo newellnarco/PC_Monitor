@@ -18,7 +18,7 @@
 - Decision: fetch LHM data.json over one keep-alive http.client connection — Reason: LHM truncates body when client sends Connection: close
 - Decision: UPS read directly over USB HID (vendor 0x0764, report IDs per NUT cps-hid) with hidapi — Reason: Windows battery driver gives only charge and runtime, not mains voltage or load
 - Decision: temperatures displayed in Fahrenheit, limit 176 F (LIMIT in index.html) — Reason: user request; single common sustained-load guideline
-- Decision (2026-11-30, F20): each temperature has its own target and limit in settings.json temp_targets (defaults GPU 167/176 F, CPU 158/176 F, motherboard 113/131 F); the page colors and Events both use them; TEMP_LIMIT_C removed — Reason: user asked for green/yellow/red with a target temp for GPU and motherboard
+- Decision (2026-11-30, F22): each temperature has its own target and limit in settings.json temp_targets (defaults GPU 167/176 F, CPU 158/176 F, motherboard 113/131 F); the page colors and Events both use them; TEMP_LIMIT_C removed — Reason: user asked for green/yellow/red with a target temp for GPU and motherboard
 - Decision: temperature readings follow user interval (1-60 s), other stats stay 1 s, issue detection uses live values — Reason: user asked interval for temps only; safety alerts must not lag
 - Decision: all prefs (interval, hidden cards, card layout, window geometry) in settings.json via Origin-checked POST /api/settings — Reason: one store shared by browser page and app window
 - Decision: automatic 300 px fixed-width column packing until card dragged/resized in Edit mode, then manual absolute layout until Reset layout — Reason: user wanted fixed card sizes plus movable/resizable cards

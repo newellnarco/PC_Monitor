@@ -17,6 +17,9 @@ import urllib.request
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Everything the app runs from its folder: every root .py module (server.py imports
+# the others) and the page. Listing files by hand missed new modules (PCM-ISO-008).
+APP_FILES = sorted(n for n in os.listdir(ROOT) if n.endswith((".py", ".ps1")) or n == "index.html")
 PORT = int(os.environ.get("PC_MONITOR_PORT", 8765))   # set to test beside a running install
 BASE = f"http://127.0.0.1:{PORT}"
 TEMP_CARDS = ("temp_gpu", "temp_cpu", "temp_board")     # DESIGN.md F18 (was one "temps" card)
@@ -65,7 +68,7 @@ def server(tmp_path_factory):
                 pytest.fail(msg)       # never test someone else's server in CI
             pytest.skip(msg)
     run_dir = tmp_path_factory.mktemp("app")
-    for name in ("server.py", "index.html"):
+    for name in APP_FILES:
         shutil.copy(os.path.join(ROOT, name), run_dir)
     proc = subprocess.Popen([sys.executable, "server.py"], cwd=run_dir,
                             env={**os.environ, "PYTHONUNBUFFERED": "1"})
@@ -611,7 +614,7 @@ def test_fan_rows_show_the_name_only(open_page):
 
 
 
-# ---- F19: pump and CPU fan speeds colored against their expected ranges
+# ---- F21: pump and CPU fan speeds colored against their expected ranges
 def test_fan_level_helper(open_page):
     page = open_page()
     r = page.evaluate("""() => {
@@ -944,7 +947,7 @@ def test_red_band_on_every_temperature_card(fake_temps_page):
         assert band, f"{key}: no red band drawn"
         assert r > g + 15 and r > b + 15, f"{key}: top of the plot is not red: {(r, g, b, a)}"
     labels = fake_temps_page.evaluate("Object.fromEntries(charts.map(c => [c.key, c.drawn.bandLabel]))")
-    # (2026-11-30, DESIGN.md F20) each band names its own sensor's limit
+    # (2026-11-30, DESIGN.md F22) each band names its own sensor's limit
     assert "176" in labels["gpu"] and "176" in labels["cpu"] and "131" in labels["zone"], labels
 
 
@@ -1069,7 +1072,7 @@ def test_old_temps_layout_shows_three_cards_without_overlap(server, browser, res
     assert not errors, errors
 
 
-# ---- F20: target temperatures, green at or below target, yellow to the limit, red above
+# ---- F22: target temperatures, green at or below target, yellow to the limit, red above
 def test_temp_level_helper(open_page):
     page = open_page()
     r = page.evaluate("""() => ({

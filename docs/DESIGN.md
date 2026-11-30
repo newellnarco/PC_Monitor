@@ -541,7 +541,41 @@ Not yet covered: how the cards look (checked by eye in the real window, screensh
   `test_each_temperature_card_has_its_own_scale` (164 °F and 166 °F cases),
   `test_red_band_stays_inside_the_plot_above_the_limit`.
 
-## F19. Pump and CPU fan speed colors (added 2026-11-30)
+
+## F19. Helper processes end with the server (added 2026-11-30)
+The server starts helper programs: `nvidia-smi -l 1` (streams GPU readings for as long as it
+runs) and short PowerShell queries. Windows does not end a program's children when the program
+is stopped, so each time the server was restarted (killed, or its window closed by `app.py`'s
+relaunch) its `nvidia-smi` kept running with no parent. Ten were found running on 2026-11-30.
+
+Design:
+- **Job object.** At start, before any thread runs, `server.py` puts itself in a new Windows
+  job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (`tie_children_to_server()`). Every
+  child it starts afterwards is in the same job, and Windows ends all of them when the server
+  process ends for any reason (normal exit, crash, `taskkill /F`). The handle is kept for the
+  life of the process. Off Windows, or if any call fails, it logs one line and carries on: the
+  monitor must still run.
+- **Clean up earlier leaks.** At start the server also stops `nvidia-smi` processes that run
+  PC Monitor's own query (`--query-gpu=` with the server's `GPU_FIELDS` and `-l`) and whose
+  parent is gone (no process with that id, or one started after the child, so the id was
+  reused). Readers whose parent server is still running (a second copy on another port) are
+  left alone. The decision is the pure function `instances.is_orphan_gpu_reader()`.
+
+Tests:
+- Unit `tests/unit/test_instances.py`: `is_orphan_gpu_reader` for our query with no parent,
+  a reused parent id, a live parent, another program's `nvidia-smi` query, a one-shot query
+  without `-l`, a non-`nvidia-smi` program and a missing command line.
+- Integration `tests/integration/test_child_processes.py` (Windows): a Python process that
+  calls `tie_children_to_server()` and starts a long-running child is killed with
+  `TerminateProcess`; the child must be gone within 5 s. A control run without the call shows
+  the child survives, so the test can tell the two apart.
+Not yet covered: the orphan clean-up against a real `nvidia-smi` (CI runners have no NVIDIA GPU).
+- 2026-11-30 (F19, PR #8 review): the clean-up matches the reader's **exact** arguments, from
+  one shared definition `instances.gpu_reader_args()` that `gpu_loop` also starts `nvidia-smi`
+  with; another interval, format or extra argument is left alone. Tests that run the app from a
+  folder copy every root module (`APP_FILES`), and the child-process test runs from such a copy
+  with factory settings (ledger PCM-INST-004, PCM-ISO-008).
+## F21. Pump and CPU fan speed colors (added 2026-11-30)
 
 The person asked for red, yellow and green on the CPU fan and pump readings in the Fans card,
 so that a problem shows at a glance. What happened: the AIO pump and radiator fan cables were
@@ -589,7 +623,7 @@ Tests:
   ranges taken from settings.
 Not yet covered: a server-side event (Events card) for a slow pump or swapped cables; only the
 pump-stopped event exists (F4).
-- 2026-11-30 (F19, change while building): **swapped cables also go to Events.** Taken from a
+- 2026-11-30 (F21, change while building): **swapped cables also go to Events.** Taken from a
   parallel branch (`feat/fan-ranges`, built by another thread by mistake, then deleted):
   `server.py` `fans_look_swapped` uses the same rule as the card, with the saved ranges, and
   `add_fan_issues` raises a `fans_swapped` warning (category CPU, held 5 s) so a swap is on
@@ -599,9 +633,9 @@ pump-stopped event exists (F4).
   `test_swapped_issue_raised_only_when_swapped`; system `test_fan_colors` gains the
   stopped-pump-with-fast-CPU-fan case. Still not covered: a slow-pump event.
 
-## F20. Target temperatures for the GPU, CPU and motherboard (added 2026-11-30)
+## F22. Target temperatures for the GPU, CPU and motherboard (added 2026-11-30)
 
-The person, right after asking for F19: "and with target temp for GPU and for motherboard."
+The person, right after asking for F21: "and with target temp for GPU and for motherboard."
 So each temperature gets the same red, yellow and green, measured against a target and a
 limit for that sensor. Design, written before the code:
 
@@ -629,7 +663,7 @@ on every card": the band looks the same on every card but sits at each sensor's 
 [t, l]}` (`zone` is the motherboard series), returned by `GET /api/settings` and accepted by
 `POST /api/settings`. Each pair must be two ints (bools rejected) from 32 to 250 °F with the
 target at or below the limit; a bad pair is ignored and the previous one stays; one sensor can
-change without the others. As with F19, no editor on the page yet. If the page can't load
+change without the others. As with F21, no editor on the page yet. If the page can't load
 settings it uses the defaults.
 
 **Not changed.** The server's own Events (F4) still use 80 °C for the GPU, CPU and
@@ -647,9 +681,9 @@ Tests:
   `test_band_and_target_line_follow_each_sensor` (the motherboard band at 131 °F, GPU and CPU
   at 176 °F; the target line drawn when on the scale); `test_temp_targets_from_settings`.
 Not yet covered: Events at the configured limits (see "Not changed").
-- 2026-11-30 (F18, changed by F20): the red band is no longer at one shared 176 °F on every
-  card; each card's band is at its sensor's limit (F20). The band label names that limit.
-- 2026-11-30 (F20, change while building, at the coordinator's request): **Events use the
+- 2026-11-30 (F18, changed by F22): the red band is no longer at one shared 176 °F on every
+  card; each card's band is at its sensor's limit (F22). The band label names that limit.
+- 2026-11-30 (F22, change while building, at the coordinator's request): **Events use the
   same limits.** `server.py` `add_temp_issues` raises the GPU, CPU and motherboard
   "temperature high" events above each sensor's `temp_targets` limit (so the motherboard warns
   over 131 °F, not 176 °F), replacing the shared `TEMP_LIMIT_C = 80`, which is removed. The

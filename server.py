@@ -28,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
+from instances import gpu_reader_args, stop_orphan_gpu_readers
+
 HOST, PORT = "127.0.0.1", int(os.environ.get("PC_MONITOR_PORT", 8765))
 INTERVAL = 1.0
 # 8 h: enough for a temperature card as wide as a 4K screen at 6 s per pixel (DESIGN.md F18)
@@ -76,10 +78,10 @@ CARD_IDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo") + TEM
 CARD_W, CARD_GAP = 300, 8           # card width and gap, as in index.html
 INTERVALS = (1, 2, 5, 10, 30, 60)   # seconds between temperature readings
 LIST_MAX = 20                       # most rows the Memory / Events lists can show
-# Expected RPM per fan kind (F19): [red_below, yellow_below, yellow_above, red_above]
+# Expected RPM per fan kind (F21): [red_below, yellow_below, yellow_above, red_above]
 FAN_RANGES = {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
 FAN_RPM_MAX = 20000
-# Target and limit per temperature series, °F (F20): green <= target, yellow <= limit, red above
+# Target and limit per temperature series, °F (F22): green <= target, yellow <= limit, red above
 TEMP_TARGETS = {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}
 TEMP_F_MIN, TEMP_F_MAX = 32, 250
 settings = {"interval": 1, "hidden": [], "window": None, "layout": None,
@@ -92,7 +94,7 @@ FAN_SWAP_HOLD_S = 5
 
 
 def fans_look_swapped(fans, ranges=None):
-    """F19: the pump reads slow (below its yellow) while the CPU fan reads fast (above its
+    """F21: the pump reads slow (below its yellow) while the CPU fan reads fast (above its
     yellow): their cables are probably on each other's header. A stopped pump (0 RPM) has its
     own event, so it doesn't count as swapped. Same rule as the Fans card."""
     ranges = ranges or settings["fan_ranges"]
@@ -108,7 +110,7 @@ def fans_look_swapped(fans, ranges=None):
 
 
 def add_fan_issues(found, fans):
-    """F19: a swap goes to Events too, so it is on record even when nobody is watching."""
+    """F21: a swap goes to Events too, so it is on record even when nobody is watching."""
     if fans_look_swapped(fans):
         found["fans_swapped"] = ("CPU", "warn", "The pump and CPU fan readings look swapped: "
                                  "check which cable is on the CPU_FAN and PUMP_FAN headers",
@@ -245,6 +247,68 @@ class Pdh:
         return v.value if rc == 0 and v.CStatus in (0, 1) else None
 
 
+# ---------------------------------------------------- child processes (F19)
+_job = None   # kept open for the life of the process; closing it ends every child
+
+
+def tie_children_to_server():
+    """Put this process in a Windows job object that ends all its children when it
+    ends, however it ends (Windows leaves them running otherwise). True on success."""
+    global _job
+    if os.name != "nt":
+        return False
+    from ctypes import wintypes
+
+    class IO_COUNTERS(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_ulonglong) for n in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    class BASIC_LIMITS(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong),
+                    ("PerJobUserTimeLimit", ctypes.c_longlong),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class EXTENDED_LIMITS(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", BASIC_LIMITS),
+                    ("IoInfo", IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int,
+                                            ctypes.c_void_p, wintypes.DWORD]
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    KILL_ON_JOB_CLOSE, EXTENDED_INFO = 0x2000, 9
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        log.warning("helper programs may outlive the server: CreateJobObject error %d",
+                    ctypes.get_last_error())
+        return False
+    info = EXTENDED_LIMITS()
+    info.BasicLimitInformation.LimitFlags = KILL_ON_JOB_CLOSE
+    if not (k32.SetInformationJobObject(job, EXTENDED_INFO, ctypes.byref(info),
+                                        ctypes.sizeof(info))
+            and k32.AssignProcessToJobObject(job, k32.GetCurrentProcess())):
+        log.warning("helper programs may outlive the server: job object error %d",
+                    ctypes.get_last_error())
+        k32.CloseHandle(job)
+        return False
+    _job = job
+    return True
+
+
 # ------------------------------------------------------------------ GPU thread
 GPU_FIELDS = ("name,temperature.gpu,utilization.gpu,fan.speed,memory.used,"
               "memory.total,power.draw,clocks.current.graphics")
@@ -262,8 +326,7 @@ def gpu_loop():
     while True:
         try:
             p = subprocess.Popen(
-                ["nvidia-smi", f"--query-gpu={GPU_FIELDS}",
-                 "--format=csv,noheader,nounits", "-l", "1"],
+                ["nvidia-smi", *gpu_reader_args(GPU_FIELDS)],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, creationflags=NO_WINDOW)
             for line in p.stdout:
@@ -607,12 +670,12 @@ def _fmt_f(c):
 
 
 def limit_c(key):
-    """F20: the saved limit for a temperature series ("gpu", "cpu", "zone"), in °C."""
+    """F22: the saved limit for a temperature series ("gpu", "cpu", "zone"), in °C."""
     return (settings["temp_targets"][key][1] - 32) * 5 / 9
 
 
 def add_temp_issues(found, gpu_c, cpu_c, zone_c):
-    """F20: "temperature high" Events at each sensor's own limit (the page's red), not one
+    """F22: "temperature high" Events at each sensor's own limit (the page's red), not one
     shared 80 °C. GPU over 90 °C and CPU over 95 °C stay errors, as before."""
     if gpu_c is not None and gpu_c > limit_c("gpu"):
         found["gpu_temp"] = ("Video card", "error" if gpu_c > 90 else "warn",
@@ -1139,6 +1202,13 @@ if __name__ == "__main__":
     except OSError as e:
         log.error("port %d already in use, another server is running (%s); exiting", PORT, e)
         raise SystemExit(1)
+    tie_children_to_server()
+    try:
+        n = stop_orphan_gpu_readers(GPU_FIELDS)
+        if n:
+            log.info("stopped %d GPU reader(s) left running by an earlier server", n)
+    except Exception as e:
+        log_failure("orphan cleanup", e)
     check_last_shutdown()
     for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, events_loop, speed_loop, ups_loop, board_loop,
                sampler):
