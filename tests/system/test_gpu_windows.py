@@ -22,7 +22,8 @@ def _is_admin():
 
 
 def _ps(script, timeout=180):
-    out = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+    out = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                          "$ErrorActionPreference = 'Stop'\n" + script],
                          capture_output=True, text=True, timeout=timeout)
     assert out.returncode == 0, out.stderr
     return out.stdout.strip()

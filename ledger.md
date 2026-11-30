@@ -1415,3 +1415,20 @@ the branch is cut.
 |---|---|---|---|
 | [Queue test: third start before the task stopped](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740675589) | Yes, fixed | PCM-GPU-006 follow-up (in PCM-GPU-013) | `gpu-controls` |
 | [Virtual environment base install; later changes to the install](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740692832) | Yes, fixed (private admin-only copy) | PCM-GPU-013 | `gpu-controls` |
+
+## 2026-11-30: PCM-GPU-014 — the admin-only check translated account names, and on CI it couldn't
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, Windows CI on PR #11 (f776d31): six `test_gpu_windows.py` tree
+  tests failed with "...\py is owned by" and no owner name, even on a folder given to
+  Administrators.
+- **Root cause:** `Get-Acl`'s `Owner` is a name, and the check translated names back to SIDs.
+  On the CI runner the owner came back with no name, the translation error didn't stop the
+  check (the test shell didn't use `$ErrorActionPreference = 'Stop'`), and an empty owner read
+  as untrusted. Why the runner gave no name was not found; the Office PC names owners fine.
+- **Fix:** `Test-AdminOnlyItem` reads SIDs straight from the security descriptor
+  (`GetAccessRules(..., [SecurityIdentifier])`, `GetOwner([SecurityIdentifier])`) and reports
+  SIDs. The Windows tests run PowerShell with `$ErrorActionPreference = 'Stop'`. Rechecked on the
+  Office PC (non-elevated): `C:\Python314` passes, a folder in the person's temp folder is refused.
+- **Prevention:** the same Windows tree tests, now that a silent PowerShell error fails them.
+- **Lesson:** compare security identities as SIDs, never as display names; a check run from a
+  script must stop on its first error.

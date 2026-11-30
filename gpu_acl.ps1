@@ -11,14 +11,17 @@ $script:WriteBits = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bo
 
 # Why one file or folder is not admin-only, or $null when it is.
 function Test-AdminOnlyItem([string]$Path) {
+    # SIDs straight from the security descriptor: translating names can fail for accounts
+    # Windows can't name, which must not read as "trusted" or crash the check (PCM-GPU-014).
+    $sidType = [Security.Principal.SecurityIdentifier]
     $acl = Get-Acl -LiteralPath $Path
-    foreach ($r in $acl.Access) {
+    foreach ($r in $acl.GetAccessRules($true, $true, $sidType)) {
         if ($r.AccessControlType -ne 'Allow' -or -not ([int64]$r.FileSystemRights -band $script:WriteBits)) { continue }
-        $sid = $r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
-        if ($script:Trusted -notcontains $sid) { return "$($r.IdentityReference) can change $Path" }
+        $sid = $r.IdentityReference.Value
+        if ($script:Trusted -notcontains $sid) { return "$sid can change $Path" }
     }
-    $owner = (New-Object Security.Principal.NTAccount $acl.Owner).Translate([Security.Principal.SecurityIdentifier]).Value
-    if ($script:Trusted -notcontains $owner) { return "$Path is owned by $($acl.Owner)" }
+    $owner = $acl.GetOwner($sidType).Value
+    if ($script:Trusted -notcontains $owner) { return "$Path is owned by $owner" }
     return $null
 }
 
