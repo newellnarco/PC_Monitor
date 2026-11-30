@@ -1040,7 +1040,7 @@ the branch is cut.
 ## 2026-11-30: PCM-ISO-006 closed — sampler test now waits for its condition
 - **Family:** `test-isolation` (follows the open PCM-ISO-006 entry above)
 - **Discovered:** 2026-11-30, it failed again (no `net_offline`) during a full local
-  integration run while building F19, then passed four times alone.
+  integration run while building F23, then passed four times alone.
 - **Fix:** the sampler child polls until `net_offline` is active and history has 5 rows, with
   a 30 s deadline, instead of sleeping a fixed 7.5 s.
 - **Prevention:** `test_sampler_snapshot_and_issues` itself. Not mutation-checkable (a race
