@@ -348,6 +348,13 @@ function render(d) {
         ${stat('Runtime', Math.round(u.runtime_s / 60), 'min')}
       </div>
       <div class="sub">UPS load ${u.load_pct}% of ${u.max_watts} W · switches to battery outside ${u.low_v}–${u.high_v} V</div>`;
+    // F21: battery voltage, last self-test and AVR boost
+    const testText = {1: 'passed', 2: 'warning', 3: 'failed', 4: 'aborted', 5: 'running', 6: 'never run'}[u.test];
+    const extra = [u.battery_v != null ? `Battery ${u.battery_v.toFixed(1)} V` : null,
+                   testText ? `self-test: ${testText}` : null].filter(Boolean).join(' · ');
+    if (extra) h += `<div class="sub" style="${u.test === 3 ? 'color:var(--bad)' : u.test === 2 ? 'color:var(--warn)' : ''}">${esc(extra)}</div>`;
+    if (u.boost) h += `<div class="sub" style="color:var(--warn)">AVR boost on: the UPS is raising low mains voltage</div>`;
+    if (u.overload) h += `<div class="sub" style="color:var(--bad)">UPS reports an overload</div>`;
   }
   $('power').innerHTML = h;
 

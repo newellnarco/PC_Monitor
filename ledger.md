@@ -1677,3 +1677,28 @@ the branch is cut.
 | PCM-READ-003 | A failed Kernel-Power query read as "no power loss" |
 | PCM-READ-004 | UPS reading and its reason came from two reads |
 | PCM-ISO-012 | Test checks that could pass without the behaviour |
+
+## 2026-11-30: PCM-POWER-001 — short switches to battery and UPS warnings left no trace
+- **Family:** `power-visibility`
+- **Discovered:** 2026-11-30, shutdown investigation (project thread "Find cause of PC
+  shutdown and restart"); owner: "anyway to monitor the apc for surges or other anomolies?"
+- **Symptom:** the PC lost power 10 times in two days. PC Monitor read the UPS only every 2 s
+  and only mains volts, load, runtime and on-battery, so a switch to battery under 2 s, AVR
+  boosting, an overload flag, a weak battery or a failed self-test would not show anywhere.
+- **Root cause:** F9 read the reports NUT names and stopped there; nobody had read this unit's
+  own HID report descriptor to see what else it reports.
+- **Fix:** F21. Read the descriptor (battery voltage, status flags, Boost / Overload, Test,
+  VA); watch the status report every 0.25 s between full readings and log each switch to
+  battery in the permanent power log; `ups_issues` raises sag / surge, boost, overload, weak
+  battery and self-test issues.
+- **Prevention:** `tests/unit/test_ups_alerts.py` (this unit's real report bytes, every issue
+  edge, the transfer watcher), `tests/integration/test_ups_alerts_loop.py` (a 0.5 s drop between
+  full readings is caught), `test_power_card_shows_ups_battery_and_self_test`. Mutation-checked:
+  every new unit and integration test failed before the server code; the system test fails
+  with the previous `index.html`.
+- **Lesson:** read a device's own descriptor for everything it can report, and sample
+  events faster than the readings you display.
+
+| Family (added 2026-11-30) | What it covers | Family-level guard |
+|---|---|---|
+| `power-visibility` | A power event (sag, surge, switch to battery, overload, failing battery) that the hardware reports, or that happens between samples, leaves no trace in PC Monitor. | `tests/unit/test_ups_alerts.py::test_ids_are_power_issues_so_they_are_kept_on_disk` and the transfer-watcher tests. |
