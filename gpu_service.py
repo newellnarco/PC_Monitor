@@ -37,6 +37,8 @@ class GpuService:
         self._tweak_checked, self._tweak_running = 0.0, False
         self.fans = None                # FanLoop, when fan control runs (Windows + NVIDIA)
         self._apply_lock = threading.Lock()
+        self.lock_file = os.path.join(data_dir, "gpu_request.lock")
+        self._tasks, self._tasks_t = None, 0.0
 
     @staticmethod
     def _process_names():
@@ -57,16 +59,26 @@ class GpuService:
         except (OSError, subprocess.SubprocessError, IndexError, ValueError) as e:
             return None, f"GPU read failed: {e}"
 
-    def task_state(self, name):
-        """'Ready', 'Running', 'Disabled'..., None if the task doesn't exist, or
-        QUERY_FAILED if schtasks could not be run or timed out (PCM-READ-002)."""
+    def _task_list(self, fresh=False):
+        """Every scheduled task's state, or None if the listing failed. A listing that worked
+        is kept for 10 s (it takes about a second on the Office PC); `fresh` forces a new one."""
+        now = time.monotonic()
+        if not fresh and self._tasks is not None and now - self._tasks_t < 10:
+            return self._tasks
         try:
-            out = self.run(["schtasks", "/Query", "/TN", name, "/FO", "CSV", "/NH"])
+            out = self.run(g.TASK_QUERY)
         except (OSError, subprocess.SubprocessError):
-            return QUERY_FAILED
-        if out.returncode != 0 or not out.stdout.strip():
             return None
-        return out.stdout.strip().splitlines()[-1].split('","')[-1].strip('"')
+        if out.returncode != 0:
+            return None
+        self._tasks, self._tasks_t = g.task_states(out.stdout), now
+        return self._tasks
+
+    def task_state(self, name, fresh=False):
+        """'Ready', 'Running', 'Disabled'..., None only when a listing that worked doesn't
+        have the task, or QUERY_FAILED when the listing failed (PCM-READ-002)."""
+        tasks = self._task_list(fresh)
+        return QUERY_FAILED if tasks is None else tasks.get("\\" + name)
 
     def _read_json(self, path):
         try:
@@ -75,17 +87,17 @@ class GpuService:
         except (OSError, ValueError):
             return None
 
-    def _conflict(self):
+    def _conflict(self, fresh=False):
         """GPU Tweak II running or starting at logon; `check_failed` when its task could
         not be queried, which blocks changes like a conflict does."""
-        gt = self.task_state(GPUTWEAK_TASK)
+        gt = self.task_state(GPUTWEAK_TASK, fresh)
         c = g.gputweak_conflict(self.processes(), gt not in (None, "Disabled", QUERY_FAILED))
         c["check_failed"] = gt == QUERY_FAILED
         return c
 
-    def helper_ready(self):
+    def helper_ready(self, fresh=False):
         """Installed and its task exists and is enabled (a Disabled task never runs)."""
-        return os.path.exists(self.helper) and self.task_state(TASK) not in (None, "Disabled", QUERY_FAILED)
+        return os.path.exists(self.helper) and self.task_state(TASK, fresh) not in (None, "Disabled", QUERY_FAILED)
 
     def state(self, power_log=()):
         lim, now = self.read_card()
@@ -131,32 +143,40 @@ class GpuService:
             setting = g.validate(body, lim)
         except g.Invalid as e:
             return 400, {"error": str(e)}
-        conflict = self._conflict()
+        conflict = self._conflict(fresh=True)
         if conflict["check_failed"]:
             return 409, {"error": "could not check whether GPU Tweak II starts at logon; try again"}
         if any(conflict.values()):
             return 409, {"error": "GPU Tweak II also controls this GPU; turn it off first"}
-        if not self.helper_ready():
+        if not self.helper_ready():          # the listing just made above
             return 409, {"error": "GPU controls are not enabled yet"}
         request = {"preset": setting["preset"]} if setting["preset"] else {
             k: setting[k] for k in ("power_w", "clock_cap", "fan")}
-        # One save at a time (the server is threaded): each helper run reads the request its
-        # own save published, and a failed start puts the previous choice back, so the next
-        # logon never applies a choice that was refused (PCM-GPU-002, PCM-GPU-004).
-        with self._apply_lock:
-            previous = self._read_bytes(self.request_file)
-            self._publish(json.dumps(request).encode())
-            try:
-                out = self.run(["schtasks", "/Run", "/TN", TASK])
-                started = out.returncode == 0
-            except (OSError, subprocess.SubprocessError):
-                started = False
-            if not started:
-                if previous is None:
-                    os.remove(self.request_file)
-                else:
-                    self._publish(previous)
-                return 500, {"error": "the GPU helper task could not be started"}
+        # One save at a time (the server is threaded, PCM-GPU-004). The file lock is shared
+        # with the helper, which reads the request only while holding it: a helper already
+        # running can't read this request until its start is known to have worked, and a
+        # failed start puts the previous choice back first (PCM-GPU-002). The task queues,
+        # so the newest saved choice is always the one applied last (PCM-GPU-006).
+        try:
+            with self._apply_lock, g.file_lock(self.lock_file):
+                return self._publish_and_start(request)
+        except TimeoutError:
+            return 503, {"error": "the GPU helper is busy; try again"}
+
+    def _publish_and_start(self, request):
+        """Called holding both locks."""
+        previous = self._read_bytes(self.request_file)
+        self._publish(json.dumps(request).encode())
+        try:
+            started = self.run(["schtasks", "/Run", "/TN", TASK]).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            started = False
+        if not started:
+            if previous is None:
+                os.remove(self.request_file)
+            else:
+                self._publish(previous)
+            return 500, {"error": "the GPU helper task could not be started"}
         return 200, {"request": request}
 
     @staticmethod

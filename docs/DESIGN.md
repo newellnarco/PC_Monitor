@@ -820,3 +820,18 @@ survives refreshes; an edit made while a change is sent is kept. Tests: integrat
 check, overlapping saves), unit setup-script checks, system read failure, focus, edit kept,
 check-failed and disabled-task messages. Not yet covered in CI: the ACL check (Windows only,
 run by hand on the Office PC) and Task Scheduler queueing.
+
+*Changes 2026-11-30 (F20, CodeRabbit follow-ups on PR #11):* task states come from one listing
+of every task (`schtasks /Query /FO CSV /NH`); a task is absent only when a listing that worked
+lacks it, and a failed listing blocks changes in both the server and the helper (PCM-READ-003,
+PCM-GPU-008). The server and the helper share a file lock (`gpu_request.lock`, opened read-only
+so either side can open it whoever created it): the server holds it while it publishes, starts
+the task and rolls back a failed start; the helper reads the request only under it (PCM-GPU-009,
+-010). Saved requests are **latest wins**: the request file is what the person wants now, and
+with the apply task queued every save is followed by a run that reads it afterwards, so the
+newest choice is applied last and older ones in between may be skipped (correction to
+PCM-GPU-004). Tests: integration `test_a_listing_that_fails_blocks_changes`,
+`test_the_helper_refuses_when_it_cannot_list_tasks`,
+`test_a_running_helper_never_reads_a_choice_whose_start_failed`; unit
+`test_task_states_reads_the_full_listing` and the two request-lock tests. Not yet covered: the
+lock against the Office PC's real `ProgramData` permissions.

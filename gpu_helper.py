@@ -47,9 +47,10 @@ def gputweak_check(run=run):
     if out.returncode != 0:
         raise g.Invalid("could not list running programs to check for GPU Tweak II")
     names = [ln.split('","')[0].strip('"') for ln in out.stdout.splitlines() if ln.strip()]
-    q = run(["schtasks", "/Query", "/TN", GPUTWEAK_TASK, "/FO", "CSV", "/NH"])
-    state = q.stdout.strip().splitlines()[-1].split('","')[-1].strip('"') \
-        if q.returncode == 0 and q.stdout.strip() else None
+    q = run(g.TASK_QUERY)               # all tasks: only a listing that worked proves absence
+    if q.returncode != 0:
+        raise g.Invalid("could not check whether GPU Tweak II starts at logon; nothing was changed")
+    state = g.task_states(q.stdout).get("\\" + GPUTWEAK_TASK)
     c = g.gputweak_conflict(names, state not in (None, "Disabled"))
     if c["gputweak_running"]:
         raise g.Invalid("GPU Tweak II is running and also controls this GPU; nothing was changed")
@@ -108,17 +109,19 @@ def main(argv):
     return apply_file(REQUEST_FILE, RESULT_FILE)
 
 
-def apply_file(request_file, result_file, run=run):
+def apply_file(request_file, result_file, run=run, lock_file=None):
     """Apply the saved request and write the result. Exit code 0 when applied or when
     nothing was chosen yet. Whatever parses (even JSON null) goes to apply(), which refuses
     what is not a valid request; only a file that can't be read or parsed is reported as
-    unreadable (PCM-INPUT-003)."""
+    unreadable (PCM-INPUT-003). The request is read holding the lock the server holds while it
+    publishes a request and starts this task (PCM-GPU-002)."""
+    lock_file = lock_file or os.path.join(os.path.dirname(request_file), "gpu_request.lock")
     try:
-        with open(request_file, encoding="utf-8") as f:
+        with g.file_lock(lock_file), open(request_file, encoding="utf-8") as f:
             request = json.load(f)
     except FileNotFoundError:
         return 0                        # nothing chosen yet: leave the driver defaults
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError) as e:      # TimeoutError (lock) is an OSError too
         res = {"t": time.time(), "ok": False, "applied": None,
                "error": f"request unreadable: {e}", "steps": []}
     else:

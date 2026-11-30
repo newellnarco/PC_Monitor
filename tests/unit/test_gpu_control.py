@@ -134,3 +134,46 @@ def test_a_change_asked_for_while_the_helper_runs_is_queued_not_dropped():
     s = _setup_script()
     apply_part = s[s.index("$set = "):s.index("-TaskName 'PC Monitor GPU' ")]
     assert "-MultipleInstances Queue" in apply_part and "IgnoreNew" not in apply_part
+
+
+# ------------------------------------------------------------ CodeRabbit follow-ups, PR #11
+def test_the_request_lock_is_exclusive_and_times_out(tmp_path):
+    """PCM-GPU-002 follow-up: the server and the helper share this lock."""
+    import time
+    lock = str(tmp_path / "d" / "gpu_request.lock")
+    with g.file_lock(lock):
+        t = time.monotonic()
+        with pytest.raises(TimeoutError):
+            with g.file_lock(lock, timeout=0.2):
+                pass
+        assert time.monotonic() - t >= 0.2
+    with g.file_lock(lock, timeout=0.2):          # released after the first holder
+        pass
+
+
+def test_the_request_lock_opens_a_file_it_may_only_read(tmp_path):
+    """The elevated helper may create the lock file first; the server, not elevated, can
+    then only read it. Locking must still work."""
+    import os
+    import stat
+    lock = tmp_path / "gpu_request.lock"
+    lock.write_bytes(b"")
+    os.chmod(lock, stat.S_IREAD)
+    try:
+        with g.file_lock(str(lock), timeout=0.2):
+            pass
+    finally:
+        os.chmod(lock, stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_task_states_reads_the_full_listing():
+    """PCM-READ-002 follow-up: one listing tells "absent" from "could not ask"."""
+    listing = ('"\\PC Monitor GPU","N/A","Ready"\n'
+               '"\\GPU Tweak II","12/1/2026 9:00:00 AM","Disabled"\n'
+               '"\\Microsoft\\Windows\\X","N/A","Running"\n'
+               '"\\PC Monitor GPU","N/A","Running"\n'      # second trigger row: first wins
+               'Folder: \\\n'
+               '\n')
+    st = g.task_states(listing)
+    assert st["\\PC Monitor GPU"] == "Ready" and st["\\GPU Tweak II"] == "Disabled"
+    assert "\\PC Monitor GPU watchdog" not in st

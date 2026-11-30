@@ -1,6 +1,12 @@
 """GPU controls (DESIGN.md F20): limits, one-click presets, validation, the fan curve
 and the exact nvidia-smi commands. Pure logic, no GPU access, so it is unit-tested and
 shared by server.py (not elevated) and gpu_helper.py (elevated), which both validate."""
+import contextlib
+import csv
+import os
+import sys
+import time
+
 
 FAN_FLOOR = 30          # % : never lower in manual modes (the card's own minimum level)
 HEAT_ON_C = 80          # GPU at or above this: fans 100 % (the default GPU temperature limit, 176 F)
@@ -145,3 +151,57 @@ def performance_warning(power_log, now, days=30):
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
     return False
+
+
+# ------------------------------------------------------------------ scheduled tasks
+TASK_QUERY = ["schtasks", "/Query", "/FO", "CSV", "/NH"]   # every task: rc 0 only if the query worked
+
+
+def task_states(csv_text):
+    """{"\\Task name": "Ready" | "Running" | "Disabled" ...} from TASK_QUERY's output.
+    Listing every task (instead of /TN name) is what tells "no such task" (absent from a
+    listing that worked) from "could not ask" (the listing failed), PCM-READ-002."""
+    out = {}
+    for row in csv.reader(csv_text.splitlines()):
+        if len(row) >= 3 and row[0].startswith("\\"):
+            out.setdefault(row[0], row[-1])
+    return out
+
+
+# ------------------------------------------------------------------ request file lock
+@contextlib.contextmanager
+def file_lock(path, timeout=10.0):
+    """Exclusive lock shared by the server (publish + start the helper, or roll back) and the
+    helper (read the request), so the helper never reads a request whose start then failed
+    (PCM-GPU-002). Raises TimeoutError if it can't be had within `timeout` seconds."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # Read-only is enough to lock, and it still opens when the elevated helper created the
+    # file first and the server (not elevated) may only read it.
+    fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o666)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"{path} is locked") from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            if sys.platform == "win32":
+                import msvcrt
+                os.lseek(fd, 0, 0)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)

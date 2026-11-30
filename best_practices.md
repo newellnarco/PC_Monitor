@@ -3640,3 +3640,9 @@ change what it checks (`edited`, `ready_for_review`).
 - A card whose content arrives outside the 1 s update re-runs the layout itself.
 - Every control rebuilt by a refresh keeps keyboard focus on its replacement (not only the one
   that was fixed first).
+
+### `gpu-controls` and `read-status` (addition, 2026-11-30, PCM-READ-003, PCM-GPU-008 to -010)
+- Absence is proven only by a query that worked; when one exit code means both "not there" and
+  "could not ask", use a different query.
+- A lock that protects a file read by another process is a file lock both processes take.
+- A file shared by an elevated and a non-elevated process is opened with the least access that works.

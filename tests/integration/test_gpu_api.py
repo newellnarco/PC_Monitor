@@ -22,6 +22,7 @@ class FakeSystem:
     def __init__(self, tasks=None, card=CARD, running=("python.exe",)):
         self.calls, self.card, self.running = [], card, list(running)
         self.tasks = {"PC Monitor GPU": "Ready"} if tasks is None else tasks
+        self.query_rc = 0             # non-zero: the task listing itself fails
 
     def __call__(self, args, timeout=20):
         self.calls.append(args)
@@ -38,11 +39,11 @@ class FakeSystem:
         elif args[0] == "tasklist":
             out = "\n".join(f'"{n}","1234","Console","1","10,000 K"' for n in self.running)
         elif args[:2] == ["schtasks", "/Query"]:
-            name = args[3]
-            if name in self.tasks:
-                out = f'"\\{name}","N/A","{self.tasks[name]}"'
+            assert args == ["schtasks", "/Query", "/FO", "CSV", "/NH"], args
+            if self.query_rc:
+                rc = self.query_rc
             else:
-                rc = 1
+                out = "\n".join(f'"\\{n}","N/A","{st}"' for n, st in self.tasks.items())
         return subprocess.CompletedProcess(args, rc, out, "")
 
 
@@ -152,15 +153,11 @@ def test_changes_wait_for_setup(gpu_api):
 
 
 # ------------------------------------------------------------ CodeRabbit review of PR #11
-class TimeoutOn(FakeSystem):
-    """schtasks times out for the named task (a hung Task Scheduler service)."""
-
-    def __init__(self, name, **kw):
-        super().__init__(**kw)
-        self.name = name
+class QueryTimesOut(FakeSystem):
+    """The task listing times out (a hung Task Scheduler service)."""
 
     def __call__(self, args, timeout=20):
-        if args[:2] == ["schtasks", "/Query"] and args[3] == self.name:
+        if args[:2] == ["schtasks", "/Query"]:
             self.calls.append(args)
             raise subprocess.TimeoutExpired(args, timeout)
         return super().__call__(args, timeout)
@@ -169,7 +166,7 @@ class TimeoutOn(FakeSystem):
 def test_a_failed_gputweak_task_query_blocks_changes_and_is_reported(gpu_api):
     """PCM-READ-002: "could not check" is not "no GPU Tweak II task"."""
     call, fake, svc = gpu_api
-    svc.run = TimeoutOn("GPU Tweak II")
+    svc.run = QueryTimesOut()
     st = call("GET", "/api/gpu")[1]
     assert st["conflict"]["check_failed"] and not st["conflict"]["gputweak_autostart"]
     status, out = call("POST", "/api/gpu", {"preset": "gaming"})
@@ -228,8 +225,10 @@ class SlowRun(FakeSystem):
         return super().__call__(args, timeout)
 
 
-def test_overlapping_saves_each_start_the_helper_on_their_own_request(gpu_api):
-    """PCM-GPU-004: the server is threaded; saves are published and started one at a time."""
+def test_overlapping_saves_are_published_and_started_one_at_a_time(gpu_api):
+    """PCM-GPU-004: the server is threaded; each save publishes its request and starts the
+    helper before the next save may publish. (What a queued helper later reads is the newest
+    saved request: latest wins, PCM-GPU-004 correction.)"""
     call, fake, svc = gpu_api
     ref = [svc]
     svc.run = SlowRun(ref)
@@ -276,3 +275,53 @@ def test_the_helper_with_no_request_changes_nothing(tmp_path):
     fake = FakeSystem()
     assert gpu_helper.apply_file(str(tmp_path / "none.json"), str(tmp_path / "r.json"), run=fake) == 0
     assert fake.calls == [] and not (tmp_path / "r.json").exists()
+
+
+def test_a_listing_that_fails_blocks_changes(gpu_api):
+    """PCM-READ-002 follow-up (CodeRabbit): a listing that returns an error is "could not
+    check", not "GPU Tweak II has no task" and not "the helper task is missing"."""
+    call, fake, svc = gpu_api
+    fake.query_rc = 1
+    st = call("GET", "/api/gpu")[1]
+    assert st["conflict"]["check_failed"] and st["helper_disabled"] is False
+    status, out = call("POST", "/api/gpu", {"preset": "gaming"})
+    assert status == 409 and "could not check" in out["error"]
+    assert not any(c[:2] == ["schtasks", "/Run"] for c in fake.calls)
+
+
+def test_the_helper_refuses_when_it_cannot_list_tasks(tmp_path):
+    """PCM-GPU-001 follow-up (CodeRabbit): the helper can't tell whether GPU Tweak II starts
+    at logon, so it changes nothing."""
+    fake = FakeSystem(tasks={"PC Monitor GPU": "Ready"})
+    fake.query_rc = 1
+    res = gpu_helper.apply({"preset": "performance"}, run=fake)
+    assert not res["ok"] and "could not check" in res["error"]
+    assert not any(c[0] == "nvidia-smi" and c[1] in ("-pl", "-lgc", "-rgc") for c in fake.calls)
+
+
+class RunFailsWhileHelperReads(RunFails):
+    """While the server is starting the task, a helper already running tries to read the
+    request (CodeRabbit, PCM-GPU-002 follow-up)."""
+
+    def __init__(self, svc, seen, **kw):
+        super().__init__(**kw)
+        self.svc, self.seen, self.reader = svc, seen, None
+
+    def __call__(self, args, timeout=20):
+        if args[:2] == ["schtasks", "/Run"]:
+            self.reader = threading.Thread(target=gpu_helper.apply_file, args=(
+                self.svc.request_file, self.svc.result_file, FakeSystem()))
+            self.reader.start()
+            time.sleep(0.2)               # the reader would see the new request here
+        return super().__call__(args, timeout)
+
+
+def test_a_running_helper_never_reads_a_choice_whose_start_failed(gpu_api, monkeypatch):
+    call, fake, svc = gpu_api
+    assert call("POST", "/api/gpu", {"preset": "gaming"})[0] == 200
+    seen = []
+    monkeypatch.setattr(gpu_helper, "apply", lambda req, run: seen.append(req) or {"ok": True})
+    svc.run = RunFailsWhileHelperReads(svc, seen)
+    assert call("POST", "/api/gpu", {"preset": "performance"})[0] == 500
+    svc.run.reader.join(15)
+    assert seen == [{"preset": "gaming"}]

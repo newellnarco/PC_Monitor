@@ -1202,3 +1202,82 @@ the branch is cut.
 - **Fix:** the test only requires that the card grew; the overlap check does the real work.
 - **Prevention:** the test itself on both platforms.
 - **Lesson:** a size picked from one platform's rendering is not a test condition.
+
+## 2026-11-30: PCM-READ-003 — a task listing that returned an error counted as "no such task"
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740395412](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395412)).
+- **Symptom:** after PCM-READ-002 a timed-out query blocked changes, but `schtasks /Query /TN`
+  returning an error for any other reason still read as "GPU Tweak II has no task", so a change
+  was allowed.
+- **Root cause:** `/TN <name>` exits 1 both when the task is missing and when the query fails;
+  the two can't be told apart from one call.
+- **Fix:** one listing of every task (`schtasks /Query /FO CSV /NH`, `g.TASK_QUERY`,
+  `g.task_states`). A task is absent only when a listing that worked doesn't have it; a listing
+  that fails (error exit, timeout) is `QUERY_FAILED`, which blocks changes. The listing is kept
+  for 10 s and taken fresh for every change. Checked on the Office PC: exit 0, about 1.1 s.
+- **Prevention:** `test_a_listing_that_fails_blocks_changes` (integration) and
+  `test_task_states_reads_the_full_listing` (unit). Mutation-checked: treating a failed listing
+  as empty makes the integration test fail.
+- **Lesson:** an exit code that means both "not there" and "couldn't ask" can't prove absence;
+  ask a question whose success is unambiguous.
+
+## 2026-11-30: PCM-GPU-008 — the helper treated a failed task query as "GPU Tweak II has no task"
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740404056](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740404056)).
+- **Symptom:** the same ambiguity as PCM-READ-003, in the elevated helper that also runs at logon.
+- **Root cause:** same as PCM-READ-003.
+- **Fix:** `gputweak_check` uses the full listing and refuses ("could not check whether GPU
+  Tweak II starts at logon; nothing was changed") when it fails.
+- **Prevention:** `test_the_helper_refuses_when_it_cannot_list_tasks`. Mutation-checked.
+- **Lesson:** as PCM-GPU-001: every path that writes to the card fails closed on its own check.
+
+## 2026-11-30: PCM-GPU-009 — a helper already running could read a choice whose start then failed
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740416556](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740416556)).
+- **Symptom:** the PCM-GPU-002 rollback restored Gaming after a failed start, but a helper that
+  was already running (queued, or the logon run) could read Performance in between and apply it.
+- **Root cause:** the server's lock was a thread lock inside the server; the helper is another
+  process and read the request without it.
+- **Fix:** `g.file_lock` (a lock on `gpu_request.lock` next to the request: `msvcrt.locking` on
+  Windows, `flock` elsewhere). The server holds it while it publishes, starts the task and, if
+  the start fails, restores the previous request; the helper reads the request only while
+  holding it.
+- **Prevention:** `test_a_running_helper_never_reads_a_choice_whose_start_failed` (a helper
+  reads while the start is failing; it gets Gaming) and `test_the_request_lock_is_exclusive_and_times_out`.
+  Mutation-checked: without the file lock the helper reads Performance.
+- **Lesson:** a lock that guards a file read by another process has to be one that process can see.
+
+## 2026-11-30: PCM-GPU-010 — the request lock had to be writable by the server
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, own review while building PCM-GPU-009 (before it was pushed).
+- **Symptom:** none shipped. The first version opened the lock file read-write; if the elevated
+  helper created it first (at logon, before any change was saved), the server, which isn't
+  elevated, may only read files administrators create in `ProgramData\PC Monitor`, so every
+  later change would have failed.
+- **Root cause:** a lock only needs a handle, but the file was opened for writing.
+- **Fix:** the lock file is opened read-only (created if missing).
+- **Prevention:** `test_the_request_lock_opens_a_file_it_may_only_read` (a read-only lock file).
+  Mutation-checked as a non-root user: with read-write opening it fails. Not checked on the
+  Office PC's real folder permissions yet.
+- **Lesson:** a file shared by an elevated and a non-elevated process is opened with the least
+  access that works.
+
+## 2026-11-30: Correction to PCM-GPU-004 (overlapping saves)
+- PCM-GPU-004 said "each helper start sees its own request". That is true only inside the test,
+  which read the file during the start call. A queued helper reads the request when it actually
+  runs, by then possibly replaced by a newer save ([r4740395975](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395975)).
+- Intended behaviour, now written down in DESIGN.md F20: **latest wins.** The saved request is
+  "what the person wants now", not a queue of steps. With the apply task set to Queue
+  (PCM-GPU-006) and the read under the request lock (PCM-GPU-009), every save is followed by a
+  helper run that starts after it, so the newest saved choice is always the one applied last;
+  older choices in between may be skipped, which is correct for settings.
+- The test is renamed `test_overlapping_saves_are_published_and_started_one_at_a_time` and its
+  docstring says what it does and does not show.
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Task query: block when absence isn't confirmed (server)](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395412) | Yes, fixed | PCM-READ-003 | `read-status` |
+| [Task query: block when absence isn't confirmed (helper)](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740404056) | Yes, fixed | PCM-GPU-008 | `gpu-controls` |
+| [Each helper doesn't read its own request](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740395975) | Partly: the claim in PCM-GPU-004 was wrong and is corrected; per-request delivery is not wanted (latest wins) | PCM-GPU-004 correction | `gpu-controls` |
+| [Active helper reads during a failed dispatch](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740416556) | Yes, fixed | PCM-GPU-009 | `gpu-controls` |
