@@ -33,6 +33,7 @@ import psutil
 
 from gpu_service import GpuService
 from instances import gpu_reader_args, stop_orphan_gpu_readers
+from rgb_control import RgbService
 
 HOST, PORT = "127.0.0.1", int(os.environ.get("PC_MONITOR_PORT", 8765))
 INTERVAL = 1.0
@@ -83,6 +84,9 @@ CARD_W, CARD_GAP = 300, 8           # card width and gap, as in index.html
 INTERVALS = (1, 2, 5, 10, 30, 60)   # seconds between temperature readings
 LIST_MAX = 20                       # most rows the Memory / Events lists can show
 gpu = GpuService()                  # GPU controls (DESIGN.md F20)
+RGB_FILE = os.path.join(HERE, "rgb_choice.json")
+rgb = RgbService(RGB_FILE, port=int(os.environ.get("PC_MONITOR_OPENRGB_PORT", 6742)),
+                 log=lambda m: log.info("lighting: %s", m))     # motherboard RGB (F24)
 # Expected RPM per fan kind (F21): [red_below, yellow_below, yellow_above, red_above]
 FAN_RANGES = {"pump": [2000, 2600, 4200, 6000], "cpu_fan": [1, 400, 2200, 2800]}
 FAN_RPM_MAX = 20000
@@ -1595,6 +1599,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _drain(self, limit=1_000_000):
+        """Read and drop the request body, so closing the socket doesn't reset it."""
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            return
+        if 0 < size <= limit:
+            self.rfile.read(size)
+
     def do_GET(self):
         t0 = time.perf_counter()
         try:
@@ -1625,6 +1638,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "history_seconds": HISTORY_SECONDS}).encode(), "application/json")
         elif path == "/api/gpu":                 # GPU controls (DESIGN.md F20)
             self._send(json.dumps(gpu.state(list(power_log), settings["psu_replaced_at"])).encode(), "application/json")
+        elif path == "/api/rgb":                 # motherboard lighting (DESIGN.md F24)
+            self._send(json.dumps(rgb.status()).encode(), "application/json")
         elif path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 self._send(f.read(), "text/html; charset=utf-8")
@@ -1635,8 +1650,9 @@ class Handler(BaseHTTPRequestHandler):
         # Only the dashboard itself may change settings (blocks other web pages)
         origin = self.headers.get("Origin")
         if self.path not in ("/api/settings", "/api/speedtest", "/api/log", "/api/gpu",
-                             "/api/gpu/setup") or origin not in (
+                             "/api/gpu/setup", "/api/rgb") or origin not in (
                 None, f"http://{HOST}:{PORT}", f"http://localhost:{PORT}"):
+            self._drain()      # an unread body makes Windows reset the connection (PCM-INPUT-006)
             return self._send(b"forbidden", "text/plain", 403)
         if self.path == "/api/speedtest":
             speed_now.set()
@@ -1655,6 +1671,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(b"bad request", "text/plain", 400)
             code, out = gpu.apply(body)
             log.info("GPU change %s -> %d %s", json.dumps(body)[:300], code, out)
+            return self._send(json.dumps(out).encode(), "application/json", code)
+        if self.path == "/api/rgb":
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 <= size <= 20000:          # a negative length would read to EOF
+                    return self._send(b"bad length", "text/plain", 400)
+                body = json.loads(self.rfile.read(size))
+            except ValueError:
+                return self._send(b"bad request", "text/plain", 400)
+            code, out = rgb.change(body)
+            log.info("lighting change %s -> %d %s", json.dumps(body)[:300], code, out)
             return self._send(json.dumps(out).encode(), "application/json", code)
         if self.path == "/api/log":            # the page's errors and console output
             try:
@@ -1843,7 +1870,7 @@ if __name__ == "__main__":
     except Exception as e:
         log_failure("fan control", e)
     for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, events_loop, speed_loop, ups_loop, board_loop,
-               sampler):
+               sampler, rgb.run):
         threading.Thread(target=fn, daemon=True).start()
     print(f"PC monitor running at http://{HOST}:{PORT}  (Ctrl+C to stop)")
     httpd.serve_forever()

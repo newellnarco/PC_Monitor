@@ -30,6 +30,7 @@ def srv(tmp_path, monkeypatch):
                         ("POWER_LOG_FILE", "power_log.jsonl"),
                         ("ACTIVE_FILE", "active_issues.json"), ("READINGS_DIR", "readings")):
         monkeypatch.setattr(server, name, str(tmp_path / fname), raising=False)
+    monkeypatch.setattr(server.rgb, "choice_file", str(tmp_path / "rgb_choice.json"))
     server.settings.clear()
     server.settings.update(copy.deepcopy(FACTORY_SETTINGS))
     server._pending.clear()

@@ -2038,3 +2038,77 @@ the branch is cut.
 - **Lesson:** a rule with an "until" names its end condition; when it's met, amend the rule
   with a date instead of deleting it, and test the new limit (no hosted minutes by itself)
   rather than the old mechanism (no triggers).
+## 2026-11-30: PCM-LAYOUT-016 — Lighting card content reused the resize grip's class name
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, building F24 (Lighting card), local system tests.
+- **Symptom:** `test_cards_never_get_smaller_than_their_content` failed with "strict mode
+  violation: `[data-card="rgb"] .rs` resolved to 4 elements". The speed row's label, slider
+  and value carried `class="rs"`, the class the layout code gives each card's resize grip.
+- **Root cause:** a short class name picked for "rgb speed" was already a layout class. The
+  layout code and the tests find the grip by that class, so the card would have resized from
+  the wrong element too (`handle.classList.contains('rs')`).
+- **Fix:** the card's own classes are `rgbc` and `rgbs`.
+- **Prevention:** `test_every_card_has_exactly_one_resize_grip` (family-level: any card
+  content that reuses `.rs` fails it). Mutation-checked: putting `class="rs"` back fails it.
+- **Lesson:** card content gets prefixed class names; layout classes (`rs`, `card`, `graph`)
+  are reserved.
+
+## 2026-11-30: PCM-ISO-017 — fake OpenRGB checked before the last packet arrived
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, building F24, `test_saved_choice_is_applied_again_when_openrgb_comes_back`
+  failed with `[1101] == [1101, 1050]`.
+- **Root cause:** the SDK client doesn't wait for an answer to write packets, so the test read
+  the fake server's packet list while its thread was still reading the last one.
+- **Fix:** `FakeOpenRGB.writes(wait_for=n)` waits (up to 3 s) for n write packets; the
+  "nothing more was sent" check waits 0.2 s first.
+- **Prevention:** every write assertion in `tests/integration/test_rgb_api.py` goes through
+  `writes(n)`; ran the file three times in a row without a failure.
+- **Lesson:** a fake server's record is only complete once its reader has caught up; wait for
+  the count you expect, as PCM-ISO-012 did for rows on disk.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-016 | Lighting card content reused the resize grip's class name |
+| PCM-ISO-017 | Fake OpenRGB checked before the last packet arrived |
+
+## 2026-11-30: PCM-INPUT-006 — a refused POST was answered without reading its body
+- **Family:** `input-validation`
+- **Discovered:** 2026-11-30, running the full suite on the Office PC for PR #15 (owner's new
+  rule: run CI locally, not on GitHub Actions). `test_gpu_api.py::test_other_origins_are_forbidden`
+  failed with a connection reset instead of 403.
+- **Symptom:** a POST from another Origin (or to an unknown path) sometimes got a TCP reset
+  on Windows rather than the 403 answer.
+- **Root cause:** `do_POST` answered 403 and closed without reading the request body. Windows
+  resets a connection that is closed with unread data, and the reset can arrive before the
+  client reads the answer. Linux usually delivers the answer first, so Linux runs passed.
+- **Fix:** `Handler._drain()` reads (and drops) a body of up to 1 MB before the 403.
+- **Prevention:** `test_refused_post_reads_the_body_before_answering`, for every POST path
+  plus an unknown one, checks the handler consumed every byte; it doesn't depend on the OS.
+  Mutation-checked: without `_drain` all 7 cases fail.
+- **Lesson:** every early answer to a request with a body reads the body first.
+
+| Id | Entry |
+|---|---|
+| PCM-INPUT-006 | A refused POST was answered without reading its body |
+
+## 2026-11-30: PCM-READ-010 — the lighting read waited 2 s or more when OpenRGB was missing
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30, full suite on the Office PC for PR #15 after merging main:
+  `test_lighting_card_says_when_openrgb_is_not_running` saw "Could not read the lighting
+  (no answer)" and the page logged `Lighting read failed: no answer`.
+- **Symptom:** with nothing on the OpenRGB port, `/api/rgb` took 2 s per connect on Windows,
+  and a read queued behind the 30 s watcher's own attempt took 4 s or more. On a busy PC that
+  passed the page's 8 s limit, so the card said the read failed instead of "OpenRGB isn't
+  running". Linux refuses a closed port at once, so the sandbox run passed.
+- **Root cause:** the connect used the 2 s read timeout; Windows retries a refused SYN on
+  localhost for about 2 s before giving up.
+- **Fix:** `CONNECT_TIMEOUT = 0.5` for the connect only (OpenRGB on this PC answers in
+  milliseconds); reads keep 2 s.
+- **Prevention:** `test_connect_gives_up_fast_when_openrgb_is_missing` checks the timeout the
+  connect is given, so it fails on any OS. Mutation-checked: with the old connect it fails.
+- **Lesson:** a probe of a local service that may be absent needs its own short connect
+  timeout; Windows doesn't fail fast on a closed port.
+
+| Id | Entry |
+|---|---|
+| PCM-READ-010 | The lighting read waited 2 s or more when OpenRGB was missing |
