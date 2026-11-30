@@ -373,6 +373,17 @@ def test_automatic_layout_is_never_wider_than_the_screen(crowded_app):
     width, avail = page.evaluate("[document.getElementById('board').offsetWidth + 2 * PAD, screen.availWidth]")
     assert width <= avail, f"cards are {width}px wide on a {avail}px screen"
 
+# Counts the page's completed updates (each one rewrites the status line), so a test can wait
+# for real layout passes instead of a timer (CodeRabbit PR #6).
+COUNT_UPDATES = """() => { window.__updates = 0;
+  new MutationObserver(() => window.__updates++).observe(document.getElementById('status'),
+    {childList: true, characterData: true, subtree: true}); }"""
+
+
+def wait_updates(page, n=2, timeout=10000):
+    page.wait_for_function(f"window.__updates >= {n}", timeout=timeout)
+
+
 
 def _drag(page, box, dx, dy, release=True):
     page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
@@ -541,8 +552,9 @@ def test_card_dropped_in_open_space_stays_put(open_page, restore_settings):
     page = open_page(app=True)
     page.click("#bEdit")
     y0 = _card_top(page, "power")
+    page.evaluate(COUNT_UPDATES)
     _drag(page, page.locator('[data-card="power"] h2 .t').bounding_box(), 0, 250)
-    page.wait_for_function("new Promise(r => setTimeout(() => r(true), 2500))", timeout=5000)
+    wait_updates(page)            # two completed 1-second updates after the drop
     y1 = _card_top(page, "power")
     assert abs(y1 - (y0 + 250)) <= 15, f"card snapped back: top {y0} -> {y1}"
 
@@ -613,3 +625,19 @@ def test_video_card_vram_tile(open_page):
     assert clipped == [], f"values cut off: {clipped}"
     assert "fan duty" not in page.inner_text("#gpu"), "duplicate footer line still shown"
     assert page.locator("#gpu .bar").count() == 1
+
+
+
+def test_card_resized_past_the_edge_keeps_its_place(open_page, restore_settings):
+    """CodeRabbit PR #6: widening a card past the screen edge moved the card left. The card
+    must stay put and stop growing at the edge."""
+    page = open_page(app=True)
+    page.click("#bEdit")
+    cid = page.evaluate("""[...document.querySelectorAll('[data-card]')].filter(c => c.offsetParent &&
+        c.dataset.card !== 'temps').sort((a, b) => b.offsetLeft - a.offsetLeft)[0].dataset.card""")
+    x0 = page.evaluate(f"document.querySelector('[data-card={cid}]').offsetLeft")
+    _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), 2000, 0)
+    x1, w, avail = page.evaluate(f"""[document.querySelector('[data-card={cid}]').offsetLeft,
+        document.querySelector('[data-card={cid}]').offsetWidth, screen.availWidth]""")
+    assert x1 == x0, f"resizing moved the {cid} card: x {x0} -> {x1}"
+    assert x1 + w + 2 * 14 <= avail + 10, f"{cid} card grew past the screen edge: x {x1} + w {w} on {avail}"

@@ -581,3 +581,50 @@ INPUT = `input-validation`.
 | Id | Entry |
 |---|---|
 | PCM-LAYOUT-006 | Video card showed VRAM twice and fan speed in three places |
+
+## 2026-11-30: PCM-PROC-003 — two non-draft PRs open at once
+- **Family:** `process`
+- **Discovered:** 2026-11-30, opening PR #6 while the motherboard PR #5 was already open and
+  non-draft (CLAUDE.md rule 8 allows one).
+- **Root cause:** I didn't list open PRs right before `gh pr create`; a parallel thread had
+  opened #5 meanwhile. Converting #6 to a draft afterwards was blocked by a permission check.
+- **Fix:** agreed with the coordinator: whichever of #5 and #6 goes green first merges, the
+  other rebases.
+- **Prevention:** process: run `gh pr list --state open` immediately before opening a PR, and
+  open it as a draft if another non-draft PR is open.
+- **Lesson:** with several threads in one repo, "check before acting" means right before.
+
+## 2026-11-30: PCM-LAYOUT-007 — widening a card at the screen edge moved it left
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #6
+  ([r4733911333](https://github.com/newellnarco/PC_Monitor/pull/6#discussion_r4733911333)).
+- **Symptom:** resizing a card past the right edge of the screen moved the card left so the
+  wider card still fitted, instead of stopping the resize at the edge.
+- **Fix:** a resize caps the width at the space to the card's right; only a move clamps the
+  card's position.
+- **Prevention:** `test_card_resized_past_the_edge_keeps_its_place`. Mutation-checked: fails
+  with the PR's first `index.html`.
+
+## 2026-11-30: PCM-ISO-005 — drag tests waited on a timer, not on the page's updates
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, CodeRabbit review of PR #6
+  ([r4733911336](https://github.com/newellnarco/PC_Monitor/pull/6#discussion_r4733911336),
+  [r4733911341](https://github.com/newellnarco/PC_Monitor/pull/6#discussion_r4733911341)).
+- **Symptom:** the "dropped card stays put" tests waited 2.5 s; if updates were slow, the check
+  could pass without any layout pass having run after the drop.
+- **Fix:** the tests count completed updates (each rewrites the status line) and wait for two
+  after the drop, with a deadline.
+- **Lesson:** wait for the event that matters, not for the time it usually takes.
+
+## 2026-11-30: CodeRabbit findings index for PR #6
+| CodeRabbit finding (PR #6) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Clamp resize width without moving the card](https://github.com/newellnarco/PC_Monitor/pull/6#discussion_r4733911333) | Yes, fixed | PCM-LAYOUT-007 | `layout-interaction` |
+| [Wait for two updates, not a timer (real window)](https://github.com/newellnarco/PC_Monitor/pull/6#discussion_r4733911336) | Yes, fixed | PCM-ISO-005 | `test-isolation` |
+| [Wait for completed updates, not a timer (stand-in)](https://github.com/newellnarco/PC_Monitor/pull/6#discussion_r4733911341) | Yes, fixed | PCM-ISO-005 | `test-isolation` |
+
+| Id | Entry |
+|---|---|
+| PCM-PROC-003 | Two non-draft PRs open at once |
+| PCM-LAYOUT-007 | Widening a card at the screen edge moved it left |
+| PCM-ISO-005 | Drag tests waited on a timer, not on the page's updates |

@@ -117,6 +117,17 @@ def page(app_window):
         yield pg
         b.close()
 
+# Counts the page's completed updates (each one rewrites the status line), so a test can wait
+# for real layout passes instead of a timer (CodeRabbit PR #6).
+COUNT_UPDATES = """() => { window.__updates = 0;
+  new MutationObserver(() => window.__updates++).observe(document.getElementById('status'),
+    {childList: true, characterData: true, subtree: true}); }"""
+
+
+def wait_updates(page, n=2, timeout=10000):
+    page.wait_for_function(f"window.__updates >= {n}", timeout=timeout)
+
+
 
 def _drag(page, box, dx, dy, release=True):
     x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
@@ -182,9 +193,10 @@ def test_real_window_dropped_card_stays_put(page):
         page.evaluate("window.scrollTo(0, 0)")
         card = page.locator('[data-card="power"]')
         start = card.bounding_box()
+        page.evaluate(COUNT_UPDATES)
         _drag(page, page.locator('[data-card="power"] h2 .t').bounding_box(), 0, 250)
         # two 1-second updates re-run the layout; the card must still be where it was dropped
-        page.wait_for_function("new Promise(r => setTimeout(() => r(true), 2500))", timeout=5000)
+        wait_updates(page)            # two completed 1-second updates after the drop
         end = card.bounding_box()
         assert abs(end["y"] - (start["y"] + 250)) <= 15, f"card snapped back: {start} -> {end}"
     finally:

@@ -685,9 +685,11 @@ function dragger(handle, card, onMove) {
     onMove(r, st, e.clientX - st.px, e.clientY - st.py);
     // Never refuse a move or resize: keep it inside the screen's width instead. Lower is
     // fine; if the cards get taller than the screen, the window scrolls.
+    // A resize stops at the screen's right edge (the card stays put); a move stops the whole
+    // card at the edge.
     const right = APP ? screen.availWidth - 2*PAD : Infinity;
-    r.w = Math.max(CARD_W, Math.min(r.w, right));
-    r.x = Math.max(0, Math.min(r.x, right - r.w));
+    if (handle.classList.contains('rs')) r.w = Math.max(CARD_W, Math.min(r.w, right - r.x));
+    else r.x = Math.max(0, Math.min(r.x, right - r.w));
     layout();
   });
   const end = () => {
