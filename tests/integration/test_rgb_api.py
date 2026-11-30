@@ -164,3 +164,36 @@ def test_count_aid_is_applied_but_never_saved(rgb_api):
     w = fake.writes(5)
     assert [p[1] for p in w[2:]] == [r.RESIZEZONE, r.UPDATEMODE, r.UPDATELEDS]
     assert svc.load_choice() == {"mode": "Static", "color": "#0000ff", "off": False}
+
+
+def test_static_reaches_the_real_board_whose_static_reports_random(tmp_path):
+    """PCM-READ-011: on the Office PC every Static change was dropped by OpenRGB while
+    /api/rgb said 200. Against a fake that drops a color mode the flags don't allow, the
+    change must now land (read back) and the reply must be honest."""
+    from tests.rgb_fake import board, gpu
+    b = board(active=2, static_color_mode=r.COLOR_MODE_RANDOM)
+    fake = FakeOpenRGB(controllers=[b, gpu()])
+    try:
+        svc = r.RgbService(str(tmp_path / "c.json"), port=fake.port, timeout=1.0)
+        code, out = svc.change({"mode": "Static", "color": "#00ff40", "brightness": 100})
+        assert code == 200, out
+        assert b["active_mode"] == 1 and b["colors"] == [(0, 255, 64)]
+        assert svc.status()["mode"] == "Static"
+    finally:
+        fake.close()
+
+
+@pytest.mark.parametrize("dropped", [r.UPDATEMODE, r.UPDATELEDS, r.RESIZEZONE])
+def test_a_change_the_board_does_not_take_is_an_error_and_not_saved(tmp_path, dropped):
+    """Family guard (PCM-READ-011): OpenRGB answers no write, so a dropped write must be
+    found by reading the board back, reported as an error, and not saved as the choice."""
+    fake = FakeOpenRGB(ignore={dropped})
+    try:
+        svc = r.RgbService(str(tmp_path / "c.json"), port=fake.port, timeout=1.0)
+        code, out = svc.change({"mode": "Static", "color": "#00ff40", "brightness": 100,
+                                "zone_sizes": {"JRAINBOW1": 4}})
+        assert code == 502, out
+        assert "did not" in out["error"]
+        assert svc.load_choice() == {}
+    finally:
+        fake.close()

@@ -3680,3 +3680,11 @@ change what it checks (`edited`, `ready_for_review`).
 - Every power condition the UPS reports gets an issue with a `power_` id, so it lands in the
   permanent power log. Events shorter than the display interval (a switch to battery) are
   caught by a faster status watch and logged on their own, never only shown live.
+
+### `read-status` (addition, 2026-12-01, PCM-READ-011)
+- A write to hardware through an interface that sends no answer (OpenRGB's write packets) is
+  read back before it's reported as done; a mismatch is an error and the choice isn't saved.
+- Values copied from a device's own report are checked against that device's own rules
+  (an OpenRGB mode's color mode against its flags) before they are sent back.
+- A test fake for such a device refuses what the real one refuses and keeps what it's sent,
+  so tests read results instead of trusting the writes.

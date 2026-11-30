@@ -166,3 +166,54 @@ def test_connect_gives_up_fast_when_openrgb_is_missing(monkeypatch):
     for svc in (r.RgbService(None), r.RgbService(None, timeout=5.0)):
         assert not svc.status()["available"]
     assert seen and all(t <= 0.5 for t in seen), seen
+
+
+def test_color_mode_is_one_the_modes_flags_allow():
+    """PCM-READ-011: the board reports Static with flags "per-LED" but color mode "random".
+    OpenRGB 1.1 drops an UPDATEMODE like that, so the plan must send an allowed one."""
+    def m(flags, cm):
+        return {"flags": flags, "color_mode": cm}
+    assert r.fit_color_mode(m(0x130, r.COLOR_MODE_RANDOM)) == r.COLOR_MODE_PER_LED
+    assert r.fit_color_mode(m(0x191, r.COLOR_MODE_RANDOM)) == r.COLOR_MODE_RANDOM
+    assert r.fit_color_mode(m(0x1B1, r.COLOR_MODE_PER_LED)) == r.COLOR_MODE_PER_LED
+    assert r.fit_color_mode(m(0x40, r.COLOR_MODE_PER_LED)) == r.COLOR_MODE_MODE_SPECIFIC
+    assert r.fit_color_mode(m(0x10, r.COLOR_MODE_RANDOM)) == r.COLOR_MODE_NONE
+    assert not r.color_mode_allowed(0x20, r.COLOR_MODE_NONE)
+    assert r.color_mode_allowed(0x00, r.COLOR_MODE_NONE)
+
+
+@pytest.mark.parametrize("choice", [
+    {"mode": "Static", "color": (0, 255, 64), "brightness": 100},
+    {"off": True},
+    {"test_leds": 3},
+])
+def test_every_planned_mode_fits_its_flags_on_the_real_board(choice):
+    """Family guard (PCM-READ-011): whatever the card asks for, every mode step sent to the
+    board as it really reports itself has a color mode its flags allow."""
+    b = board(active=0, static_color_mode=r.COLOR_MODE_RANDOM)
+    for name in [x["name"] for x in b["modes"]]:
+        for ch in ({**choice, "mode": name} if "test_leds" not in choice else choice,):
+            steps = r.plan(ch, b)
+            for step in steps:
+                if step[0] == "mode":
+                    assert r.color_mode_allowed(step[2]["flags"], step[2]["color_mode"]), \
+                        (name, step[2])
+
+
+def test_static_on_the_real_board_sends_its_color():
+    b = board(active=0, static_color_mode=r.COLOR_MODE_RANDOM)
+    steps = r.plan({"mode": "Static", "color": (0, 255, 64), "brightness": 100}, b)
+    assert steps[0][0] == "mode" and steps[0][2]["color_mode"] == r.COLOR_MODE_PER_LED
+    assert steps[1] == ("leds", [(0, 255, 64)])
+
+
+def test_check_applied_spots_a_dropped_change():
+    b = board(active=0)
+    steps = r.plan({"mode": "Static", "color": (1, 2, 3), "brightness": 100}, b)
+    with pytest.raises(r.NotAppliedError, match="still on Direct"):
+        r.check_applied(steps, b)
+    b2 = board(active=1)
+    with pytest.raises(r.NotAppliedError, match="colors"):
+        r.check_applied(steps, b2)
+    b2["colors"] = [(1, 2, 3)]
+    r.check_applied(steps, b2)

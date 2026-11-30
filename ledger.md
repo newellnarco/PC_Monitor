@@ -2174,3 +2174,30 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-PAGE-012 | The last part of a reply was lost on the Office PC |
+
+## 2026-12-01: PCM-READ-011 — lighting changes were dropped by OpenRGB while the card said they worked
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30 about 3:45 PM local, the person on the Office PC: "the light all
+  stayed red and blue" after picking Static and green on the Lighting card. Found from both
+  the Lighting thread and the GPU thread, verified live against OpenRGB 1.1.
+- **Symptom:** every Static or color change was answered 200 and saved in `rgb_choice.json`,
+  but reading the board back showed it still on Direct with the old colors. Direct changes
+  did land.
+- **Root cause:** the board reports Static as flags 0x130 (brightness, per-LED) with color
+  mode 3 (random), which those flags don't allow. `plan` copied that color mode into the
+  UPDATEMODE, and OpenRGB 1.1 drops such a packet without a word. Because no write packet has an
+  answer, nothing noticed: the fake server in the tests applied nothing and checked nothing.
+- **Fix:** `fit_color_mode` picks a color mode the flags allow; after each change the service
+  reads the board back on the same connection and `check_applied` returns 502 with what didn't
+  take, without saving the choice.
+- **Prevention:** the fake now drops disallowed modes like OpenRGB and keeps colors, so tests
+  read real results. `test_every_planned_mode_fits_its_flags_on_the_real_board` guards every
+  mode the card can send; `test_a_change_the_board_does_not_take_is_an_error_and_not_saved`
+  guards any dropped write (mode, colors, resize). Mutation-checked: without
+  `fit_color_mode` 4 tests fail; without the read-back the 3 dropped-write cases fail.
+- **Lesson:** a write to hardware through an interface that never answers is not done until
+  it's read back; and a test fake that accepts anything can't catch a refused write.
+
+| Id | Entry |
+|---|---|
+| PCM-READ-011 | Lighting changes were dropped by OpenRGB while the card said they worked |
