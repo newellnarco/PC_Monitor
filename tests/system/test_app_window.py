@@ -83,7 +83,7 @@ def app_window(tmp_path_factory):
         json.dump({"interval": 1, "hidden": [], "layout": WIDE_LAYOUT, "top_procs": 5, "events_shown": 5,
                    "window": {"x": -4000, "y": 40, "width": 1000, "height": 700}}, f)
     env = {**os.environ, "PC_MONITOR_PORT": str(PORT),
-           "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={CDP}"}
+           "PC_MONITOR_DEBUG_PORT": str(CDP)}
     proc = subprocess.Popen([sys.executable, "app.py"], cwd=folder, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:

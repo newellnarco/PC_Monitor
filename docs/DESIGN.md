@@ -318,3 +318,6 @@ isn't checked against the fleet's copy automatically (CI here can't read the oth
   can be long. Tests: `test_cards_never_get_smaller_than_their_content`,
   `test_saved_layout_with_tiny_cards_is_shown_in_full`, `test_graph_card_resizes`, and the
   real-window `test_real_window_resizes_and_cards_move`.
+- 2026-11-29: F12: `PC_MONITOR_DEBUG_PORT` (environment, unset normally) turns on WebView2's
+  DevTools port through pywebview's `REMOTE_DEBUGGING_PORT` setting, for the real-window tests
+  (ledger PCM-ISO-004).

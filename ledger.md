@@ -512,3 +512,17 @@ INPUT = `input-validation`.
 | [Reject occupied test ports](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793447) | Yes, fixed | PCM-ISO-002 | `test-isolation` |
 | [Clean up the server when startup fails](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793454) | Yes, fixed | PCM-ISO-002 | `test-isolation` |
 | [Replace fixed sleeps with condition waits](https://github.com/newellnarco/PC_Monitor/pull/4#discussion_r4733793460) | Yes, fixed | PCM-ISO-003 | `test-isolation` |
+
+## 2026-11-29: PCM-ISO-004 — real-window test couldn't reach the window's DevTools port in CI
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-29, CI on PR #4 (twice; the second run printed the app's debug.log).
+- **Symptom:** on GitHub's Windows runner the app window opened and the page started
+  ("page started (app window)" in debug.log), but no DevTools target appeared, so the
+  real-window tests errored. Locally they passed.
+- **Root cause:** the test asked for the DevTools port with the `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`
+  environment variable, but pywebview sets WebView2's browser arguments itself, which replaces
+  that variable. It happened to work on this PC's WebView2 version, not on the runner's.
+- **Fix:** `app.py` sets pywebview's own `REMOTE_DEBUGGING_PORT` setting from
+  `PC_MONITOR_DEBUG_PORT` (unset in normal use), and the test uses that.
+- **Prevention:** the real-window tests themselves, now in CI.
+- **Lesson:** hook into the tool's own setting, not an environment variable it may override.
