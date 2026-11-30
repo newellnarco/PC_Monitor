@@ -2112,3 +2112,25 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-READ-010 | The lighting read waited 2 s or more when OpenRGB was missing |
+
+## 2026-12-01: PCM-LAYOUT-017 — a four-digit speed did not fit the network tiles
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, PR #14 full suite in the cloud sandbox: four layout tests failed with `net: number clipped "1788"` after the live speed test measured 1.8 Gb/s.
+- **Symptom:** Max down showed "1788" cut off in a 300 px network card. The person's line is slower today, but any line over 999 Mb/s (or a 2.5 Gb link's "Down now") would cut off.
+- **Root cause:** four tiles at 26 px bold leave about 60 px each; four digits need more.
+- **Fix:** the network row (`.stats.netrow`) uses 22 px numbers.
+- **Prevention:** system `test_network_tiles_fit_four_digit_speeds` checks all four tiles with 2500/2500/2489/1788 at the default width (mutation-checked: fails at 26 px).
+- **Lesson:** size a tile for the largest value the hardware can produce, not today's reading.
+
+## 2026-12-01: PCM-ISO-018 — layout tests depended on the live internet speed test
+- **Family:** `test-isolation`
+- **Discovered:** same run as PCM-LAYOUT-017. The same tests passed or failed depending on whether the real speed test against Cloudflare finished during them, and on how fast the line was.
+- **Root cause:** every test that started `server.py` ran the real speed test loop, so tests measured live network data.
+- **Fix:** `PC_MONITOR_SPEEDTEST=0` stops the loop from starting; all four places that start `server.py` in tests set it. Tests that need speed values give them through a page route.
+- **Prevention:** unit `test_the_speed_test_stays_off_when_the_tests_turn_it_off` and family-level `test_every_test_server_runs_without_the_live_speed_test` (any new test that starts `server.py` without the switch fails). Both mutation-checked.
+- **Lesson:** a test server must not reach the internet on its own; outside data comes in through a fake or a route.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-017 | A four-digit speed did not fit the network tiles |
+| PCM-ISO-018 | Layout tests depended on the live internet speed test |

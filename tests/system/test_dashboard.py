@@ -75,7 +75,8 @@ def server(tmp_path_factory):
         no_openrgb = str(s.getsockname()[1])
     proc = subprocess.Popen([sys.executable, "server.py"], cwd=run_dir,
                             env={**os.environ, "PYTHONUNBUFFERED": "1",
-                                 "PC_MONITOR_OPENRGB_PORT": no_openrgb})
+                                 "PC_MONITOR_OPENRGB_PORT": no_openrgb,
+                                 "PC_MONITOR_SPEEDTEST": "0"})   # PCM-ISO-018
     end = time.time() + 30
     while True:
         if proc.poll() is not None:
@@ -729,6 +730,33 @@ def test_video_card_vram_tile(open_page):
     assert "fan duty" not in page.inner_text("#gpu"), "duplicate footer line still shown"
     assert page.locator("#gpu .bar").count() == 1
 
+
+
+def test_network_tiles_fit_four_digit_speeds(open_page):
+    """PCM-LAYOUT-017: a 1.8 Gb/s line measured "1788", which did not fit the Max down tile
+    of a 300 px network card. Every network tile is checked with the widest realistic values
+    (a 2.5 Gb link at full speed both ways)."""
+    def fast(route):
+        try:
+            resp = route.fetch()
+        except Exception:
+            return
+        data = json.loads(resp.text())
+        if data:
+            data["net"].update(down=312.5e6, up=312.5e6)        # 2500 Mb/s now, both ways
+            data["net"]["speed"] = dict(data["net"]["speed"], running=False, error=None,
+                                        down=2488.6, up=1788.4, at=int(time.time()))
+        route.fulfill(response=resp, body=json.dumps(data))
+
+    page = open_page(setup=lambda pg: pg.route(BASE + "/api/now", fast))
+    page.wait_for_function("document.querySelectorAll('#net .big').length === 4 && "
+                           "document.querySelector('#net').textContent.includes('2489')", timeout=10000)
+    values = page.evaluate("[...document.querySelectorAll('#net .big')].map(e => e.textContent)")
+    assert values == ["2500", "2500", "2489", "1788"], values
+    assert page.evaluate("document.querySelector('[data-card=net]').offsetWidth") <= 300
+    clipped = page.evaluate("""[...document.querySelectorAll('#net .big')].filter(e =>
+        e.scrollWidth > e.clientWidth + 1).map(e => e.textContent)""")
+    assert clipped == [], f"values cut off: {clipped}"
 
 
 def test_card_resized_past_the_edge_keeps_its_place(open_page, restore_settings):

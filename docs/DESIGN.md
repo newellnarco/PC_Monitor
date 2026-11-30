@@ -1218,3 +1218,12 @@ What is on the PC (checked 2026-11-30):
 - The real board's response to writes. CI has no Mystic Light chip; the first live check on
   the PC is by hand and recorded here.
 - The GPU logo light (OpenRGB sees it; not on the card yet).
+
+*Changes 2026-12-01 (F8 internet speed test and the network card):* the four network tiles
+(Down now, Up now, Max down, Max up) show their numbers at 22 px instead of 26 px, so four
+digits ("2500", a 2.5 Gb link at full speed) fit a 300 px card; the other cards keep 26 px.
+`PC_MONITOR_SPEEDTEST=0` keeps the speed test loop from starting; every test that starts
+`server.py` sets it, so no test depends on how fast the internet line is or when a test
+finishes. Tests: `test_network_tiles_fit_four_digit_speeds` (system, fixed values through a
+route), `test_the_speed_test_stays_off_when_the_tests_turn_it_off` and
+`test_every_test_server_runs_without_the_live_speed_test` (unit).

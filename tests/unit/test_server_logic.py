@@ -1,6 +1,7 @@
 """Unit tests for server.py's pure logic: settings validation, sensor parsing,
 issue tracking and the permanent power log."""
 import json
+import os
 
 import pytest
 
@@ -346,3 +347,31 @@ def test_history_waits_for_librehardwaremonitor(srv):
     assert ready(now=100.0, started=95.0, lhm_at=99.5)               # it has
     assert not ready(now=100.0, started=100.0 - srv.LHM_WAIT + 1, lhm_at=0.0)
     assert ready(now=100.0, started=100.0 - srv.LHM_WAIT, lhm_at=0.0)   # gave up waiting
+
+
+def test_the_speed_test_stays_off_when_the_tests_turn_it_off(srv, monkeypatch):
+    """PCM-ISO-018: the live speed test finished partway through layout tests and changed
+    the network numbers they measured. With PC_MONITOR_SPEEDTEST=0 it never starts."""
+    monkeypatch.setenv("PC_MONITOR_SPEEDTEST", "0")
+
+    def no_sleep(_):
+        raise AssertionError("speed loop started")
+    monkeypatch.setattr(srv.time, "sleep", no_sleep)
+    before = dict(srv.speed_state)
+    srv.speed_loop()                       # returns at once instead of looping forever
+    assert srv.speed_state == before
+
+
+def test_every_test_server_runs_without_the_live_speed_test():
+    """PCM-ISO-018, the whole family: every test that starts server.py turns the live speed
+    test off, so no test depends on the internet line's speed or timing."""
+    import glob
+    import re
+    tests_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    missing = []
+    for path in glob.glob(os.path.join(tests_dir, "**", "*.py"), recursive=True):
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        if re.search(r'Popen\(\[sys\.executable, "server\.py"', src) and "PC_MONITOR_SPEEDTEST" not in src:
+            missing.append(os.path.relpath(path, tests_dir))
+    assert missing == [], f"server.py started with the live speed test on: {missing}"

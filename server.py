@@ -701,6 +701,10 @@ def _speed_up(stop, add):
 
 
 def speed_loop():
+    # the tests turn the live speed test off, so a fast line can't change what they see
+    # partway through a run (PCM-ISO-018); the page then says "speed test pending"
+    if os.environ.get("PC_MONITOR_SPEEDTEST") == "0":
+        return
     time.sleep(8)   # let the machine settle after startup
     while True:
         speed_state.update(running=True, error=None)

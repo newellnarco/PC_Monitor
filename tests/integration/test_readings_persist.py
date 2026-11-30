@@ -20,7 +20,8 @@ APP_FILES = sorted(n for n in os.listdir(ROOT) if n.endswith((".py", ".ps1")) or
 
 
 def start(folder):
-    env = {**os.environ, "PC_MONITOR_PORT": str(PORT), "PYTHONUNBUFFERED": "1"}
+    env = {**os.environ, "PC_MONITOR_PORT": str(PORT), "PYTHONUNBUFFERED": "1",
+           "PC_MONITOR_SPEEDTEST": "0"}       # no live speed test (PCM-ISO-018)
     return subprocess.Popen([sys.executable, "server.py"], cwd=folder, env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
