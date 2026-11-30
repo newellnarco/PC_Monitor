@@ -984,3 +984,27 @@ def test_old_temps_layout_shows_three_cards_without_overlap(server, browser, res
     finally:
         ctx.close()
     assert not errors, errors
+
+
+# ---- F21: UPS battery voltage, self-test and AVR boost on the Power card
+@pytest.mark.parametrize("boost", [False, True])
+def test_power_card_shows_ups_battery_and_self_test(open_page, boost):
+    ups = {"at": 1.0, "input_v": 106, "output_v": 119, "load_pct": 21, "watts": 218,
+           "max_watts": 1000, "nominal_v": 120, "low_v": 100, "high_v": 139, "runtime_s": 2275,
+           "on_mains": True, "discharging": False, "battery_v": 27.3, "battery_nominal_v": 24.0,
+           "charging": False, "fully_charged": True, "boost": boost, "overload": False,
+           "test": 6, "va": 222}
+
+    def alter(route):
+        resp = route.fetch()
+        data = json.loads(resp.text())
+        if data:
+            data["power"]["ups"] = ups
+        route.fulfill(response=resp, body=json.dumps(data))
+
+    page = open_page(setup=lambda p: p.route(BASE + "/api/now", alter))
+    page.wait_for_function("document.getElementById('power').innerText.includes('27.3 V')",
+                           timeout=10000)
+    text = page.inner_text("#power")
+    assert "Battery 27.3 V" in text and "self-test: never run" in text
+    assert ("AVR boost on" in text) is boost

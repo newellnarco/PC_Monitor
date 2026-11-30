@@ -16,6 +16,7 @@ The dashboard is made of panels. Each panel shows a one-line status with a color
 - AC or battery state, with the UPS model and battery charge (for example a CyberPower CP1500PFCLCD at 100%).
 - Mains input voltage, UPS output voltage, current load in watts and estimated runtime in minutes.
 - Load as a percentage of the UPS capacity, and when the UPS switches to battery.
+- UPS battery voltage and last self-test result, and alerts in Events for mains sags and surges, AVR boost, overload, a weak battery, a failed self-test, and every switch to battery, even one under a second (saved to the permanent power log).
 
 ### Fans
 - Every fan the system reports, labelled by where it is plugged in (motherboard or video card), with RPM and duty percentage.

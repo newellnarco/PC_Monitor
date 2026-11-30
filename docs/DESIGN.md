@@ -621,3 +621,70 @@ Tests:
   hour of readings shows them on the temperature chart as soon as the page goes live.
 Not yet covered: a real power cut (fsync's guarantee is the operating system's), and the
 Kernel-Power 41 query itself (F7, injected in tests).
+
+## F21. UPS anomaly alerts (added 2026-11-30)
+
+**Why.** The PC keeps losing power suddenly (9 times on 2026-11-29, again at 5:33 AM on
+2026-11-30 with the video card capped at 180 W). The owner had just replaced the UPS
+batteries and asked (2026-11-30): "anyway to monitor the apc for surges or other
+anomolies?" (the UPS on USB is a CyberPower CP1500PFCLCD). PC Monitor read only mains and
+output volts, load, runtime and on-battery, every 2 s, so a switch to battery shorter than
+that, a battery that sags, AVR boosting or a failed self-test left no trace.
+
+**What the UPS reports.** Read from this unit's own HID report descriptor (2026-11-30, read
+only), on top of the F9 reports:
+
+| Report | Usage | Meaning | Example |
+|---|---|---|---|
+| `0x09` | PowerSummary ConfigVoltage | battery nominal, 0.1 V | 240 = 24.0 V |
+| `0x0a` | PowerSummary Voltage | battery voltage, 0.1 V | 273 = 27.3 V |
+| `0x0b` | PresentStatus bits | 0 AC present, 1 charging, 2 discharging, 3 below capacity limit, 4 fully charged, 5 time limit expired | 17 |
+| `0x14` | Output Test | self-test result: 1 passed, 2 warning, 3 error, 4 aborted, 5 running, 6 never run | 6 |
+| `0x17` | Output Boost, Overload bits | bit 0 AVR boost on, bit 1 overload | 0 |
+| `0x1d` | Output ApparentPower | VA | 222 |
+
+The unit reports no Buck (trim), input frequency or "replace battery" flag, and keeps no event
+history that can be read over USB (CyberPower's PowerPanel software keeps its own).
+`ups_read` adds `battery_v`, `battery_nominal_v`, `charging`, `fully_charged`, `boost`,
+`overload`, `test` (the code) and `va` to `ups_state`. A report that fails to parse leaves its
+fields `None`; it never stops the F9 fields being read.
+
+**Short switches to battery.** Between full readings (every 2 s), `ups_loop` reads only the
+status report every 0.25 s (`UPS_STATUS_EVERY`). When "AC present" goes off, the time and the
+last mains voltage are noted; when it comes back, a transfer `{start, end, secs, input_v}` is
+queued in `ups_transfers`. The sampler drains the queue into the permanent power log
+(`log_power`): "UPS switched to battery for 0.8 s (mains was 96 V)". A switch still open is
+covered by the existing `power_battery` issue.
+
+**Issues** (`ups_issues(found, ups)`, power issues, so they are kept in `power_log.jsonl`):
+
+| Id | When | Severity | Message |
+|---|---|---|---|
+| `power_volts` | mains outside ±10 % of nominal (108–132 V at 120 V) | warn | "Mains voltage low: 104 V (normal 108–132 V)" / "high" |
+| `power_volts` | within 4 V of a transfer limit (as before) | error | as before |
+| `power_boost` | AVR boost on | warn | "UPS is boosting low mains voltage (AVR)" |
+| `power_overload` | overload bit set | error | "UPS reports an overload" |
+| `power_battery_v` | on mains, fully charged, battery below 1.08 × nominal (25.9 V at 24 V), held 60 s | warn | "UPS battery voltage low for a charged battery: 25.1 V; the battery may be failing" |
+| `power_selftest` | test result 2 / 3 | warn / error | "UPS self-test finished with a warning" / "UPS self-test failed; the battery may need replacing" |
+
+This changes F4/F9's `power_volts`: it used to warn only within 4 V of a transfer limit; that
+case is now an error, and the wider ±10 % band is the warning.
+
+**Power card (F10).** Under the UPS stats, a line shows "Battery 27.3 V · self-test: never
+run" (or the result), and "AVR boost on" when it is.
+
+Tests:
+- Unit `tests/unit/test_ups_alerts.py`: `parse_ups_extras` on this unit's real report bytes
+  (above) and on short or bad reports; every `ups_issues` row at its edges (107/108, 132/133,
+  104/103 at 120 V nominal; boost; overload; battery 25.8/25.9 V charged, and low but charging
+  gives nothing; test codes 1 to 6); the transfer watcher on a status sequence (on, off, off,
+  on) gives one transfer with its length and the mains voltage before it, and a sequence with
+  no drop gives none; the sampler step drains transfers into `power_log` once.
+- Integration `tests/integration/test_ups_alerts_loop.py`: `ups_loop` on a fake HID device
+  whose status drops for 0.5 s between full readings records the transfer, and the extra
+  fields reach `ups_state`.
+- System `tests/system/test_dashboard.py::test_power_card_shows_ups_battery_and_self_test`:
+  with a UPS snapshot injected, the Power card shows the battery voltage, self-test result and
+  "AVR boost on".
+Not yet covered: a real mains sag on this UPS (can't be produced safely); whether this unit
+sends status changes faster than 0.25 s polling sees them.
