@@ -17,6 +17,9 @@ import urllib.request
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Everything the app runs from its folder: every root .py module (server.py imports
+# the others) and the page. Listing files by hand missed new modules (PCM-ISO-008).
+APP_FILES = sorted(n for n in os.listdir(ROOT) if n.endswith((".py", ".ps1")) or n == "index.html")
 PORT = int(os.environ.get("PC_MONITOR_PORT", 8765))   # set to test beside a running install
 BASE = f"http://127.0.0.1:{PORT}"
 TEMP_CARDS = ("temp_gpu", "temp_cpu", "temp_board")     # DESIGN.md F18 (was one "temps" card)
@@ -65,7 +68,7 @@ def server(tmp_path_factory):
                 pytest.fail(msg)       # never test someone else's server in CI
             pytest.skip(msg)
     run_dir = tmp_path_factory.mktemp("app")
-    for name in ("server.py", "index.html"):
+    for name in APP_FILES:
         shutil.copy(os.path.join(ROOT, name), run_dir)
     proc = subprocess.Popen([sys.executable, "server.py"], cwd=run_dir,
                             env={**os.environ, "PYTHONUNBUFFERED": "1"})
