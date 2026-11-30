@@ -5,6 +5,7 @@ Runs in a child process because the sampler is an endless loop that changes
 module state."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -102,3 +103,110 @@ def test_sampler_snapshot_and_issues(tmp_path):
     # F23: issues are on disk the moment they start
     with open(tmp_path / "active_file", encoding="utf-8") as f:
         assert "power_battery" in json.load(f)
+
+
+# ---- DESIGN.md F18 (2026-11-30, PCM-READ-008): LibreHardwareMonitor answers a few seconds
+# after the server starts. The history must not start with GPU-only rows, or with the ACPI
+# zone standing in for the board sensor.
+# (CodeRabbit PR #12, PCM-ISO-015) The child runs from its own copy of the app with every
+# runtime file in that folder and factory settings, a fake ACPI zone (27.0 °C) distinct from
+# the board sensor (38.0 °C), and waits for each phase with a deadline instead of sleeping.
+APP_FILES = sorted(n for n in os.listdir(ROOT) if n.endswith((".py", ".ps1")) or n == "index.html")
+
+LATE_LHM_SETUP = textwrap.dedent("""
+    import copy, json, os, sys, threading, time
+    sys.path.insert(0, {app!r})
+    os.chdir({app!r})
+    import server
+    assert os.path.dirname(os.path.abspath(server.__file__)) == {app!r}
+    sys.path.insert(0, os.path.join({root!r}, "tests"))
+    from conftest import FACTORY_SETTINGS
+    for name in ("SETTINGS_FILE", "LAST_FILE", "ISSUE_LOG_FILE", "POWER_LOG_FILE", "ACTIVE_FILE"):
+        setattr(server, name, os.path.join({app!r}, name.lower()))
+    server.settings.clear()
+    server.settings.update(copy.deepcopy(FACTORY_SETTINGS))
+
+    class FakeZonePdh(server.Pdh):
+        # one ACPI thermal zone reading 27.0 C, so a fallback to it is visible
+        def expand(self, wildcard):
+            return ["fake-zone"] if "Thermal Zone" in wildcard else super().expand(wildcard)
+        def add(self, key, path):
+            if path != "fake-zone":
+                super().add(key, path)
+        def get(self, key):
+            return 3001.5 if key.startswith("zone") else super().get(key)
+    server.Pdh = FakeZonePdh
+    far = time.time() + 3600
+    server.gpu_state.update(at=far, data={{"name": "Fake GPU", "temp": 45.0, "util": 5.0,
+        "fan_pct": 0.0, "mem_used": 1000.0, "mem_total": 8000.0, "power": 20.0, "clock": 300.0}})
+    LHM = dict(ok=True, at=far, cpu_temp=55.0,
+        temps=[{{"name": "CPU Package", "hw": "Fake CPU", "value": 55.0, "cpu": True}},
+               {{"name": "System", "hw": "Board", "value": 38.0, "cpu": False}}], fans=[])
+
+    def wait(cond, what, seconds=20):
+        end = time.time() + seconds
+        while time.time() < end:
+            with server.lock:
+                if cond():
+                    return
+            time.sleep(0.1)
+        raise SystemExit("timed out waiting for " + what)
+""")
+
+LATE_LHM = LATE_LHM_SETUP + textwrap.dedent("""
+    threading.Thread(target=server.sampler, daemon=True).start()
+    seen = []
+    # two finished passes before LibreHardwareMonitor answers
+    wait(lambda: server.latest.get("t") and (seen.append(server.latest["t"]) or len(set(seen)) >= 2),
+         "two sampler passes")
+    with server.lock:
+        early, early_zone = len(server.history), server.latest["temps"]["zone"]
+    server.lhm_state.update(**LHM)                                      # it answers
+    wait(lambda: len(server.history) >= 3, "three history rows")
+    server.lhm_state.update(ok=False, cpu_temp=None, temps=[], fans=[])   # and then drops out
+    wait(lambda: server.history and server.history[-1][3] is None, "a row after the dropout")
+    with server.lock:
+        print(json.dumps({{"early": early, "early_zone": early_zone, "rows": list(server.history)}}))
+""")
+
+
+def _run_child(tmp_path, template):
+    app = tmp_path / "app"
+    app.mkdir()
+    for name in APP_FILES:
+        shutil.copy(os.path.join(ROOT, name), app)
+    code = template.format(root=ROOT, app=str(app))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=90)
+    assert out.returncode == 0, out.stdout + out.stderr
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_history_rows_start_with_every_sensor(tmp_path):
+    res = _run_child(tmp_path, LATE_LHM)
+    rows = res["rows"]
+    assert res["early"] == 0, "history rows were added before LibreHardwareMonitor answered"
+    assert res["early_zone"] == 27.0, "before the board sensor is seen, the ACPI zone is used"
+    first = rows[0]
+    assert first[1] == 45.0 and first[2] == 55.0 and first[3] == 38.0, f"first row is missing a sensor: {first}"
+    # after LibreHardwareMonitor drops out, the board series shows a gap, never the ACPI zone
+    assert rows[-1][3] is None and 27.0 not in {r[3] for r in rows}, rows
+
+
+# CodeRabbit PR #12 (PCM-READ-009): LibreHardwareMonitor can answer between two reads of its
+# state in one sampler pass. Simulated with a state whose "ok" still reads as the old value
+# while "at" is already new: the row must not be written half-updated (no CPU, ACPI board).
+RACE = LATE_LHM_SETUP + textwrap.dedent("""
+    class Answering(dict):
+        def __getitem__(self, key):
+            return False if key == "ok" else dict.__getitem__(self, key)
+    server.lhm_state = Answering(LHM)
+    threading.Thread(target=server.sampler, daemon=True).start()
+    wait(lambda: len(server.history) >= 2, "two history rows")
+    with server.lock:
+        print(json.dumps({{"rows": list(server.history)}}))
+""")
+
+
+def test_history_row_uses_one_view_of_librehardwaremonitor(tmp_path):
+    rows = _run_child(tmp_path, RACE)["rows"]
+    assert all(r[2] == 55.0 and r[3] == 38.0 for r in rows), f"half-updated rows: {rows}"
