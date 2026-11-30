@@ -3605,3 +3605,12 @@ change what it checks (`edited`, `ready_for_review`).
 - Identifiers of this PC or its owner (serial numbers and similar) are masked on the page by
   default with an explicit reveal, never saved revealed, and never written to `debug.log`,
   `last_sample.json` or `settings.json`. Error messages about reading them hold no output.
+
+### `read-status` (added 2026-11-30, PCM-READ-001)
+- A read from Windows, a tool or a file that failed, or only partly worked, is never reported
+  as a clean answer. Keep "nothing there" and "could not read" apart: name what failed
+  (`status: "partial"`, `failed: [...]`, or an error), keep what was read, and retry.
+- Don't silence errors around a query whose result is published; catch each part and report it.
+
+### `layout-interaction` (addition, 2026-11-30, PCM-LAYOUT-008)
+- A control that re-renders itself (Show/Hide) keeps keyboard focus on its replacement.

@@ -419,3 +419,15 @@ Tests:
   overflow); `test_board_card_states` (missing, loading, error, nothing reported); and `mobo`
   in `test_page_goes_live_when_a_reading_is_missing`.
 Not yet covered: the retry timing against a real failing WMI service.
+- 2026-11-30 (F17, PR #5 review): **partial reads.** Each WMI class is queried on its own and a
+  class that fails is named in `failed`; `read_board` then returns `status: "partial"` with
+  everything that was read. `board_loop` shows a partial result at once, retries it (3 tries,
+  30 s apart), keeps it if the last try is no better, and never replaces it with a later
+  failure; only nothing at all after 3 tries is `error`. The card shows a partial result's rows
+  plus "Some details could not be read from Windows (class names)". A missing enclosure no
+  longer reads as chassis code 0. Show/Hide keeps keyboard focus on the serial button. The real
+  WMI test is opt-in (`PC_MONITOR_WMI_TEST=1`), so CI's suite doesn't depend on the runner's
+  firmware; in CI it is **Not yet covered**. Tests: the partial-result unit tests in
+  `tests/unit/test_board.py`, `test_board_card_partial_result_shows_what_was_read`, and the
+  keyboard and reveal-then-reload steps in `test_board_card_masks_serial_until_shown` (ledger
+  PCM-READ-001, PCM-LAYOUT-008, PCM-CICHECK-006, PCM-ISO-007).

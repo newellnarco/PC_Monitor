@@ -106,7 +106,7 @@ def app_window(tmp_path_factory):
 def page(app_window):
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
-        # The DevTools target can be listed before Playwright sees it as a page (CI, PCM-ISO-006),
+        # The DevTools target can be listed before Playwright sees it as a page (CI, PCM-ISO-007),
         # so look for it again, with a deadline, instead of once.
         b, pg, end = None, None, time.time() + 20
         while pg is None:
