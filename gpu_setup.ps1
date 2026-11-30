@@ -24,8 +24,16 @@ try {
         Copy-Item -Force (Join-Path $Source $f) (Join-Path $dest $f)
     }
     if (-not (Test-Path $Pythonw)) { throw "pythonw not found: $Pythonw" }
-    $why = Test-AdminOnlyTree (Split-Path $Pythonw)
+    $src = Split-Path $Pythonw
+    $why = Test-PlainPython $src
+    if (-not $why) { $why = Test-AdminOnlyTree $src }
     if ($why) { throw "refusing to run $Pythonw elevated: $why. Install Python for all users." }
+    # The helper runs from a private, admin-only copy, checked again once made (PCM-GPU-013).
+    $runtime = Join-Path $dest 'python'
+    Copy-PrivatePython $src $runtime
+    $why = Test-AdminOnlyTree $runtime
+    if ($why) { throw "the private copy of Python is not admin-only: $why" }
+    $Pythonw = Join-Path $runtime 'pythonw.exe'
     # How the helper's Python starts (PCM-GPU-005, PCM-GPU-011): -I ignores PYTHON* variables,
     # user site-packages and the script's folder; -S skips site-packages and .pth files
     # altogether (the helper needs only the standard library); pycache_prefix makes Python

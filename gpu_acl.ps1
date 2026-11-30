@@ -43,3 +43,33 @@ function Test-AdminOnlyTreeUnder([string]$Dir, [string]$Site) {
     }
     return $null
 }
+
+# A virtual environment (pyvenv.cfg) or a ._pth file points Python at code outside the folder
+# that was checked, so setup refuses them (PCM-GPU-013).
+function Test-PlainPython([string]$Dir) {
+    foreach ($cfg in (Join-Path $Dir 'pyvenv.cfg'), (Join-Path (Split-Path $Dir) 'pyvenv.cfg')) {
+        if (Test-Path -LiteralPath $cfg) { return "$Dir is a virtual environment ($cfg)" }
+    }
+    $pth = Get-ChildItem -LiteralPath $Dir -Filter '*._pth' -Force -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($pth) { return "$($pth.FullName) sets Python's search path" }
+    return $null
+}
+
+# The helper runs from a private copy of the interpreter and standard library under
+# Program Files, owned by Administrators and writable only by them, so nothing done to the
+# original installation after setup (a person-owned file an elevated run creates later, say)
+# reaches the elevated task (PCM-GPU-013). Left out: caches, site-packages, tests, IDLE, Tk,
+# tools and docs, which the helper never uses.
+function Copy-PrivatePython([string]$Src, [string]$Dst) {
+    if (Test-Path -LiteralPath $Dst) { Remove-Item -LiteralPath $Dst -Recurse -Force }
+    & robocopy.exe $Src $Dst /E /NFL /NDL /NJH /NJS /NP /XJ `
+        /XD __pycache__ site-packages test idlelib tkinter turtledemo Scripts Tools Doc include libs tcl `
+        /XF *.pyc *._pth pyvenv.cfg | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "could not copy Python to $Dst (robocopy $LASTEXITCODE)" }
+    & icacls.exe $Dst /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "could not give $Dst to Administrators" }
+    & icacls.exe $Dst /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "could not protect $Dst" }
+    & icacls.exe (Join-Path $Dst '*') /reset /T /C /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "could not protect the files under $Dst" }
+}

@@ -3656,3 +3656,5 @@ change what it checks (`edited`, `ready_for_review`).
   (PCM-GPU-012).
 - Don't "repair" a file you can't verify (a new owner doesn't undo old changes); make the
   elevated process stop loading it instead (PCM-GPU-011 correction).
+- An elevated task runs its own admin-only copy of what it needs, so later changes to a shared
+  installation can't reach it (PCM-GPU-013).

@@ -1386,3 +1386,32 @@ the branch is cut.
 |---|---|---|---|
 | [Owner repair doesn't establish file integrity; later caches](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740597106) | Yes, fixed (cache files never read) | PCM-GPU-011 correction | `gpu-controls` |
 | [Queue test: a start after the helper exits](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740593469) | Yes, added | PCM-GPU-006 follow-up | `gpu-controls` |
+
+## 2026-11-30: PCM-GPU-013 — the elevated helper used the person's Python installation directly
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-11-30, CodeRabbit follow-up on PR #11 ([r4740692832](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740692832)).
+- **Symptom:** none seen. Two gaps: a virtual environment's `pythonw.exe` sits in `Scripts`
+  while its standard library lives in the base install, which was not checked; and a check at
+  setup can't keep the installation admin-only later (an elevated run can create a
+  person-owned standard-library file, and its owner can then make it writable).
+- **Root cause:** the task ran the installation it was handed, so its safety depended on that
+  installation staying as it was at setup.
+- **Fix:** setup refuses a virtual environment or a `._pth` file (`Test-PlainPython`), checks
+  the installation, then copies the interpreter and standard library (no caches,
+  site-packages, tests, IDLE, Tk, tools or docs; about 40 MB on the Office PC) to
+  `Program Files\PC Monitor\python`, gives it to Administrators with admin-only permissions
+  (`Copy-PrivatePython`), checks the copy, and registers both tasks on the copy. Changes made
+  to the original afterwards don't reach the task. Checked on the Office PC (non-elevated,
+  temporary folder): the copy runs with `-I -S -B` and its `sys.path` is only inside the copy.
+- **Prevention:** unit `test_the_helper_runs_from_a_checked_private_copy_of_python` (order of
+  checks, copy and registration); Windows CI `test_a_virtual_environment_is_refused` and
+  `test_the_private_copy_is_admin_only_and_runs_the_helper` (copies the CI Python, checks it,
+  loads the helper with nothing on `sys.path` outside the copy). Also, the Queue test now
+  waits for the task to stop before its after-exit start ([r4740675589](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740675589)).
+- **Lesson:** don't depend on something staying safe; give the elevated process its own copy.
+
+## 2026-11-30: CodeRabbit findings index for PR #11 (fifth follow-ups)
+| CodeRabbit follow-up (PR #11) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Queue test: third start before the task stopped](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740675589) | Yes, fixed | PCM-GPU-006 follow-up (in PCM-GPU-013) | `gpu-controls` |
+| [Virtual environment base install; later changes to the install](https://github.com/newellnarco/PC_Monitor/pull/11#discussion_r4740692832) | Yes, fixed (private admin-only copy) | PCM-GPU-013 | `gpu-controls` |

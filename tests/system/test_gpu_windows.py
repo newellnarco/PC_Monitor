@@ -100,6 +100,33 @@ def test_a_link_under_the_python_folder_is_refused(protected, tmp_path):
     assert r.startswith("REFUSED") and "is a link" in r, r
 
 
+def test_a_virtual_environment_is_refused(tmp_path):
+    """PCM-GPU-013: a venv's standard library is in its base install, not the folder checked."""
+    acl = str(ROOT / "gpu_acl.ps1")
+    venv = tmp_path / "venv"
+    (venv / "Scripts").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = C:\\Elsewhere\n")
+    r = _ps(f". '{acl}'; Test-PlainPython '{venv / 'Scripts'}'")
+    assert "virtual environment" in r, r
+    assert _ps(f". '{acl}'; if (Test-PlainPython '{pathlib.Path(sys.executable).parent}') {{ 'X' }} else {{ 'OK' }}") == "OK"
+
+
+def test_the_private_copy_is_admin_only_and_runs_the_helper(tmp_path):
+    """PCM-GPU-013: setup's copy of this Python passes the check and loads the helper with
+    setup's flags, finding nothing outside the copy."""
+    if not _is_admin():
+        pytest.skip("needs an administrator (Windows CI runs as one)")
+    acl = str(ROOT / "gpu_acl.ps1")
+    rt = tmp_path / "rt"
+    _ps(f". '{acl}'; Copy-PrivatePython '{pathlib.Path(sys.executable).parent}' '{rt}'", timeout=600)
+    assert _tree_check(rt) == "OK"
+    code = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); import gpu_helper, gpu_fans; "
+            f"print([p for p in sys.path[1:] if not p.lower().startswith({str(rt).lower()!r})])")
+    out = subprocess.run([str(rt / "python.exe"), "-I", "-S", "-B", "-c", code],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and out.stdout.strip() == "[]", out
+
+
 # ------------------------------------------------------------ Task Scheduler queueing
 FAKE_HELPER = """import json, sys, time
 d = sys.argv[1]

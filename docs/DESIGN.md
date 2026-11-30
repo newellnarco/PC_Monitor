@@ -857,3 +857,9 @@ so it never reads `__pycache__` folders or site-packages; the admin-only check s
 refuses anything else a non-administrator owns or can write. Tests: unit planted-cache and
 helper-start checks (any OS); Windows CI person-owned file refused, cache folders and
 site-packages skipped, Queue test including a start after the runs ended.
+
+*Changes 2026-11-30 (F20, PCM-GPU-013):* setup refuses a virtual environment or `._pth` file,
+checks the installation, copies the interpreter and standard library to
+`Program Files\PC Monitor\python` (admin-only, owned by Administrators), checks the copy and
+runs both tasks from it. Tests: unit order check; Windows CI venv refusal and a real copy of
+the CI Python that loads the helper with nothing outside the copy on `sys.path`.

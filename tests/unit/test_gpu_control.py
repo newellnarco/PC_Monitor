@@ -126,7 +126,7 @@ def test_the_elevated_helper_runs_isolated_from_admin_only_python():
     s = _setup_script()
     assert s.count("-Argument ('{0} \"{1}\" ") == 2 and s.count("-f $py, ") == 2   # apply and watchdog
     assert "$py = '-I -S -B -X \"pycache_prefix={0}\"' -f $cache" in s
-    check, register = s.index("Test-AdminOnlyTree (Split-Path $Pythonw)"), s.index("Register-ScheduledTask")
+    check, register = s.index("Test-AdminOnlyTree $runtime"), s.index("Register-ScheduledTask")
     assert check < register, "the folder check must run before any task is registered"
 
 
@@ -225,3 +225,15 @@ def test_the_helper_starts_with_setups_python_flags(tmp_path):
                           "import gpu_helper, gpu_fans; sys.exit(gpu_helper.main(['x']))"],
                          capture_output=True, text=True, timeout=30)
     assert out.returncode == 2 and "Traceback" not in out.stderr, out   # 2: usage, printed
+
+
+def test_the_helper_runs_from_a_checked_private_copy_of_python():
+    """PCM-GPU-013 (CodeRabbit): a virtual environment's real standard library lives
+    elsewhere, and the original install can change after setup. Setup refuses a venv, checks
+    the source, copies it under Program Files, checks the copy, and the tasks run the copy."""
+    s = _setup_script()
+    order = [s.index(x) for x in ("Test-PlainPython $src", "Test-AdminOnlyTree $src",
+                                  "Copy-PrivatePython $src $runtime", "Test-AdminOnlyTree $runtime",
+                                  "$Pythonw = Join-Path $runtime 'pythonw.exe'",
+                                  "New-ScheduledTaskAction -Execute $Pythonw")]
+    assert order == sorted(order), order
