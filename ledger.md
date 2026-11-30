@@ -1677,3 +1677,36 @@ the branch is cut.
 | PCM-READ-003 | A failed Kernel-Power query read as "no power loss" |
 | PCM-READ-004 | UPS reading and its reason came from two reads |
 | PCM-ISO-012 | Test checks that could pass without the behaviour |
+
+## 2026-11-30: PCM-LAYOUT-015 — Lighting card content reused the resize grip's class name
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-11-30, building F24 (Lighting card), local system tests.
+- **Symptom:** `test_cards_never_get_smaller_than_their_content` failed with "strict mode
+  violation: `[data-card="rgb"] .rs` resolved to 4 elements". The speed row's label, slider
+  and value carried `class="rs"`, the class the layout code gives each card's resize grip.
+- **Root cause:** a short class name picked for "rgb speed" was already a layout class. The
+  layout code and the tests find the grip by that class, so the card would have resized from
+  the wrong element too (`handle.classList.contains('rs')`).
+- **Fix:** the card's own classes are `rgbc` and `rgbs`.
+- **Prevention:** `test_every_card_has_exactly_one_resize_grip` (family-level: any card
+  content that reuses `.rs` fails it). Mutation-checked: putting `class="rs"` back fails it.
+- **Lesson:** card content gets prefixed class names; layout classes (`rs`, `card`, `graph`)
+  are reserved.
+
+## 2026-11-30: PCM-ISO-015 — fake OpenRGB checked before the last packet arrived
+- **Family:** `test-isolation`
+- **Discovered:** 2026-11-30, building F24, `test_saved_choice_is_applied_again_when_openrgb_comes_back`
+  failed with `[1101] == [1101, 1050]`.
+- **Root cause:** the SDK client doesn't wait for an answer to write packets, so the test read
+  the fake server's packet list while its thread was still reading the last one.
+- **Fix:** `FakeOpenRGB.writes(wait_for=n)` waits (up to 3 s) for n write packets; the
+  "nothing more was sent" check waits 0.2 s first.
+- **Prevention:** every write assertion in `tests/integration/test_rgb_api.py` goes through
+  `writes(n)`; ran the file three times in a row without a failure.
+- **Lesson:** a fake server's record is only complete once its reader has caught up; wait for
+  the count you expect, as PCM-ISO-012 did for rows on disk.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-015 | Lighting card content reused the resize grip's class name |
+| PCM-ISO-015 | Fake OpenRGB checked before the last packet arrived |

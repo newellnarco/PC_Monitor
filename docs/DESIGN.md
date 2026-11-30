@@ -962,3 +962,72 @@ Kernel-Power 41 query itself (F7, injected in tests).
   reason come from one copy of the UPS state. Tests: the PR #10 review tests in
   `tests/unit/test_readings_log.py` (ledger PCM-DATA-003, PCM-READ-003/004, PCM-ISO-012).
   Not yet covered: the write-through rename under a real power cut.
+
+## F24. Motherboard RGB lighting (added 2026-11-30)
+The person asked (2026-11-30): "are you able to control the rgb or rainbow runner on the
+motherboard?", said yes to building it, and chose "Install OpenRGB 1.1" on the decision card
+(over talking to the chip directly).
+
+What is on the PC (checked 2026-11-30):
+- Board MSI MPG B560I GAMING EDGE WIFI (MS-7D19). Its Mystic Light chip is a USB HID device,
+  1462:7D19. OpenRGB 1.1 (`release_1.1`, `MSIMotherboard185Controller.cpp`) lists 0x7D19 with
+  zones JRGB1 (12 V, 1 LED) and JRAINBOW1 (5 V ARGB, resizable 0 to 200, starts at 0).
+- OpenRGB 1.1 installed with winget (`OpenRGB.OpenRGB` 1.1.0, MSI installer). It runs as the
+  Windows service "OpenRGB" (LocalSystem, automatic start) and its SDK server listens on
+  127.0.0.1:6742. It also registered the RTX 3090 Ti FE logo light.
+- MSI Center (Store app 2.0.76) is installed but its services are Disabled and not running.
+  If it runs, it and OpenRGB fight over the lights.
+- Read through the SDK (protocol 4) on the PC: 23 modes. Direct (per-LED, no brightness),
+  Static and 13 others take a color; 9 (Rainbow wave, Color ring, ...) use their own colors.
+  Brightness 0 to 10 and speed 0 to 2 where the mode has them.
+
+### Design
+- **`rgb_control.py`**: a small client for OpenRGB's SDK protocol (TCP, header `ORGB`, device
+  index, packet id, size). It asks for protocol version 4 and parses controller data in that
+  layout. `RgbService` owns it; calls are serialized by a lock and every socket call has a
+  2 s timeout, so a stuck OpenRGB never holds up the server.
+- **Never saves to the board.** `SAVEMODE` (1102) is not in `ALLOWED_PACKETS` and `send`
+  refuses anything outside that set. Every change is temporary; a reboot or power cut returns
+  the lights to the board's own setting (Rainbow wave today).
+- **Page choice is kept by PC Monitor**: `rgb_choice.json` in the app folder holds the last
+  applied choice. The server applies it again when OpenRGB becomes reachable after being
+  unreachable (checked every 30 s), so the lights come back after a reboot.
+- **API.** `GET /api/rgb`: `{available, error, name, modes:[{name,color,speed,brightness}],
+  zones:[{name,leds,resizable,min,max}], mode, choice}`. `POST /api/rgb` (same Origin check
+  as `/api/settings`, 20 kB body cap): `{mode, color:"#rrggbb", brightness 0-100,
+  speed 0-100, zone_sizes:{zone:n}, off:bool}`, all optional. Unknown keys, wrong types and
+  booleans in number fields get 400 (PCM-INPUT-002 family). OpenRGB unreachable gets 503.
+- **Brightness** maps onto the mode's own brightness range when it has one; otherwise
+  (Direct) the color is scaled. The card starts at 50 %. A long ARGB strip on full white is
+  the biggest draw on the 5 V rail, and the PC has been losing power.
+- **Off** is Direct (or Static) with every LED black.
+- **Counting the ARGB LEDs.** The person has the AIO pump cover and 3 fans chained on
+  JRAINBOW1 and doesn't know the LED count (2026-11-30). "Count LEDs" on the card sends
+  `{test_leds: n}`: the server sizes JRAINBOW1 to its maximum and lights only the first n
+  LEDs white at half brightness. The person raises n until every LED on the chain is lit and
+  clicks "Use this count", which saves `zone_sizes`. `test_leds` is applied but never saved.
+  Too high a count is harmless (the extra data goes nowhere); too low leaves the end dark.
+- Tests point the server at another SDK port with `PC_MONITOR_OPENRGB_PORT`.
+- **Card "Lighting"**: effect list (from what the board reports), color picker with a few
+  swatches, brightness and speed sliders (shown only when the effect has them), an Off
+  button, and "ARGB LEDs on JRAINBOW1" (number, 0 to 200). It shows "OpenRGB isn't running"
+  instead of controls when the SDK server can't be reached. Changes apply when a control is
+  released, not on every slider step.
+
+### Tests
+- Unit `tests/unit/test_rgb_control.py`: controller-data parsing (round trip through the
+  packer), color helpers, validation (unknown keys, booleans, ranges, unknown modes, a fixed
+  zone can't be resized), the plan for Direct/Static/Rainbow/Off, and that `send` refuses
+  SAVEMODE and every id outside `ALLOWED_PACKETS`.
+- Integration `tests/integration/test_rgb_api.py`: a fake OpenRGB SDK server on a free port.
+  `/api/rgb` reads it; POST sends the expected packets in order and never 1102; bad input
+  is 400 and sends nothing; other Origins are 403; OpenRGB down gives 200
+  `available:false` on GET within the timeout and 503 on POST; the saved choice is applied
+  again when the fake server comes back.
+- System `tests/system/test_dashboard.py`: the Lighting card renders in both modes (the
+  every-card test); with OpenRGB absent it shows the not-running message and no script error.
+
+### Not yet covered
+- The real board's response to writes. CI has no Mystic Light chip; the first live check on
+  the PC is by hand and recorded here.
+- The GPU logo light (OpenRGB sees it; not on the card yet).

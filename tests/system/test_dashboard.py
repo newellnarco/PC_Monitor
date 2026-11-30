@@ -23,7 +23,7 @@ APP_FILES = sorted(n for n in os.listdir(ROOT) if n.endswith((".py", ".ps1")) or
 PORT = int(os.environ.get("PC_MONITOR_PORT", 8765))   # set to test beside a running install
 BASE = f"http://127.0.0.1:{PORT}"
 TEMP_CARDS = ("temp_gpu", "temp_cpu", "temp_board")     # DESIGN.md F18 (was one "temps" card)
-CARDS = ("issues", "power", "net", "cpu", "gpu", "gpuctl", "mem", "fans", "mobo") + TEMP_CARDS
+CARDS = ("issues", "power", "net", "cpu", "gpu", "gpuctl", "mem", "fans", "mobo", "rgb") + TEMP_CARDS
 
 FAKE_PYWEBVIEW = """
 window.__calls = [];
@@ -70,8 +70,12 @@ def server(tmp_path_factory):
     run_dir = tmp_path_factory.mktemp("app")
     for name in APP_FILES:
         shutil.copy(os.path.join(ROOT, name), run_dir)
+    with socket.socket() as s:            # a port nothing listens on: no real OpenRGB (F24)
+        s.bind(("127.0.0.1", 0))
+        no_openrgb = str(s.getsockname()[1])
     proc = subprocess.Popen([sys.executable, "server.py"], cwd=run_dir,
-                            env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                            env={**os.environ, "PYTHONUNBUFFERED": "1",
+                                 "PC_MONITOR_OPENRGB_PORT": no_openrgb})
     end = time.time() + 30
     while True:
         if proc.poll() is not None:
@@ -1392,3 +1396,83 @@ def test_target_line_stays_visible_on_a_grid_row(open_page):
     r, g, b, a = page.evaluate("""(() => { const c = charts.find(c => c.key === 'cpu'), k = c.cv.width / c.cv.clientWidth;
         return [...c.ctx.getImageData(Math.round((c.drawn.L + 2) * k), Math.floor(c.drawn.targetY * k), 1, 1).data]; })()""")
     assert g > r + 40 and g > b + 40, f"target line not visible on its grid row: {(r, g, b, a)}"
+
+
+# ---- DESIGN.md F24: Lighting card
+RGB_READY = {"available": True, "error": None, "name": "MSI MPG B560I GAMING EDGE WIFI (MS-7D19)",
+             "mode": "Rainbow wave",
+             "modes": [{"name": "Direct", "color": True, "speed": False, "brightness": False},
+                       {"name": "Static", "color": True, "speed": False, "brightness": True},
+                       {"name": "Rainbow wave", "color": False, "speed": True, "brightness": True}],
+             "zones": [{"name": "JRGB1", "leds": 1, "resizable": False, "min": 1, "max": 1},
+                       {"name": "JRAINBOW1", "leds": 0, "resizable": True, "min": 0, "max": 200}],
+             "choice": {}}
+
+
+def _rgb_routes(state, posts):
+    def handle(route):
+        req = route.request
+        if req.method == "POST":
+            body = json.loads(req.post_data or "{}")
+            posts.append(body)
+            return route.fulfill(status=200, content_type="application/json",
+                                 body=json.dumps({"choice": {**state.get("choice", {}), **body}}))
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(state))
+    return lambda page: page.route(BASE + "/api/rgb**", handle)
+
+
+def _post_rgb(page, action):
+    with page.expect_response(lambda r: "/api/rgb" in r.url and r.request.method == "POST"):
+        action()
+
+
+def test_lighting_card_says_when_openrgb_is_not_running(open_page):
+    page = open_page()            # the real server, pointed at a port nothing listens on
+    page.wait_for_function("!document.querySelector('#rgb .sub').textContent.startsWith('Reading')",
+                           timeout=15000)
+    assert "OpenRGB isn't running" in page.text_content("#rgb .sub")
+    assert not page.locator("#rgbctl").is_visible() and not page.locator("#rOff").is_visible()
+
+
+def test_lighting_controls_send_the_choice(open_page):
+    posts = []
+    page = open_page(setup=_rgb_routes(json.loads(json.dumps(RGB_READY)), posts))
+    page.wait_for_selector("#rgbctl", state="visible", timeout=15000)
+    assert page.text_content("#rgbmode") == "Rainbow wave"
+    assert page.input_value("#rMode") == "Rainbow wave"
+    assert not page.locator("#rColor").is_visible(), "Rainbow wave picks its own colors"
+    assert page.input_value("#rBright") == "50"
+    assert "0 LEDs" in page.text_content("#rmsgs")
+    _post_rgb(page, lambda: page.select_option("#rMode", "Static"))
+    assert posts[-1] == {"mode": "Static", "off": False}
+    assert page.locator("#rColor").is_visible() and not page.locator("#rSpeed").is_visible()
+    _post_rgb(page, lambda: page.click('#rSwatches [data-color="#ff0000"]'))
+    assert posts[-1] == {"color": "#ff0000", "off": False}
+    _post_rgb(page, lambda: page.fill("#rLeds", "40") or page.press("#rLeds", "Enter"))
+    assert posts[-1] == {"zone_sizes": {"JRAINBOW1": 40}}
+    _post_rgb(page, lambda: page.click("#rOff"))
+    assert posts[-1] == {"off": True}
+
+
+def test_lighting_count_aid_lights_leds_then_saves_the_count(open_page):
+    posts = []
+    page = open_page(setup=_rgb_routes(json.loads(json.dumps(RGB_READY)), posts))
+    page.wait_for_selector("#rCount", state="visible", timeout=15000)
+    _post_rgb(page, lambda: page.click("#rCount"))
+    assert posts[-1] == {"test_leds": 0}
+    assert page.locator("#rCountN").is_visible() and not page.locator("#rgbctl").is_visible()
+    _post_rgb(page, lambda: page.eval_on_selector(
+        "#rCountN", "e => { e.value = 36; e.dispatchEvent(new Event('change')); }"))
+    assert posts[-1] == {"test_leds": 36}
+    _post_rgb(page, lambda: page.click("#rCountDone"))
+    assert posts[-1] == {"zone_sizes": {"JRAINBOW1": 36}}
+    assert page.locator("#rgbctl").is_visible()
+
+
+def test_every_card_has_exactly_one_resize_grip(open_page):
+    """PCM-LAYOUT-015: card content reused the grip's class name (.rs), so layout code and
+    tests found four "grips" on the Lighting card. Classes the layout owns stay unique."""
+    page = open_page(app=True)
+    counts = page.evaluate("""[...document.querySelectorAll('.card')].map(c =>
+        [c.dataset.card, c.querySelectorAll('.rs').length])""")
+    assert all(n == 1 for _, n in counts), counts

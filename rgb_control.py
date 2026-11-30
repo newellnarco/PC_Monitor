@@ -12,9 +12,12 @@ Safety rules (F24):
 - Every value from the page is validated here before anything is sent.
 """
 
+import json
+import os
 import socket
 import struct
 import threading
+import time
 
 HOST = "127.0.0.1"
 PORT = 6742
@@ -326,7 +329,7 @@ def validate(body, controller):
     """
     if not isinstance(body, dict):
         raise ValueError("body must be an object")
-    known = {"mode", "color", "brightness", "speed", "zone_sizes", "off"}
+    known = {"mode", "color", "brightness", "speed", "zone_sizes", "off", "test_leds"}
     extra = set(body) - known
     if extra:
         raise ValueError("unknown setting: %s" % ", ".join(sorted(extra)))
@@ -362,6 +365,15 @@ def validate(body, controller):
             if isinstance(n, bool) or not isinstance(n, int) or not z["leds_min"] <= n <= hi:
                 raise ValueError("zone %r size must be %d to %d" % (name, z["leds_min"], hi))
             out["zone_sizes"][name] = n
+    if "test_leds" in body:
+        n = body["test_leds"]
+        z = next((z for z in controller["zones"] if z["leds_min"] != z["leds_max"]), None)
+        if z is None:
+            raise ValueError("this board has no ARGB header to count")
+        hi = min(z["leds_max"], MAX_ZONE_LEDS)
+        if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= hi:
+            raise ValueError("test_leds must be 0 to %d" % hi)
+        out["test_leds"] = n
     return out
 
 
@@ -372,6 +384,8 @@ def plan(choice, controller):
     Brightness goes into the mode's own brightness when it has one, otherwise into the
     colors. Off is Direct (or Static) with every LED black.
     """
+    if "test_leds" in choice:
+        return _plan_count(choice["test_leds"], controller)
     steps = []
     zones = [z["name"] for z in controller["zones"]]
     led_total = sum(z["leds_count"] for z in controller["zones"])
@@ -411,12 +425,40 @@ def plan(choice, controller):
     return steps
 
 
-class RgbService:
-    """Server-side owner of the OpenRGB connection. Calls are serialized by a lock."""
+def _plan_count(n, controller):
+    """LED counting aid: size the ARGB zone to its maximum and light only its first n LEDs
+    (white at half brightness). The person raises n until every LED on the chain is lit."""
+    names = [m["name"] for m in controller["modes"]]
+    if "Direct" not in names:
+        raise ValueError("this board has no Direct mode to count LEDs with")
+    steps, colors = [], []
+    for i, z in enumerate(controller["zones"]):
+        if z["leds_min"] != z["leds_max"] and not steps:
+            size = min(z["leds_max"], MAX_ZONE_LEDS)
+            steps.append(("resize", i, size))
+            colors += [scale((255, 255, 255), DEFAULT_BRIGHTNESS)] * n + [(0, 0, 0)] * (size - n)
+        else:
+            colors += [(0, 0, 0)] * z["leds_count"]
+    idx = names.index("Direct")
+    mode = dict(controller["modes"][idx])
+    steps.append(("mode", idx, mode))
+    steps.append(("leds", colors))
+    return steps
 
-    def __init__(self, host=HOST, port=PORT, timeout=TIMEOUT):
+
+class RgbService:
+    """Server-side owner of the OpenRGB connection and the saved choice (F24).
+
+    Calls are serialized by a lock. The last applied choice is kept in `choice_file` and
+    applied again when OpenRGB comes back after being unreachable (`watch_once`).
+    """
+
+    def __init__(self, choice_file=None, host=HOST, port=PORT, timeout=TIMEOUT, log=None):
+        self.choice_file = choice_file
         self.host, self.port, self.timeout = host, port, timeout
         self.lock = threading.Lock()
+        self.log = log or (lambda msg: None)
+        self.was_up = False
 
     def _open(self):
         return Client(self.host, self.port, self.timeout).connect()
@@ -428,33 +470,111 @@ class RgbService:
             raise OpenRGBError("OpenRGB is running but found no motherboard lighting")
         return idx, controllers[idx]
 
+    def load_choice(self):
+        if not self.choice_file:
+            return {}
+        try:
+            with open(self.choice_file, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _save_choice(self, choice):
+        if not self.choice_file:
+            return
+        tmp = self.choice_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(choice, f)
+        os.replace(tmp, self.choice_file)
+
     def status(self):
         with self.lock:
             client = None
             try:
                 client = self._open()
                 _idx, board = self._board(client)
-                return {"available": True, "error": None, **describe(board)}
+                out = {"available": True, "error": None, **describe(board)}
             except OpenRGBError as exc:
-                return {"available": False, "error": str(exc)}
+                out = {"available": False, "error": str(exc)}
             finally:
                 if client:
                     client.close()
+        out["choice"] = self.load_choice()
+        return out
 
-    def apply(self, body):
-        """Validate and apply. Raises ValueError (bad input) or OpenRGBError."""
+    def _apply_locked(self, body):
+        client = self._open()
+        try:
+            idx, board = self._board(client)
+            choice = validate(body, board)
+            for step in plan(choice, board):
+                if step[0] == "resize":
+                    client.resize_zone(idx, step[1], step[2])
+                elif step[0] == "mode":
+                    client.update_mode(idx, step[1], step[2])
+                else:
+                    client.update_leds(idx, step[1])
+        finally:
+            client.close()
+
+    def change(self, body):
+        """Merge `body` into the saved choice, apply it, save it. Returns (http code, dict)."""
+        if not isinstance(body, dict):
+            return 400, {"error": "body must be an object"}
+        if "test_leds" in body:                       # counting aid: applied, never saved
+            with self.lock:
+                try:
+                    self._apply_locked({"test_leds": body["test_leds"]})
+                except ValueError as exc:
+                    return 400, {"error": str(exc)}
+                except OpenRGBError as exc:
+                    return 503, {"error": str(exc)}
+                self.was_up = True
+                return 200, {"test_leds": body["test_leds"]}
         with self.lock:
-            client = self._open()
+            merged = {**self.load_choice(), **body}
+            if body.get("mode") is not None and "off" not in body:
+                merged["off"] = False                 # picking an effect turns the lights on
             try:
-                idx, board = self._board(client)
-                choice = validate(body, board)
-                for step in plan(choice, board):
-                    if step[0] == "resize":
-                        client.resize_zone(idx, step[1], step[2])
-                    elif step[0] == "mode":
-                        client.update_mode(idx, step[1], step[2])
-                    else:
-                        client.update_leds(idx, step[1])
-                return choice
-            finally:
+                self._apply_locked(merged)
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
+            except OpenRGBError as exc:
+                return 503, {"error": str(exc)}
+            try:
+                self._save_choice(merged)
+            except OSError as exc:
+                self.log("could not save the lighting choice: %s" % exc)
+            self.was_up = True
+            return 200, {"choice": merged}
+
+    def watch_once(self):
+        """Apply the saved choice when OpenRGB has come back. Returns True if it applied."""
+        with self.lock:
+            choice = self.load_choice()
+            try:
+                client = self._open()
                 client.close()
+            except OpenRGBError:
+                self.was_up = False
+                return False
+            if self.was_up or not choice:
+                self.was_up = True
+                return False
+            try:
+                self._apply_locked(choice)
+            except (ValueError, OpenRGBError) as exc:
+                self.log("could not apply the saved lighting: %s" % exc)
+                return False
+            self.was_up = True
+            self.log("applied the saved lighting again")
+            return True
+
+    def run(self, every=30.0):
+        while True:
+            try:
+                self.watch_once()
+            except Exception as exc:       # keep watching whatever happens
+                self.log("lighting watch failed: %r" % exc)
+            time.sleep(every)
