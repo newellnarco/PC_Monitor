@@ -1,0 +1,17 @@
+{
+  "bios": "American Megatrends International, LLC. 1.90 2024-07-05",
+  "board": "Micro-Star International Co., Ltd. MPG B560I GAMING EDGE WIFI (MS-7D19)",
+  "cpu": "11th Gen Intel(R) Core(TM) i9-11900K @ 3.50GHz",
+  "gpu": [
+    "Intel(R) UHD Graphics 750 driver 32.0.101.7092",
+    "NVIDIA GeForce RTX 3090 Ti driver 32.0.16.2140"
+  ],
+  "memory": [
+    "32 GB Team Group Inc TEAMGROUP-UD4-3200 rated 3200 MT/s, configured 3200 MT/s",
+    "32 GB Team Group Inc TEAMGROUP-UD4-3200 rated 3200 MT/s, configured 3200 MT/s"
+  ],
+  "xmp_note": "Windows cannot read the XMP switch; configured speed above JEDEC 2133/2400/2666 means XMP (or a manual memory overclock) is on.",
+  "power_plan": "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)",
+  "task_scheduler_operational_log_enabled": true,
+  "collected_utc": "2026-12-01 18:37:05Z"
+}

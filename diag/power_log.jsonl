@@ -1,0 +1,5 @@
+{"id": "power_log", "cat": "Power", "sev": "error", "msg": "PC hard shut off (power cut, reset or freeze). Last readings: mains 119 V, CPU 133 \u00b0F, GPU 91 \u00b0F, CPU load 42%, GPU 89 W", "end": 1796059739, "last": true}
+{"id": "power_log", "cat": "Power", "sev": "error", "msg": "Mains power lost \u2014 running on battery at 100%, about 71582788 min left \u2014 lasted 9 s", "end": 1796070152, "last": true}
+{"id": "power_log", "cat": "Power", "sev": "error", "msg": "PC hard shut off (power cut, reset or freeze). Last readings: mains 118 V, CPU 145 \u00b0F, GPU 106 \u00b0F, CPU load 34%, GPU 98 W", "end": 1796087083, "last": true}
+{"id": "power_log", "cat": "Power", "sev": "error", "msg": "PC hard shut off (power cut, reset or freeze). Last readings: mains 119 V, CPU 154 \u00b0F, GPU 91 \u00b0F, CPU load 88%, GPU 20 W", "end": 1796112920, "last": true}
+{"id": "power_log", "cat": "Power", "sev": "error", "msg": "PC hard shut off (power cut, reset or freeze). Last readings: mains 118 V, CPU 140 \u00b0F, GPU 96 \u00b0F, CPU load 53%, GPU 93 W", "end": 1796139566, "last": true}
