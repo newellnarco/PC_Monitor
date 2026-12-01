@@ -1318,3 +1318,25 @@ Tests:
 Not yet covered: PCM-LAYOUT-013 (a card that grows on its own timer must re-run the layout)
 was tested only through the GPU controls card, so that test went with it. No card grows on
 its own timer now; if one does again, it needs its own test.
+
+### F5 change (2026-12-01): each GPU fan's own percent (PCM-READ-012)
+- **What:** `_lhm_walk` also reads LHM's Control sensors (duty cycle, read only). Each GPU fan
+  row on the Fans card takes its percent from the control with the same hardware and name
+  (`GPU Fan 1`, `GPU Fan 2`). nvidia-smi's `fan.speed` is the first fan's only, so it is used
+  just for a card with a single fan row and no LHM control. A second fan with no control shows
+  no percent rather than the first fan's.
+- **Why:** the owner saw 71 % for both GPU fans while GPU Tweak showed 71 % and 58 %.
+- **Tests:** unit tests in `tests/unit/test_server_logic.py` (walk collects controls; per-fan
+  percents; no copying to a second fan; single-fan fallback).
+- **Not yet covered:** a sampler-level test that the Fans list uses `gpu_fan_pcts`.
+
+### F3/F10 change (2026-12-01): missing and per-device readings (PCM-READ-013)
+- **What:** GPU fans are always listed on the Fans card, even at 0 RPM; the video card's Fan
+  tile turns red, with each GPU fan's RPM in its tip, when one GPU fan is stopped while another spins; unknown VRAM and mains voltage show "–"; the status line says
+  "readings stopped · last <time>" (red) when the snapshot is more than 10 s old; LHM values in
+  °F are converted to °C on read; the server's GPU match is the page's (`nvidia|geforce`);
+  `vram_issue` ignores an `[N/A]` reading instead of crashing the sampler.
+- **Why:** findings of the isolated reading-accuracy review the owner asked for.
+- **Tests:** 3 unit tests in `tests/unit/test_server_logic.py`, 3 page tests in
+  `tests/system/test_dashboard.py` (listed in ledger PCM-READ-013).
+- **Not yet covered:** the plausible findings listed in PCM-READ-013, which need the PC.

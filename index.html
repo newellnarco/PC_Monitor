@@ -319,9 +319,9 @@ function render(d) {
   if (p.has_battery) h += `<div class="bar"><i style="width:${p.percent}%;background:${p.plugged ? 'var(--ok)' : 'var(--bad)'}"></i></div>`;
   const u = p.ups;
   if (u) {
-    const vBad = u.input_v < u.low_v + 4 || u.input_v > u.high_v - 4;
+    const vBad = u.input_v != null && (u.input_v < u.low_v + 4 || u.input_v > u.high_v - 4);   // null: not read since mains returned
     h += `<div class="stats" style="margin-top:8px">
-        ${stat('Mains in', u.input_v, 'V', vBad ? 'var(--bad)' : '')}
+        ${stat('Mains in', u.input_v == null ? '–' : u.input_v, 'V', vBad ? 'var(--bad)' : '')}
         ${stat('UPS out', u.output_v, 'V')}
         ${stat('Load', u.watts, 'W', u.load_pct >= 90 ? 'var(--bad)' : '')}
         ${stat('Runtime', Math.round(u.runtime_s / 60), 'min')}
@@ -369,6 +369,10 @@ function render(d) {
   const hot = xt('GPU Hot Spot'), mj = xt('GPU Memory Junction');
   const gfans = d.fans.filter(x => /nvidia|geforce/i.test(x.hw) && x.rpm != null);
   const rpm = gfans.length ? Math.max(...gfans.map(x => x.rpm)) : null;
+  // the tile has room for one number: the fastest fan, red with each fan's RPM in the tip when
+  // one GPU fan is stopped while another spins (PCM-READ-013); the Fans card lists every fan
+  const fanStopped = rpm > 0 && gfans.some(x => x.rpm === 0);
+  const fanTip = gfans.map(x => `${esc(x.name)}: ${n(x.rpm)} RPM`).join(', ');
   if (g) {
     $('gpuname').textContent = g.name;
     $('gpu').innerHTML =
@@ -379,12 +383,12 @@ function render(d) {
          ${stat('Power', n(g.power), 'W')}
        </div>
        <div class="stats vramrow" style="margin-top:8px">
-         ${stat('VRAM', `${(g.mem_used/1024).toFixed(1)}<small class="of">/${(g.mem_total/1024).toFixed(1)}</small>`, 'GB')}
+         ${stat('VRAM', g.mem_used == null || g.mem_total == null ? '–' : `${(g.mem_used/1024).toFixed(1)}<small class="of">/${(g.mem_total/1024).toFixed(1)}</small>`, 'GB')}
          ${stat('Hot spot', hot == null ? '–' : n(hot), '°F', hot == null ? '' : tempColor(hot))}
          ${stat('Memory', mj == null ? '–' : n(mj), '°F', mj == null ? '' : tempColor(mj))}
-         ${stat('Fan', rpm == null ? '–' : n(rpm), 'RPM')}
+         ${stat('Fan', rpm == null ? '–' : n(rpm), 'RPM', fanStopped ? 'var(--bad)' : '', fanTip)}
        </div>
-       <div class="bar"><i style="width:${g.mem_total ? g.mem_used/g.mem_total*100 : 0}%;background:var(--gpu)"></i></div>`;
+       <div class="bar"><i style="width:${g.mem_total && g.mem_used != null ? g.mem_used/g.mem_total*100 : 0}%;background:var(--gpu)"></i></div>`;
   } else {
     $('gpu').innerHTML = `<div class="sub">No reading from nvidia-smi.</div>`;
   }
@@ -410,7 +414,8 @@ function render(d) {
 
   // Fans
   // empty motherboard headers read 0 RPM; keep the pump, CPU fan, GPU fans and anything spinning
-  const fanRows = d.fans.filter(x => x.rpm > 0 || x.pct != null || /pump|cpu fan/i.test(x.name));
+  const isGpuFan = x => /nvidia|geforce|radeon/i.test(x.hw);   // a stopped GPU fan is still listed (PCM-READ-013)
+  const fanRows = d.fans.filter(x => isGpuFan(x) || x.rpm > 0 || x.pct != null || /pump|cpu fan/i.test(x.name));
   const unused = d.fans.length - fanRows.length;
   // pump and CPU fan rows are colored against their expected range (F21)
   const fr = prefs.fan_ranges, rpmOf = k => { const x = fanRows.find(y => fanKind(y.name) === k); return x ? x.rpm : null; };
@@ -949,6 +954,7 @@ if (APP) {
 }
 
 let lastErr = null;
+const STALE_S = 10;
 async function tick() {
   try {
     const d = await (await fetch('/api/now', {cache:'no-store'})).json();
@@ -956,7 +962,9 @@ async function tick() {
       render(d); push(d.temps_t, d.temps); legend(); layout();
       lastOk = Date.now();
       if (lastErr) { window.pmLog('info', 'updates working again'); lastErr = null; }
-      $('status').className = ''; $('status').textContent = 'live · updated ' + new Date(d.t*1000).toLocaleTimeString();
+      const age = Date.now() / 1000 - d.t;   // the server answers but its readings stopped (PCM-READ-013)
+      $('status').className = age > STALE_S ? 'dead' : '';
+      $('status').textContent = (age > STALE_S ? 'readings stopped · last ' : 'live · updated ') + new Date(d.t*1000).toLocaleTimeString();
       await fit(); checkDirty();
     }
   } catch (e) {

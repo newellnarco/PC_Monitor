@@ -2230,3 +2230,75 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-GPU-025 | Hardware control removed; PC Monitor only reads |
+
+## 2026-12-01: PCM-READ-012 — the Fans card showed the first GPU fan's percent for both GPU fans
+- **Family:** `read-status`
+- **Discovered:** 2026-12-01, the owner on the Office PC: ASUS GPU Tweak II showed Fan 71 % and
+  Fan2 58 %, while PC Monitor's Fans card showed 71 % for both GPU fans ("percentages always
+  seems to stay 71%"). The owner also saw "800 as a base": that was GPU Fan 2's real RPM.
+- **Symptom:** both GPU fan rows always had the same percent; the RPMs were right.
+- **Root cause:** the sampler copied nvidia-smi's `fan.speed` into every GPU fan row, but
+  nvidia-smi reports only the first fan's duty cycle. LibreHardwareMonitor has one control
+  per GPU fan (`/gpu-nvidia/0/control/1` and `/control/2`, named like the fans), which
+  `_lhm_walk` ignored.
+- **Fix:** `_lhm_walk` also collects LHM's Control sensors (read only), and `gpu_fan_pcts`
+  gives each GPU fan row the control with the same hardware and name. nvidia-smi's percent is
+  used only when the card has one fan row and LHM has no control for it. Nothing is written.
+- **Prevention:** `test_lhm_walk_reads_each_gpu_fan_control`,
+  `test_each_gpu_fan_gets_its_own_percent_not_the_first_fans`,
+  `test_a_second_gpu_fan_without_a_control_shows_no_percent` and
+  `test_a_single_gpu_fan_falls_back_to_nvidia_smi`. Mutation-checked: copying nvidia-smi's
+  percent to every row again fails 2 of them. Not covered: the sampler's call to
+  `gpu_fan_pcts` itself (no sampler-level test of the Fans list yet).
+- **Lesson:** a value one source reports for "the device" may belong to only one of its parts.
+  Check what each reading really covers before showing it on every row.
+
+| Id | Entry |
+|---|---|
+| PCM-READ-012 | The Fans card showed the first GPU fan's percent for both GPU fans |
+
+## 2026-12-01: PCM-READ-013 — reading-accuracy review: stopped GPU fans hidden, one fan shown, frozen readings shown as live
+- **Family:** `read-status`
+- **Discovered:** 2026-12-01, an isolated review of every reading path, asked for by the owner
+  ("have a model fable subagent review all of your code for reading accuracy from pc", "have
+  it work in isolation"). The reviewer had the code only, in its own worktree.
+- **Symptom (each reproduced with made-up inputs):**
+  - a GPU fan at 0 RPM with no percent was dropped from the Fans card and counted as an empty
+    motherboard header;
+  - the video card's Fan tile showed only the fastest GPU fan, so a stopped fan looked fine;
+  - nvidia-smi `[N/A]` for used VRAM raised a TypeError in the sampler on every pass, so the
+    readings froze while the page still said "live";
+  - VRAM `[N/A]` showed "0.0 GB", and an unknown mains voltage (just back from battery) showed a
+    red "null";
+  - LHM temperatures were read as °C whatever their unit, so LHM set to °F would double-convert;
+  - the server matched GPU fans by "nvidia" while the page used "nvidia|geforce".
+  - Also PCM-READ-012 (per-fan percent), already fixed in the same PR.
+- **Root cause:** each display path assumed a reading is present and in one known form; a
+  missing value or a second device took a path nobody tested.
+- **Fix:** GPU fans always listed; the Fan tile turns red when one GPU fan is stopped while another spins, with each fan's RPM in its tip (showing both numbers made the GPU card wider than its tile row on the Office PC); `vram_issue`
+  guards None; the status line says "readings stopped" when the snapshot is over 10 s old;
+  VRAM and Mains in show "–" when unknown; °F values from LHM are converted to °C;
+  `is_gpu_hw` uses the page's match. All read only.
+- **Prevention:** unit tests `test_lhm_temperature_in_fahrenheit_is_kept_in_celsius`,
+  `test_gpu_hardware_match_is_the_pages`, `test_vram_not_available_does_not_crash_the_sampler`;
+  page tests `test_stopped_gpu_fans_are_listed_and_the_tile_shows_each_fan`,
+  `test_missing_vram_and_mains_voltage_show_a_dash`,
+  `test_status_says_readings_stopped_when_they_are_old`. Each fix was reverted on its own and
+  its test failed (8 mutations).
+- **Not fixed (plausible, need the PC to check):** per-process memory uses full working set
+  (`rss`), not private; network totals can double-count virtual adapters; speed-test upload
+  counts bytes still in socket buffers; UPS battery voltage may need NUT's CyberPower 2/3
+  correction; board "System" sensor isn't limited to the motherboard; the readings log keys
+  fans by name only.
+- **Lesson:** for every reading, test the missing value and the second device, not just one
+  device with a good value.
+
+| Id | Entry |
+|---|---|
+| PCM-READ-013 | Reading-accuracy review: stopped GPU fans hidden, one fan shown, frozen readings shown as live |
+
+## 2026-12-01: CodeRabbit findings index for PR #23
+| CodeRabbit finding (PR #23) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Make space for every fan speed](https://github.com/newellnarco/PC_Monitor/pull/23#discussion_r4747927921) | Yes, and the Office PC's real-window test caught it too (`test_real_window_resizes_and_cards_move`: the GPU card overflowed, which also pushed the board card off its grip). Fixed: the tile shows one number (the fastest fan) and turns red, with each fan's RPM in its tip, when one GPU fan is stopped while another spins; the Fans card lists every fan. Passed in the real window on the Office PC; `test_stopped_gpu_fans_are_listed_and_the_tile_shows_each_fan` mutation-checked | PCM-READ-013 follow-up | `layout-interaction` |
+| [Fan duty cycles can stay blank when LHM names a control differently from its fan](https://github.com/newellnarco/PC_Monitor/pull/23#discussion_r4747927927) | Yes (on the Office PC the names match, but LHM numbers them from different counts). Fixed: a fan with no same-named control is paired with the control whose SensorId has the same number on the same hardware. Test `test_a_control_named_apart_from_its_fan_is_matched_by_sensor_id` (mutation-checked) | PCM-READ-012 follow-up | `read-status` |

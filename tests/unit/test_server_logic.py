@@ -270,6 +270,50 @@ def test_lhm_walk_extracts_temps_and_fans(srv):
     assert fans == [{"name": "CPU Fan", "hw": "ASUS Board", "rpm": 1200.0}]
 
 
+# PCM-READ-012: each GPU fan shows its own duty cycle, read from LHM's controls
+GPU = "NVIDIA GeForce RTX 3090 Ti"
+LHM_GPU_TREE = {"Text": "Sensor", "Children": [{"Text": "OFFICE", "Children": [
+    {"Text": GPU, "ImageURL": "images_icon/nvidia.png", "Children": [
+        {"Text": "Fans", "ImageURL": "images_icon/fan.png", "Children": [
+            {"Text": "GPU Fan 1", "Type": "Fan", "Value": "1855 RPM"},
+            {"Text": "GPU Fan 2", "Type": "Fan", "Value": "1450 RPM"}]},
+        {"Text": "Controls", "ImageURL": "images_icon/control.png", "Children": [
+            {"Text": "GPU Fan 1", "Type": "Control", "Value": "71.0 %"},
+            {"Text": "GPU Fan 2", "Type": "Control", "Value": "58,0 %"}]}]}]}]}
+
+
+def test_lhm_walk_reads_each_gpu_fan_control(srv):
+    temps, fans, controls = [], [], []
+    srv._lhm_walk(LHM_GPU_TREE, [], set(), temps, fans, controls)
+    assert fans == [{"name": "GPU Fan 1", "hw": GPU, "rpm": 1855.0},
+                    {"name": "GPU Fan 2", "hw": GPU, "rpm": 1450.0}]
+    assert controls == [{"name": "GPU Fan 1", "hw": GPU, "pct": 71.0},
+                        {"name": "GPU Fan 2", "hw": GPU, "pct": 58.0}]
+
+
+def test_each_gpu_fan_gets_its_own_percent_not_the_first_fans(srv):
+    """GPU Tweak showed Fan 71 % and Fan2 58 %; the card showed 71 % for both, because
+    nvidia-smi's fan.speed (first fan only) was copied to every GPU fan row."""
+    temps, fans, controls = [], [], []
+    srv._lhm_walk(LHM_GPU_TREE, [], set(), temps, fans, controls)
+    rows = [dict(f, pct=None) for f in fans]
+    srv.gpu_fan_pcts(rows, controls, 71)
+    assert [r["pct"] for r in rows] == [71.0, 58.0]
+
+
+def test_a_second_gpu_fan_without_a_control_shows_no_percent(srv):
+    rows = [{"name": "GPU Fan 1", "hw": GPU, "rpm": 1855.0, "pct": None},
+            {"name": "GPU Fan 2", "hw": GPU, "rpm": 1450.0, "pct": None}]
+    srv.gpu_fan_pcts(rows, [], 71)
+    assert [r["pct"] for r in rows] == [None, None]      # never the first fan's percent
+
+
+def test_a_single_gpu_fan_falls_back_to_nvidia_smi(srv):
+    rows = [{"name": "GPU Fan 1", "hw": GPU, "rpm": 1855.0, "pct": None}]
+    srv.gpu_fan_pcts(rows, [], 64)
+    assert rows[0]["pct"] == 64
+
+
 # ------------------------------------------------------------ issue tracking
 def test_issue_waits_for_hold_time(srv):
     found = {"cpu_temp": ("CPU", "warn", "hot", 3)}
@@ -377,3 +421,47 @@ def test_every_test_server_runs_without_the_live_speed_test(tmp_path, monkeypatc
                          str(tmp_path), {**os.environ, "PC_MONITOR_SPEEDTEST": "1"})
     p = subprocess.Popen([sys.executable, "-c", "pass"], env={**os.environ, "PC_MONITOR_SPEEDTEST": "1"})
     assert p.wait(30) == 0                 # other programs are not affected
+
+
+# ---- PCM-READ-013: reading-accuracy review findings
+def test_lhm_temperature_in_fahrenheit_is_kept_in_celsius(srv):
+    tree = {"Text": "Sensor", "Children": [{"Text": "OFFICE", "Children": [
+        {"Text": "Intel Core i9", "ImageURL": "images_icon/cpu.png", "Children": [
+            {"Text": "CPU Package", "Type": "Temperature", "Value": "140.0 °F"},
+            {"Text": "Core Max", "Type": "Temperature", "Value": "60,0 °C"}]}]}]}
+    temps, fans = [], []
+    srv._lhm_walk(tree, [], set(), temps, fans)
+    assert [round(t["value"], 1) for t in temps] == [60.0, 60.0]
+
+
+@pytest.mark.parametrize("hw, want", [("NVIDIA GeForce RTX 3090 Ti", True),
+                                      ("GeForce RTX 3090 Ti", True),
+                                      ("MSI MS-7D19", False), ("", False), (None, False)])
+def test_gpu_hardware_match_is_the_pages(srv, hw, want):
+    assert srv.is_gpu_hw(hw) is want
+
+
+def test_vram_not_available_does_not_crash_the_sampler(srv):
+    found = {}
+    srv.vram_issue(found, {"mem_used": None, "mem_total": 24576})
+    assert found == {}
+    srv.vram_issue(found, {"mem_used": 24000, "mem_total": 24576})
+    assert "gpu_vram" in found
+
+
+def test_a_control_named_apart_from_its_fan_is_matched_by_sensor_id(srv):
+    """CodeRabbit PR #23: LHM numbers fan and control names from different counts, so a
+    control can be "GPU Fan" while the fans are "GPU Fan 1" and "GPU Fan 2"."""
+    tree = {"Text": "Sensor", "Children": [{"Text": "OFFICE", "Children": [
+        {"Text": GPU, "Children": [
+            {"Text": "Fans", "Children": [
+                {"Text": "GPU Fan 1", "Type": "Fan", "Value": "1855 RPM", "SensorId": "/gpu-nvidia/0/fan/1"},
+                {"Text": "GPU Fan 2", "Type": "Fan", "Value": "1450 RPM", "SensorId": "/gpu-nvidia/0/fan/2"}]},
+            {"Text": "Controls", "Children": [
+                {"Text": "GPU Fan", "Type": "Control", "Value": "71.0 %", "SensorId": "/gpu-nvidia/0/control/1"},
+                {"Text": "GPU Fan B", "Type": "Control", "Value": "58.0 %", "SensorId": "/gpu-nvidia/0/control/2"}]}]}]}]}
+    temps, fans, controls = [], [], []
+    srv._lhm_walk(tree, [], set(), temps, fans, controls)
+    rows = [dict(f, pct=None) for f in fans]
+    srv.gpu_fan_pcts(rows, controls, 71)
+    assert [r["pct"] for r in rows] == [71.0, 58.0]
