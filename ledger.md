@@ -2207,3 +2207,13 @@ the branch is cut.
 |---|---|---|---|
 | [A dropped change to the mode the board is already on passes the read-back](https://github.com/newellnarco/PC_Monitor/pull/19#discussion_r4747336175) | Yes, fixed: `check_applied` also compares the mode's brightness, speed, direction, color mode and mode colors; test `test_a_dropped_change_to_the_current_mode_is_an_error_and_not_saved` (mutation-checked: without the comparison it fails) | PCM-READ-011 follow-up | `read-status` |
 | [The fake accepts a speed outside the mode's range](https://github.com/newellnarco/PC_Monitor/pull/19#discussion_r4747336180) | Yes, fixed: the fake drops an UPDATEMODE whose speed is outside its range (either way round); the fixture's default speed now sits in its range, as the real board reports Static and Direct (speed 0, range 0..0, read from OpenRGB's saved profile on the Office PC). Tests `test_fake_drops_a_mode_whose_speed_is_out_of_its_range` (mutation-checked) and `test_fixture_speeds_sit_inside_their_ranges_like_the_real_report` | PCM-READ-011 follow-up | `test-isolation` (the fake must refuse what the device refuses) |
+
+## 2026-12-01: note — red band pixel test failed once under load on the Office PC (cause not found)
+- **Family:** `test-isolation`
+- **Discovered:** 2026-12-01, full suite on the Office PC for PR #19 at 3f49d19 (578 passed, 1 failed):
+  `test_red_band_on_every_temperature_card` read the top of the GPU plot as (38, 45, 54), the
+  card background, not red. A `ConnectionAbortedError` (WinError 10053) was logged in the same
+  run, and other threads were running suites on the PC at the same time.
+- **Status:** passed on rerun of that test alone (18.9 s) and in the run at 7c5a076. PR #19
+  changes only the lighting code, which this test doesn't touch. Cause not found; if it fails
+  again, capture the screenshot and the page's console before rerunning.
