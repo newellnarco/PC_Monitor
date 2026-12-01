@@ -87,12 +87,15 @@ FAN_RPM_MAX = 20000
 # Target and limit per temperature series, °F (F22): green <= target, yellow <= limit, red above
 TEMP_TARGETS = {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}
 TEMP_F_MIN, TEMP_F_MAX = 32, 250
+# F26 (docs/design/grid-layout-themes.md): page font size in percent, and the colour theme
+FONT_SCALES = (70, 80, 90, 100, 110, 120, 130)
+THEMES = ("dark", "light")
 # every setting and its factory value; the tests check theirs match (PCM-ISO-010)
 DEFAULT_SETTINGS = {"interval": 1, "hidden": [], "window": None, "layout": None,
                     "top_procs": 5, "events_shown": 5,
                     "fan_ranges": {k: list(v) for k, v in FAN_RANGES.items()},
                     "temp_targets": {k: list(v) for k, v in TEMP_TARGETS.items()},
-                    "psu_replaced_at": None}
+                    "psu_replaced_at": None, "theme": "dark", "font_scale": 100}
 settings = json.loads(json.dumps(DEFAULT_SETTINGS))      # a deep copy
 
 
@@ -193,6 +196,11 @@ def apply_settings(new):
     psu = new.get("psu_replaced_at")      # when the power supply was replaced (PCM-GPU-019)
     if isinstance(psu, (int, float)) and not isinstance(psu, bool) and 0 < psu <= time.time() + 60:
         settings["psu_replaced_at"] = min(float(psu), time.time())    # never in the future
+    if isinstance(new.get("theme"), str) and new["theme"] in THEMES:
+        settings["theme"] = new["theme"]
+    fs = new.get("font_scale")
+    if isinstance(fs, int) and not isinstance(fs, bool) and fs in FONT_SCALES:
+        settings["font_scale"] = fs
     win = new.get("window")
     if isinstance(win, dict) and all(isinstance(win.get(k), int) for k in ("x", "y", "width", "height")):
         settings["window"] = {k: win[k] for k in ("x", "y", "width", "height")}
@@ -1771,7 +1779,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(body, "application/json")
         elif path == "/api/settings":
             self._send(json.dumps({**settings, "intervals": INTERVALS,
-                                   "list_max": LIST_MAX,
+                                   "list_max": LIST_MAX, "font_scales": FONT_SCALES,
                                    "history_seconds": HISTORY_SECONDS}).encode(), "application/json")
         elif path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:

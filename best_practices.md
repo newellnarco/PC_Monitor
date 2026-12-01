@@ -3694,3 +3694,8 @@ change what it checks (`edited`, `ready_for_review`).
   limits, clocks or fans, LibreHardwareMonitor controls, or RGB, or that registers scheduled
   tasks or asks for elevation. `tests/unit/test_read_only.py` enforces this. Changing it needs
   the owner's explicit decision, recorded in DESIGN.md.
+
+### `layout-interaction` (addition, 2026-12-01, PCM-LAYOUT-018)
+- Every card place and size is whole grid units (F26); never position a card in free pixels.
+- A layout that reruns every second decides placement once (a plan) and lets live content only
+  add room during a session; it never re-packs cards from live heights.

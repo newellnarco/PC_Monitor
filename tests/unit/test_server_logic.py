@@ -512,3 +512,20 @@ def test_per_program_memory_is_the_private_working_set(srv):
 def test_a_link_over_4_gb_is_not_shown_as_4_3_gb(srv):
     assert srv.link_mbps(4294) is None
     assert srv.link_mbps(1000) == 1000 and srv.link_mbps(2500) == 2500
+
+
+# ---- F26 (docs/design/grid-layout-themes.md): theme and font size settings
+def test_theme_and_font_scale_are_validated(srv):
+    assert (srv.settings["theme"], srv.settings["font_scale"]) == ("dark", 100)
+    srv.apply_settings({"theme": "light", "font_scale": 80})
+    assert (srv.settings["theme"], srv.settings["font_scale"]) == ("light", 80)
+    for bad_theme, bad_scale in (("blue", 85), ("", 0), (None, None), (1, True), (["dark"], "90"),
+                                 ("Light", 140), ("dark ", 60), ({}, 100.5)):
+        srv.apply_settings({"theme": bad_theme, "font_scale": bad_scale})
+        assert (srv.settings["theme"], srv.settings["font_scale"]) == ("light", 80), (bad_theme, bad_scale)
+    assert srv.FONT_SCALES == (70, 80, 90, 100, 110, 120, 130)
+    for v in srv.FONT_SCALES:
+        srv.apply_settings({"font_scale": v})
+        assert srv.settings["font_scale"] == v
+    srv.apply_settings({"theme": "dark"})
+    assert srv.settings["theme"] == "dark"

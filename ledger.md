@@ -2378,3 +2378,42 @@ the branch is cut.
 | [Use shared temperature ranges for the GPU sensors](https://github.com/newellnarco/PC_Monitor/pull/24#discussion_r4748198214) | Not done here. The fix only moves the red point of the two tiles to where their existing event starts (212 °F). Adding new owner-editable ranges and a yellow level is a new feature the owner hasn't asked for. The tiles and the event now agree, and that was the defect. | PCM-READ-014 | `sensor-sanity` |
 | [Report failed private-working-set queries](https://github.com/newellnarco/PC_Monitor/pull/24#discussion_r4748198220) | Yes, fixed: `Pdh.array` returns None on failure; `mem_loop` logs it once through `log_failure` and publishes `procs_source` ("private" or "working_set"). | PCM-READ-014 follow-up | `read-status` |
 | [Identify motherboard readings by provenance, not CPU availability](https://github.com/newellnarco/PC_Monitor/pull/24#discussion_r4748198229) | Yes, fixed: readings rows now carry `"v": 2`; for v2 rows `board_t` is always the board's own sensor and is kept even with no CPU reading; only older rows use the no-CPU rule. Test `test_history_reload_drops_acpi_rows_written_before_lhm_answered` extended (mutation-checked: the old rule drops the v2 board reading). | PCM-READ-014 follow-up | `read-status` |
+
+## 2026-12-01: PCM-LAYOUT-018 — cards jumped around, gaps were uneven, resized cards couldn't match
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-12-01, the owner: "everything jumps around, buffers between cards is
+  inconsistent, resizing doesn't always allow the same size as other tiles that should be."
+- **Symptom:** in the automatic layout, cards hopped between columns every few seconds; gaps
+  between neighbours were 8 to 18 px; two cards dragged to "the same" size ended a few px apart.
+- **Root cause:** `layout()` ran every second and the automatic layout re-packed every card into
+  whichever column was shortest at that moment, using heights that follow live content (an
+  event, a process name, the speed test line), so a few px of growth moved every later card.
+  Places and sizes snapped to 10 px from where the drag started, with an 8 px gap, so edges and
+  sizes rarely lined up.
+- **Fix:** F26 (docs/design/grid-layout-themes.md): one grid (columns 96 px + 6 px gap, rows
+  13 px + 6 px gap); every place and size is whole units, so every gap is 6 px; the automatic
+  layout keeps a fixed column plan until the layout really changes; card heights only grow
+  during a session. Old saved layouts are snapped to the grid when loaded.
+- **Prevention:** system `tests/system/test_layout_grid.py`: every card on the grid, neighbours
+  exactly one gap apart, cards stay put while lists grow and shrink every second, resizes land on
+  the same sizes, moves land on the grid, old pixel layouts snap. Mutation-checked: with heights
+  allowed to shrink again `test_cards_stay_put_while_content_changes` fails; with the column
+  stacking off by one row `test_neighbouring_cards_are_one_gap_apart` fails; every new layout
+  test fails on the old page.
+- **Family-level guard:** the grid tests check every visible card, in browser and app-window
+  mode, at the smallest and largest font size, so any later card or layout change is checked
+  for the whole family (grid, gaps, overlap, clipping) and not one card.
+- **Lesson:** a layout that runs every second must be stable under its own input: decide
+  placement once and let live content only add room, never reshuffle.
+
+## 2026-12-01: note — `test_video_card_vram_tile` fails in the Linux sandbox only (pre-existing)
+- **Family:** `test-isolation`
+- **Discovered:** 2026-12-01, full suite in the cloud sandbox on main 447104b before any change:
+  `values cut off: ['2100']` (the GPU Clock tile). The sandbox has no Segoe UI and its fallback
+  font is wider. Not seen on the Office PC.
+- **Status:** left as is here (same result before and after F26). Next time: pick a test font
+  the sandbox has with Segoe UI's widths, or size the check against the real font only on Windows.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-018 | Cards jumped around, gaps were uneven, resized cards couldn't match |

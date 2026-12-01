@@ -149,7 +149,7 @@ def restore_settings(server):
     before = _get("/api/settings")
     yield
     _post("/api/settings", {k: before[k] for k in
-                            ("interval", "hidden", "layout", "top_procs", "events_shown", "fan_ranges", "temp_targets")})
+                            ("interval", "hidden", "layout", "top_procs", "events_shown", "fan_ranges", "temp_targets", "theme", "font_scale")})
 
 
 # ------------------------------------------------------------------ tests
