@@ -251,23 +251,24 @@ class Pdh:
             self.pdh.PdhCollectQueryData(self.query)
 
     def array(self, key):
-        """{instance: value} for a wildcard counter, e.g. \\Process(*)\\Working Set - Private."""
+        """[(instance, value)] for a wildcard counter, e.g. \\Process(*)\\Working Set - Private.
+        A list, not a dict: processes with the same exe come back under the same name."""
         h = self.counters.get(key)
         if h is None:
-            return {}
+            return []
         size, count = ctypes.c_ulong(0), ctypes.c_ulong(0)
         rc = self.pdh.PdhGetFormattedCounterArrayW(h, self.FMT_DOUBLE | self.NOCAP100,
                                                    ctypes.byref(size), ctypes.byref(count), None)
         if (rc & 0xFFFFFFFF) != self.MORE_DATA or not size.value:   # PDH_STATUS is signed in ctypes
-            return {}
+            return []
         buf = (ctypes.c_byte * size.value)()
         rc = self.pdh.PdhGetFormattedCounterArrayW(h, self.FMT_DOUBLE | self.NOCAP100,
                                                    ctypes.byref(size), ctypes.byref(count), buf)
         if rc != 0:
-            return {}
+            return []
         items = ctypes.cast(buf, ctypes.POINTER(_PdhItem))
-        return {items[i].name: items[i].value.value for i in range(count.value)
-                if items[i].value.CStatus in (0, 1)}
+        return [(items[i].name, items[i].value.value) for i in range(count.value)
+                if items[i].value.CStatus in (0, 1)]
 
     def get(self, key):
         h = self.counters.get(key)
@@ -762,11 +763,11 @@ mem_state = {"procs": [], "at": 0.0}
 
 def private_by_name(pdh_values):
     """Private working set per executable, from \\Process(*)\\Working Set - Private.
-    Instances are "chrome", "chrome#1"...; they are added up under "chrome.exe" to match
+    Instances come as "chrome" once per process (or "chrome#1"); they are added up to match
     psutil's names (PCM-READ-014: the full working set counted shared pages once per process
     and read about 1.7 times Task Manager's Memory column)."""
     out = {}
-    for inst, v in pdh_values.items():
+    for inst, v in pdh_values:
         base = inst.split("#")[0]
         if base in ("_Total", "Idle"):
             continue

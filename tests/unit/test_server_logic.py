@@ -499,8 +499,9 @@ def test_latency_is_the_median_of_a_few_connects(srv):
 
 
 def test_per_program_memory_is_the_private_working_set(srv):
-    private = srv.private_by_name({"claude": 1000.0, "claude#1": 781.0, "_Total": 9e9,
-                                   "Idle": 8192.0, "svchost#12": 5.0})
+    # PDH lists one entry per process, several under the same name (seen on the Office PC)
+    private = srv.private_by_name([("claude", 1000.0), ("claude", 700.0), ("claude#1", 81.0),
+                                   ("_Total", 9e9), ("Idle", 8192.0), ("svchost#12", 5.0)])
     assert private == {"claude": 1781.0, "svchost": 5.0}
     assert srv.proc_bytes("claude.exe", 3332.0, private) == 1781.0
     assert srv.proc_bytes("Registry", 50.0, private) == 50.0      # no counter: working set
