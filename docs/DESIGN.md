@@ -1329,3 +1329,14 @@ its own timer now; if one does again, it needs its own test.
 - **Tests:** unit tests in `tests/unit/test_server_logic.py` (walk collects controls; per-fan
   percents; no copying to a second fan; single-fan fallback).
 - **Not yet covered:** a sampler-level test that the Fans list uses `gpu_fan_pcts`.
+
+### F3/F10 change (2026-12-01): missing and per-device readings (PCM-READ-013)
+- **What:** GPU fans are always listed on the Fans card, even at 0 RPM; the video card's Fan
+  tile lists every GPU fan's RPM; unknown VRAM and mains voltage show "–"; the status line says
+  "readings stopped · last <time>" (red) when the snapshot is more than 10 s old; LHM values in
+  °F are converted to °C on read; the server's GPU match is the page's (`nvidia|geforce`);
+  `vram_issue` ignores an `[N/A]` reading instead of crashing the sampler.
+- **Why:** findings of the isolated reading-accuracy review the owner asked for.
+- **Tests:** 3 unit tests in `tests/unit/test_server_logic.py`, 3 page tests in
+  `tests/system/test_dashboard.py` (listed in ledger PCM-READ-013).
+- **Not yet covered:** the plausible findings listed in PCM-READ-013, which need the PC.

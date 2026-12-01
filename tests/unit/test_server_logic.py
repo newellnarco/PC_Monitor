@@ -421,3 +421,29 @@ def test_every_test_server_runs_without_the_live_speed_test(tmp_path, monkeypatc
                          str(tmp_path), {**os.environ, "PC_MONITOR_SPEEDTEST": "1"})
     p = subprocess.Popen([sys.executable, "-c", "pass"], env={**os.environ, "PC_MONITOR_SPEEDTEST": "1"})
     assert p.wait(30) == 0                 # other programs are not affected
+
+
+# ---- PCM-READ-013: reading-accuracy review findings
+def test_lhm_temperature_in_fahrenheit_is_kept_in_celsius(srv):
+    tree = {"Text": "Sensor", "Children": [{"Text": "OFFICE", "Children": [
+        {"Text": "Intel Core i9", "ImageURL": "images_icon/cpu.png", "Children": [
+            {"Text": "CPU Package", "Type": "Temperature", "Value": "140.0 °F"},
+            {"Text": "Core Max", "Type": "Temperature", "Value": "60,0 °C"}]}]}]}
+    temps, fans = [], []
+    srv._lhm_walk(tree, [], set(), temps, fans)
+    assert [round(t["value"], 1) for t in temps] == [60.0, 60.0]
+
+
+@pytest.mark.parametrize("hw, want", [("NVIDIA GeForce RTX 3090 Ti", True),
+                                      ("GeForce RTX 3090 Ti", True),
+                                      ("MSI MS-7D19", False), ("", False), (None, False)])
+def test_gpu_hardware_match_is_the_pages(srv, hw, want):
+    assert srv.is_gpu_hw(hw) is want
+
+
+def test_vram_not_available_does_not_crash_the_sampler(srv):
+    found = {}
+    srv.vram_issue(found, {"mem_used": None, "mem_total": 24576})
+    assert found == {}
+    srv.vram_issue(found, {"mem_used": 24000, "mem_total": 24576})
+    assert "gpu_vram" in found

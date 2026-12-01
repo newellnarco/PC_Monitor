@@ -1302,3 +1302,65 @@ def test_the_page_has_no_hardware_controls(open_page):
     assert "gpuctl" not in cards and "rgb" not in cards, cards
     page.wait_for_timeout(1500)
     assert not [u for u in calls if "/api/gpu" in u or "/api/rgb" in u], calls
+
+
+# ---- PCM-READ-013: reading-accuracy review findings
+def _now_route(change):
+    def alter(route):
+        try:
+            resp = route.fetch()
+        except Exception:
+            return
+        data = json.loads(resp.text())
+        if data:
+            change(data)
+        route.fulfill(response=resp, body=json.dumps(data))
+    return lambda page: page.route(BASE + "/api/now", alter)
+
+
+def test_stopped_gpu_fans_are_listed_and_the_tile_shows_each_fan(open_page):
+    gpu = "NVIDIA GeForce RTX 3090 Ti"
+
+    def change(d):
+        d["fans"] = [{"name": "CPU Fan", "hw": MB, "rpm": 900, "pct": None},
+                     {"name": "System Fan #2", "hw": MB, "rpm": 0, "pct": None},
+                     {"name": "GPU Fan 1", "hw": gpu, "rpm": 0, "pct": None},
+                     {"name": "GPU Fan 2", "hw": gpu, "rpm": 1500, "pct": 58}]
+        d["gpu"] = {"name": gpu, "temp": 50, "util": 5, "fan_pct": 30, "mem_used": 2048,
+                    "mem_total": 24576, "power": 100, "clock": 1000}
+    page = open_page(app=True, setup=_now_route(change))
+    page.wait_for_function("document.querySelectorAll('#fans tr').length >= 3", timeout=10000)
+    names = page.evaluate("[...document.querySelectorAll('#fans tr')].map(tr => tr.cells[0].textContent.trim())")
+    assert names == ["CPU Fan", "GPU Fan 1", "GPU Fan 2"]
+    assert "1 motherboard fan header reporting 0 RPM" in page.inner_text("#fans")
+    tile = page.evaluate("[...document.querySelectorAll('#gpu .stat')].find(e => /Fan/.test(e.textContent)).textContent")
+    assert "0 / 1,500" in tile or "0 / 1500" in tile, tile
+
+
+def test_missing_vram_and_mains_voltage_show_a_dash(open_page):
+    def change(d):
+        d["gpu"] = {"name": "NVIDIA GeForce RTX 3090 Ti", "temp": 50, "util": 5, "fan_pct": 30,
+                    "mem_used": None, "mem_total": None, "power": 100, "clock": 1000}
+        d["power"]["ups"] = {"input_v": None, "output_v": 120, "watts": 200, "load_pct": 20,
+                             "runtime_s": 1800, "max_watts": 1000, "low_v": 90, "high_v": 140}
+    page = open_page(app=True, setup=_now_route(change))
+    page.wait_for_function("document.querySelectorAll('#gpu .stats').length === 2", timeout=10000)
+    vram = page.evaluate("[...document.querySelectorAll('#gpu .stat')].find(e => /VRAM/.test(e.textContent)).textContent")
+    assert "0.0" not in vram and "–" in vram, vram
+    page.wait_for_function("[...document.querySelectorAll('#power .stat')].some(e => /Mains in/.test(e.textContent))",
+                           timeout=10000)
+    mains = page.evaluate("[...document.querySelectorAll('#power .stat')].find(e => /Mains in/.test(e.textContent)).outerHTML")
+    assert "null" not in mains and "–" in mains and "--bad" not in mains, mains
+
+
+def test_status_says_readings_stopped_when_they_are_old(open_page):
+    calls = []
+
+    def change(d):                     # live first, then the sampler stops (time stays put)
+        calls.append(1)
+        if len(calls) > 3:
+            d["t"] -= 60
+    page = open_page(app=True, setup=_now_route(change))
+    page.wait_for_function("document.getElementById('status').textContent.includes('readings stopped')",
+                           timeout=10000)
+    assert page.get_attribute("#status", "class") == "dead"

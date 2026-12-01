@@ -746,6 +746,8 @@ def _lhm_walk(node, trail, kinds, temps, fans, controls=None):
         m = re.match(r"-?[\d.,]+", node.get("Value", "") or "")
         if m:
             val = float(m.group().replace(",", "."))
+            if typ == "Temperature" and node.get("Value", "").rstrip().endswith("F"):
+                val = (val - 32) * 5 / 9      # LHM set to Fahrenheit; keep °C inside (PCM-READ-013)
             hw = trail[2] if len(trail) > 2 else ""  # root / computer / hardware
             if typ == "Temperature":
                 temps.append({"name": text, "hw": hw, "value": val,
@@ -754,6 +756,20 @@ def _lhm_walk(node, trail, kinds, temps, fans, controls=None):
                 fans.append({"name": text, "hw": hw, "rpm": val})
     for child in node.get("Children", []):
         _lhm_walk(child, trail + [text], kinds | {kind}, temps, fans, controls)
+
+
+def vram_issue(found, gpu):
+    """Video memory almost full. nvidia-smi's [N/A] is None, which crashed every sampler pass
+    and froze the readings (PCM-READ-013)."""
+    if gpu and gpu["mem_total"] and gpu["mem_used"] is not None \
+            and gpu["mem_used"] / gpu["mem_total"] > 0.97:
+        found["gpu_vram"] = ("Video card", "warn", "Video memory almost full "
+                             f"({gpu['mem_used'] / 1024:.1f} of {gpu['mem_total'] / 1024:.1f} GB)", 10)
+
+
+def is_gpu_hw(hw):
+    """The same match the page uses for NVIDIA fans (PCM-READ-013)."""
+    return bool(re.search(r"nvidia|geforce", hw or "", re.I))
 
 
 def gpu_fan_pcts(rows, controls, smi_pct):
@@ -1431,7 +1447,7 @@ def _sampler():
         if lhm_ok:
             fans += [{"name": f["name"], "hw": f["hw"], "rpm": f["rpm"], "pct": None}
                      for f in lhm["fans"]]
-        gpu_rows = [f for f in fans if "nvidia" in f["hw"].lower()]
+        gpu_rows = [f for f in fans if is_gpu_hw(f["hw"])]
         # LHM has each fan's RPM and duty cycle; nvidia-smi's is the first fan's only
         gpu_fan_pcts(gpu_rows, lhm.get("controls", []) if lhm_ok else [],
                      gpu["fan_pct"] if gpu else None)
@@ -1496,9 +1512,7 @@ def _sampler():
         # safety: any motherboard reading counts for the alert, even the ACPI zone
         add_temp_issues(found, gpu["temp"] if gpu else None, cpu_temp,
                         zone if zone is not None else acpi_zone)
-        if gpu and gpu["mem_total"] and gpu["mem_used"] / gpu["mem_total"] > 0.97:
-            found["gpu_vram"] = ("Video card", "warn", "Video memory almost full "
-                                 f"({gpu['mem_used'] / 1024:.1f} of {gpu['mem_total'] / 1024:.1f} GB)", 10)
+        vram_issue(found, gpu)
         if lhm_ok:
             for x in lhm["temps"]:
                 if x["name"] in ("GPU Hot Spot", "GPU Memory Junction") and x["value"] > 100:

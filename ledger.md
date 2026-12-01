@@ -2256,3 +2256,43 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-READ-012 | The Fans card showed the first GPU fan's percent for both GPU fans |
+
+## 2026-12-01: PCM-READ-013 — reading-accuracy review: stopped GPU fans hidden, one fan shown, frozen readings shown as live
+- **Family:** `read-status`
+- **Discovered:** 2026-12-01, an isolated review of every reading path, asked for by the owner
+  ("have a model fable subagent review all of your code for reading accuracy from pc", "have
+  it work in isolation"). The reviewer had the code only, in its own worktree.
+- **Symptom (each reproduced with made-up inputs):**
+  - a GPU fan at 0 RPM with no percent was dropped from the Fans card and counted as an empty
+    motherboard header;
+  - the video card's Fan tile showed only the fastest GPU fan, so a stopped fan looked fine;
+  - nvidia-smi `[N/A]` for used VRAM raised a TypeError in the sampler on every pass, so the
+    readings froze while the page still said "live";
+  - VRAM `[N/A]` showed "0.0 GB", and an unknown mains voltage (just back from battery) showed a
+    red "null";
+  - LHM temperatures were read as °C whatever their unit, so LHM set to °F would double-convert;
+  - the server matched GPU fans by "nvidia" while the page used "nvidia|geforce".
+  - Also PCM-READ-012 (per-fan percent), already fixed in the same PR.
+- **Root cause:** each display path assumed a reading is present and in one known form; a
+  missing value or a second device took a path nobody tested.
+- **Fix:** GPU fans always listed; Fan tile shows every GPU fan ("0 / 1,500"); `vram_issue`
+  guards None; the status line says "readings stopped" when the snapshot is over 10 s old;
+  VRAM and Mains in show "–" when unknown; °F values from LHM are converted to °C;
+  `is_gpu_hw` uses the page's match. All read only.
+- **Prevention:** unit tests `test_lhm_temperature_in_fahrenheit_is_kept_in_celsius`,
+  `test_gpu_hardware_match_is_the_pages`, `test_vram_not_available_does_not_crash_the_sampler`;
+  page tests `test_stopped_gpu_fans_are_listed_and_the_tile_shows_each_fan`,
+  `test_missing_vram_and_mains_voltage_show_a_dash`,
+  `test_status_says_readings_stopped_when_they_are_old`. Each fix was reverted on its own and
+  its test failed (8 mutations).
+- **Not fixed (plausible, need the PC to check):** per-process memory uses full working set
+  (`rss`), not private; network totals can double-count virtual adapters; speed-test upload
+  counts bytes still in socket buffers; UPS battery voltage may need NUT's CyberPower 2/3
+  correction; board "System" sensor isn't limited to the motherboard; the readings log keys
+  fans by name only.
+- **Lesson:** for every reading, test the missing value and the second device, not just one
+  device with a good value.
+
+| Id | Entry |
+|---|---|
+| PCM-READ-013 | Reading-accuracy review: stopped GPU fans hidden, one fan shown, frozen readings shown as live |
