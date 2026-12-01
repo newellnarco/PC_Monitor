@@ -2217,3 +2217,16 @@ the branch is cut.
 - **Status:** passed on rerun of that test alone (18.9 s) and in the run at 7c5a076. PR #19
   changes only the lighting code, which this test doesn't touch. Cause not found; if it fails
   again, capture the screenshot and the page's console before rerunning.
+
+## 2026-12-01: PCM-GPU-025 — hardware control removed; PC Monitor only reads
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-12-01, the owner, after PCM-GPU-024 and a slowed system fan: "kill settings you changed the gpu, pump or cpu or other fans. and let asus gpu tweak and the bios do it", then "stop and remove any changes you made to fans pump, cpu and lighting and just keep the fan display like it was and get rid of lighting and gpu controls."
+- **Symptom:** PC Monitor's GPU fan writes and watchdog fought ASUS GPU Tweak II (fans stuck at 0 RPM while the GPU warmed), and a live board-fan test left System Fan #1 at 40 % instead of the BIOS's 60 % (LHM's `value=null` does not restore the BIOS speed on the NCT6687D).
+- **Root cause:** two programs controlled the same hardware, and PC Monitor's fallbacks assumed every manual state was its own. Hardware writes were also tested live on the owner's PC.
+- **Fix:** removed every write path: GPU controls (F20), the Lighting card (F24), their APIs, the elevated helper, the watchdog, setup and their tests. PR #20 (GPU fan helper) and #21 (Lighting UI) were closed unmerged, and board fan control was dropped before it was pushed. On the PC, the GPU tasks are deleted, the saved GPU request is removed, the clock cap was reset (`nvidia-smi -rgc`), and System Fan #1 is held at its BIOS speed (60 %) until a restart returns it to the BIOS.
+- **Prevention:** `tests/unit/test_read_only.py` fails if any source file writes GPU limits, clocks or fans, sets an LHM control, talks to OpenRGB, registers or runs a scheduled task, or asks for elevation. Mutation-checked: restoring `rgb_control.py` or `gpu_control.py`/`gpu_setup.ps1` from main fails it. `test_the_removed_hardware_control_routes_are_gone` and `test_the_page_has_no_hardware_controls` (mutation-checked: answering `/api/gpu` again fails the route test).
+- **Lesson:** a monitor should monitor. Any feature that writes to hardware another program or the BIOS already controls needs the owner's explicit choice of who owns it. Never test a hardware write live without a verified way to put it back exactly.
+
+| Id | Entry |
+|---|---|
+| PCM-GPU-025 | Hardware control removed; PC Monitor only reads |

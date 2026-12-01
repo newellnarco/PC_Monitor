@@ -3688,3 +3688,9 @@ change what it checks (`edited`, `ready_for_review`).
   (an OpenRGB mode's color mode against its flags) before they are sent back.
 - A test fake for such a device refuses what the real one refuses and keeps what it's sent,
   so tests read results instead of trusting the writes.
+
+### `gpu-controls` (addition, 2026-12-01, PCM-GPU-025)
+- PC Monitor only reads hardware (owner, 2026-12-01). Don't add anything that writes GPU
+  limits, clocks or fans, LibreHardwareMonitor controls, or RGB, or that registers scheduled
+  tasks or asks for elevation. `tests/unit/test_read_only.py` enforces this. Changing it needs
+  the owner's explicit decision, recorded in DESIGN.md.

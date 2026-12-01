@@ -23,7 +23,7 @@ APP_FILES = sorted(n for n in os.listdir(ROOT) if n.endswith((".py", ".ps1")) or
 PORT = int(os.environ.get("PC_MONITOR_PORT", 8765))   # set to test beside a running install
 BASE = f"http://127.0.0.1:{PORT}"
 TEMP_CARDS = ("temp_gpu", "temp_cpu", "temp_board")     # DESIGN.md F18 (was one "temps" card)
-CARDS = ("issues", "power", "net", "cpu", "gpu", "gpuctl", "mem", "fans", "mobo", "rgb") + TEMP_CARDS
+CARDS = ("issues", "power", "net", "cpu", "gpu", "mem", "fans", "mobo") + TEMP_CARDS
 
 FAKE_PYWEBVIEW = """
 window.__calls = [];
@@ -70,12 +70,8 @@ def server(tmp_path_factory):
     run_dir = tmp_path_factory.mktemp("app")
     for name in APP_FILES:
         shutil.copy(os.path.join(ROOT, name), run_dir)
-    with socket.socket() as s:            # a port nothing listens on: no real OpenRGB (F24)
-        s.bind(("127.0.0.1", 0))
-        no_openrgb = str(s.getsockname()[1])
     proc = subprocess.Popen([sys.executable, "server.py"], cwd=run_dir,
                             env={**os.environ, "PYTHONUNBUFFERED": "1",
-                                 "PC_MONITOR_OPENRGB_PORT": no_openrgb,
                                  "PC_MONITOR_SPEEDTEST": "0"})   # PCM-ISO-018
     end = time.time() + 30
     while True:
@@ -1124,322 +1120,6 @@ def test_old_temps_layout_shows_three_cards_without_overlap(server, browser, res
     assert not errors, errors
 
 
-# ------------------------------------------------ GPU controls card (DESIGN.md F20)
-GPU_READY = {
-    "available": True, "error": None, "helper_ready": True,
-    "limits": {"power_min": 100.0, "power_max": 450.0, "power_default": 450.0, "clock_max": 2100.0},
-    "now": {"power_limit": 180.0},
-    "conflict": {"gputweak_running": False, "gputweak_autostart": False, "check_failed": False},
-    "helper_disabled": False,
-    "presets": {
-        "silent": {"power_w": 300, "clock_cap": 1700, "fan": {"mode": "curve", "curve": [[60, 30], [85, 100]]}},
-        "gaming": {"power_w": 350, "clock_cap": None, "fan": {"mode": "auto"}},
-        "performance": {"power_w": 450, "clock_cap": None, "fan": {"mode": "curve", "curve": [[50, 40], [78, 100]]}},
-        "default": {"power_w": "default", "clock_cap": None, "fan": {"mode": "auto"}}},
-    "request": {"preset": "silent"}, "result": {"ok": True}, "performance_warning": False}
-# what the server says on a PC without NVIDIA tools (served, so the tests don't depend on the
-# machine they run on: on an NVIDIA PC the real answer has controls, PCM-ISO-013)
-GPU_NONE = {"available": False, "error": "no NVIDIA GPU tools on this PC", "limits": None,
-            "now": None, "helper_ready": False, "helper_disabled": False,
-            "conflict": {"gputweak_running": False, "gputweak_autostart": False, "check_failed": False},
-            "presets": GPU_READY["presets"], "request": None, "result": None,
-            "performance_warning": False, "fans": None}
-
-
-def _gpu_routes(state, posts, hold=None):
-    """Serve /api/gpu from `state` and record the page's POSTs (the real card is never touched).
-    `state` may be a dict holder {"s": state} to change it during a test; `hold`, a list,
-    collects POST routes unanswered, for the test to answer later with _answer()."""
-    def handle(route):
-        req = route.request
-        if req.method == "POST":
-            if hold is not None:
-                return hold.append(route)
-            posts.append((req.url.split("/api/")[1], json.loads(req.post_data or "{}")))
-            return route.fulfill(status=200, content_type="application/json", body='{"request": {}}')
-        st = state["s"] if "s" in state else state
-        route.fulfill(status=200, content_type="application/json", body=json.dumps(st))
-    return lambda page: page.route(BASE + "/api/gpu**", handle)
-
-
-def _answer(route):
-    route.fulfill(status=200, content_type="application/json", body='{"request": {}}')
-
-
-def _post_gpu(page, action):
-    """Run `action` (a click) and wait for the GPU POST it sends to be answered (PCM-ISO-013)."""
-    with page.expect_response(lambda r: "/api/gpu" in r.url and r.request.method == "POST"):
-        action()
-
-
-def test_gpu_card_without_an_nvidia_card_says_so(open_page):
-    page = open_page(setup=_gpu_routes(GPU_NONE, []))
-    page.wait_for_function("!document.querySelector('#gpuctl .sub').textContent.startsWith('Reading')", timeout=15000)
-    assert "NVIDIA" in page.text_content("#gpuctl .sub")
-    assert page.locator("#gpresets button").count() == 0
-    assert page.locator("#gPower").is_disabled() and page.locator("#gApply").is_disabled()
-
-
-def test_gpu_presets_and_manual_controls(open_page):
-    posts = []
-    page = open_page(setup=_gpu_routes(GPU_READY, posts))
-    page.wait_for_selector('#gpresets [data-preset="gaming"]:not([disabled])', timeout=15000)
-    assert page.text_content("#gpupreset") == "Silent"
-    assert page.locator('#gpresets .on').get_attribute("data-preset") == "silent"
-    assert page.input_value("#gPower") == "300" and page.text_content("#gClockV") == "1700 MHz"
-    assert "180 W" in page.text_content("#gpuctl .sub")
-    _post_gpu(page, lambda: page.click('#gpresets [data-preset="gaming"]'))
-    assert posts[-1] == ("gpu", {"preset": "gaming"})
-    page.fill("#gPower", "320")               # range inputs accept fill and fire input
-    page.locator("#gPower").dispatch_event("input")
-    assert page.text_content("#gpupreset") == "Custom" and page.is_enabled("#gApply")
-    _post_gpu(page, lambda: page.click("#gApply"))
-    assert posts[-1] == ("gpu", {"power_w": 320, "clock_cap": 1700,
-                                 "fan": GPU_READY["presets"]["silent"]["fan"]})   # Silent's quiet curve
-    assert page.input_value("#gFanMode") == "quiet" and not page.is_visible("#gFan")
-    page.select_option("#gFanMode", "fixed")
-    assert page.is_visible("#gFan")
-    page.fill("#gFan", "45")
-    page.locator("#gFan").dispatch_event("input")
-    _post_gpu(page, lambda: page.click("#gApply"))
-    assert posts[-1][1]["fan"] == {"mode": "fixed", "pct": 45}
-
-
-def test_gpu_card_shows_fan_state_and_heat_override(open_page):
-    state = dict(GPU_READY, fans={"mode": "curve", "pct": 100, "hot": True, "error": None,
-                                  "coolers": [{"id": 1, "rpm": 2900, "level": 100, "min": 30, "max": 100, "manual": True}]})
-    page = open_page(setup=_gpu_routes(state, []))
-    page.wait_for_function("document.getElementById('gfans').textContent.includes('rpm')", timeout=15000)
-    assert "GPU hot" in page.text_content("#gfans") and "2900 rpm" in page.text_content("#gfans")
-
-
-def test_power_slider_starts_at_the_cards_current_limit(open_page):
-    """PCM-GPU-017: with nothing chosen yet the slider showed the card's 450 W default while
-    the card ran at 300 W."""
-    state = dict(GPU_READY, request=None, now={"power_limit": 300.0})
-    page = open_page(setup=_gpu_routes(state, []))
-    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
-    assert page.input_value("#gPower") == "300" and page.text_content("#gPowerV") == "300 W"
-    page.context.close()
-    state = dict(GPU_READY, request={"power_w": "default", "clock_cap": None, "fan": {"mode": "auto"}},
-                 now={"power_limit": 300.0})
-    page = open_page(setup=_gpu_routes(state, []))
-    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
-    assert page.input_value("#gPower") == "450"      # a saved "default" still means the default
-
-
-def test_the_fan_line_shows_the_whole_message(open_page):
-    """PCM-GPU-018: the fan error was cut off with an ellipsis."""
-    msg = "NVAPI fan control write needs administrator rights (status -137)"
-    state = dict(GPU_READY, fans={"mode": "auto", "pct": None, "hot": False, "error": msg, "coolers": []})
-    page = open_page(setup=_gpu_routes(state, []))
-    page.wait_for_function("document.getElementById('gfans').textContent.includes('status -137')", timeout=15000)
-    assert page.evaluate("(() => { const e = document.getElementById('gfans');"
-                         " return e.scrollWidth <= e.clientWidth && getComputedStyle(e).whiteSpace !== 'nowrap'; })()")
-    assert page.is_visible("text=status -137)")
-
-
-def test_the_fan_message_fits_a_crowded_layout(crowded_app):
-    """CodeRabbit PR #14: on a small screen with long lists the fan line still shows in full."""
-    page = crowded_app
-    msg = "NVAPI fan control write needs administrator rights (status -137)"
-    state = dict(GPU_READY, fans={"mode": "auto", "pct": None, "hot": False, "error": msg, "coolers": []})
-    _gpu_routes(state, [])(page)
-    page.wait_for_function("document.getElementById('gfans').textContent.includes('status -137')", timeout=15000)
-    page.wait_for_timeout(1500)            # a layout pass after the card grew
-    hidden = page.evaluate("""() => { const e = document.getElementById('gfans'), c = e.closest('.card');
-      const r = e.getBoundingClientRect(), k = c.getBoundingClientRect();
-      return e.scrollWidth > e.clientWidth || r.bottom > k.bottom + 0.5 || r.right > k.right + 0.5; }""")
-    assert not hidden
-
-
-def test_the_power_supply_warning_without_card_limits(open_page):
-    """CodeRabbit PR #14: a failed card read (no limits) with a recent shut-off still shows the
-    warning and its button instead of throwing."""
-    page = open_page(setup=_gpu_routes(dict(GPU_NONE, performance_warning=True), []))
-    page.wait_for_selector("#gPsu", timeout=15000)
-    assert "Full GPU power" in page.text_content("#gmsgs")
-
-
-def test_the_power_supply_button_keeps_focus_and_reports_a_failed_save(open_page):
-    """CodeRabbit PR #14: the card is rebuilt every few seconds, so the button keeps keyboard
-    focus (PCM-LAYOUT-014); a save the server refuses is not reported as done."""
-    def settings(route):
-        if route.request.method == "POST":
-            return route.fulfill(status=400, content_type="application/json", body='{"error": "x"}')
-        return route.continue_()
-
-    def setup(page):
-        _gpu_routes(dict(GPU_READY, performance_warning=True), [])(page)
-        page.route(BASE + "/api/settings", settings)
-    page = open_page(setup=setup)
-    page.wait_for_selector("#gPsu", timeout=15000)
-    page.focus("#gPsu")
-    page.evaluate("loadGpu()")
-    page.wait_for_timeout(500)
-    assert page.evaluate("document.activeElement && document.activeElement.id") == "gPsu"
-    with page.expect_response(lambda r: "/api/settings" in r.url and r.request.method == "POST"):
-        page.click("#gPsu")
-    page.wait_for_function("document.getElementById('toast').textContent.includes('Could not save')", timeout=5000)
-
-
-def test_the_power_supply_button_says_so_when_the_answer_is_lost(open_page):
-    """CodeRabbit PR #14 (PCM-GPU-022): with no answer the server may still have saved the
-    change, so the page does not claim the warning stays."""
-    def settings(route):
-        if route.request.method == "POST":
-            return route.abort()
-        return route.continue_()
-
-    def setup(page):
-        _gpu_routes(dict(GPU_READY, performance_warning=True), [])(page)
-        page.route(BASE + "/api/settings", settings)
-    page = open_page(setup=setup)
-    page.wait_for_selector("#gPsu", timeout=15000)
-    page.click("#gPsu")
-    page.wait_for_function("document.getElementById('toast').textContent.includes('Could not confirm')",
-                           timeout=5000)
-
-
-def test_the_power_supply_button_saves_the_change(open_page):
-    """PCM-GPU-019: the shut-off warning offers "I replaced the power supply", which saves the
-    time; the real settings are not touched (the POST is answered here)."""
-    saved = []
-
-    def settings(route):
-        if route.request.method == "POST":
-            saved.append(json.loads(route.request.post_data))
-            return route.fulfill(status=200, content_type="application/json", body="{}")
-        return route.continue_()
-
-    def setup(page):
-        _gpu_routes(dict(GPU_READY, performance_warning=True), [])(page)
-        page.route(BASE + "/api/settings", settings)
-    page = open_page(setup=setup)
-    page.wait_for_selector("#gPsu", timeout=15000)
-    assert "450 W" in page.text_content("#gmsgs")
-    before = time.time()
-    with page.expect_response(lambda r: "/api/settings" in r.url and r.request.method == "POST"):
-        page.click("#gPsu")
-    assert len(saved) == 1 and before - 5 <= saved[0]["psu_replaced_at"] <= time.time() + 5
-
-
-def test_gpu_tweak_conflict_and_setup_states(open_page):
-    posts = []
-    state = dict(GPU_READY, conflict={"gputweak_running": False, "gputweak_autostart": True})
-    page = open_page(setup=_gpu_routes(state, posts))
-    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
-    assert "GPU Tweak II" in page.text_content("#gmsgs")
-    assert page.locator('#gpresets [data-preset="gaming"]').is_disabled()
-    assert page.locator("#gPower").is_disabled()
-    page.context.close()
-    state = dict(GPU_READY, helper_ready=False, performance_warning=True)
-    page = open_page(setup=_gpu_routes(state, posts))
-    page.wait_for_selector("#gSetup:visible", timeout=15000)
-    assert "administrator" in page.text_content("#gmsgs") and "shut off hard" in page.text_content("#gmsgs")
-    _post_gpu(page, lambda: page.click("#gSetup"))
-    assert posts[-1] == ("gpu/setup", {})
-
-
-def test_a_card_that_grows_between_updates_never_overlaps_the_next(server, browser, restore_settings):
-    """PCM-LAYOUT-013: content that arrives on its own timer (the GPU controls load every 5 s,
-    not with the 1 s update) must re-run the layout, or a manual layout shows the grown card
-    on top of the card below it until the next update."""
-    _post("/api/settings", {"layout": OLD_LAYOUT, "hidden": []})
-    ctx = browser.new_context(viewport={"width": 1400, "height": 1000})
-    ctx.add_init_script(FAKE_PYWEBVIEW)
-    page = ctx.new_page()
-    errors = []
-    page.on("pageerror", lambda e: errors.append(str(e)))
-    served = {"s": GPU_NONE}
-    _gpu_routes(served, [])(page)
-    try:
-        page.goto(BASE + "/?app=1")
-        wait_live(page, errors)
-        page.wait_for_function("!document.querySelector('#gpuctl .sub').textContent.startsWith('Reading')")
-        assert page.evaluate(NO_OVERLAP) == []
-        served["s"] = GPU_READY
-        # load and check in one go, before the next 1 s update could re-run the layout
-        grown, overlap = page.evaluate("""async (check) => {
-          const h = document.querySelector('[data-card=gpuctl]').offsetHeight;
-          await loadGpu();
-          return [document.querySelector('[data-card=gpuctl]').offsetHeight - h, eval(check)()];
-        }""", NO_OVERLAP)
-        # any growth is enough to cover the next card (on Windows CI the card grows ~36 px)
-        assert grown > 0, "the GPU card should have grown with the controls"
-        assert overlap == []
-    finally:
-        ctx.close()
-    assert not errors, errors
-
-
-def test_gpu_read_failure_is_shown_and_logged_then_retried(open_page):
-    """PCM-PAGE-010: a failed /api/gpu read left the card on "Reading..." with no trace."""
-    served = {"s": GPU_READY}
-
-    def setup(page):
-        page.route(BASE + "/api/gpu**", lambda r: r.fulfill(status=500, body="boom") if served["s"] is None
-                   else r.fulfill(status=200, content_type="application/json", body=json.dumps(served["s"])))
-    page = open_page(setup=setup)
-    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
-    served["s"] = None
-    page.evaluate("loadGpu()")
-    page.wait_for_function("document.querySelector('#gpuctl .sub').textContent.startsWith('Could not read')")
-    assert "HTTP 500" in page.text_content("#gpuctl .sub")
-    logged = [e for e in open_page.errors if "GPU controls read failed" in e]
-    assert logged, "the failure must reach the debug log through console.error"
-    for e in logged:
-        open_page.errors.remove(e)
-    served["s"] = GPU_READY
-    page.evaluate("loadGpu()")
-    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
-
-
-def test_preset_focus_survives_the_refresh(open_page):
-    """PCM-LAYOUT-014: the presets are re-rendered every 5 s; keyboard focus must stay."""
-    page = open_page(setup=_gpu_routes(GPU_READY, []))
-    page.wait_for_selector('#gpresets [data-preset="gaming"]:not([disabled])', timeout=15000)
-    page.focus('#gpresets [data-preset="gaming"]')
-    page.evaluate("loadGpu()")
-    assert page.evaluate("document.activeElement.dataset.preset") == "gaming"
-
-
-def test_an_edit_made_while_a_change_is_sent_is_kept(open_page):
-    """PCM-GPU-007: moving a slider while the last change was being sent used to be wiped by
-    the next refresh, with Apply greyed out."""
-    hold, posts = [], []
-    page = open_page(setup=_gpu_routes(GPU_READY, posts, hold))
-    page.wait_for_selector('#gpresets [data-preset="gaming"]:not([disabled])', timeout=15000)
-    page.fill("#gPower", "320")
-    page.locator("#gPower").dispatch_event("input")
-    page.click("#gApply")                      # its answer is held back
-    for _ in range(50):
-        if hold:
-            break
-        page.wait_for_timeout(100)
-    assert hold, "the Apply request never arrived"
-    page.fill("#gPower", "280")
-    page.locator("#gPower").dispatch_event("input")
-    with page.expect_response(lambda r: "/api/gpu" in r.url and r.request.method == "POST"):
-        _answer(hold.pop())
-    page.evaluate("loadGpu()")                 # the refresh that used to overwrite the edit
-    assert page.input_value("#gPower") == "280" and page.is_enabled("#gApply")
-    assert page.text_content("#gpupreset") == "Custom"
-
-
-def test_gpu_card_explains_a_failed_check_and_a_disabled_task(open_page):
-    """PCM-READ-005 and PCM-GPU-003 on the card: controls locked, with the reason."""
-    state = dict(GPU_READY, conflict=dict(GPU_READY["conflict"], check_failed=True))
-    page = open_page(setup=_gpu_routes(state, []))
-    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
-    assert "Could not check" in page.text_content("#gmsgs")
-    assert page.locator('#gpresets [data-preset="gaming"]').is_disabled()
-    page.context.close()
-    state = dict(GPU_READY, helper_ready=False, helper_disabled=True)
-    page = open_page(setup=_gpu_routes(state, []))
-    page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
-    assert "turned off in Task Scheduler" in page.text_content("#gmsgs")
-    assert not page.is_visible("#gSetup") and page.locator("#gPower").is_disabled()
 # ---- F22: target temperatures, green at or below target, yellow to the limit, red above
 def test_temp_level_helper(open_page):
     page = open_page()
@@ -1600,81 +1280,25 @@ def test_power_card_colours_a_weak_charged_battery(open_page, volts, level):
     page.wait_for_selector("#power [data-bat]", timeout=10000)
     assert page.get_attribute("#power [data-bat]", "data-bat") == level
 
-# ---- DESIGN.md F24: Lighting card
-RGB_READY = {"available": True, "error": None, "name": "MSI MPG B560I GAMING EDGE WIFI (MS-7D19)",
-             "mode": "Rainbow wave",
-             "modes": [{"name": "Direct", "color": True, "speed": False, "brightness": False},
-                       {"name": "Static", "color": True, "speed": False, "brightness": True},
-                       {"name": "Rainbow wave", "color": False, "speed": True, "brightness": True}],
-             "zones": [{"name": "JRGB1", "leds": 1, "resizable": False, "min": 1, "max": 1},
-                       {"name": "JRAINBOW1", "leds": 0, "resizable": True, "min": 0, "max": 200}],
-             "choice": {}}
 
-
-def _rgb_routes(state, posts):
-    def handle(route):
-        req = route.request
-        if req.method == "POST":
-            body = json.loads(req.post_data or "{}")
-            posts.append(body)
-            return route.fulfill(status=200, content_type="application/json",
-                                 body=json.dumps({"choice": {**state.get("choice", {}), **body}}))
-        route.fulfill(status=200, content_type="application/json", body=json.dumps(state))
-    return lambda page: page.route(BASE + "/api/rgb**", handle)
-
-
-def _post_rgb(page, action):
-    with page.expect_response(lambda r: "/api/rgb" in r.url and r.request.method == "POST"):
-        action()
-
-
-def test_lighting_card_says_when_openrgb_is_not_running(open_page):
-    page = open_page()            # the real server, pointed at a port nothing listens on
-    page.wait_for_function("!document.querySelector('#rgb .sub').textContent.startsWith('Reading')",
-                           timeout=15000)
-    assert "OpenRGB isn't running" in page.text_content("#rgb .sub")
-    assert not page.locator("#rgbctl").is_visible() and not page.locator("#rOff").is_visible()
-
-
-def test_lighting_controls_send_the_choice(open_page):
-    posts = []
-    page = open_page(setup=_rgb_routes(json.loads(json.dumps(RGB_READY)), posts))
-    page.wait_for_selector("#rgbctl", state="visible", timeout=15000)
-    assert page.text_content("#rgbmode") == "Rainbow wave"
-    assert page.input_value("#rMode") == "Rainbow wave"
-    assert not page.locator("#rColor").is_visible(), "Rainbow wave picks its own colors"
-    assert page.input_value("#rBright") == "50"
-    assert "0 LEDs" in page.text_content("#rmsgs")
-    _post_rgb(page, lambda: page.select_option("#rMode", "Static"))
-    assert posts[-1] == {"mode": "Static", "off": False}
-    assert page.locator("#rColor").is_visible() and not page.locator("#rSpeed").is_visible()
-    _post_rgb(page, lambda: page.click('#rSwatches [data-color="#ff0000"]'))
-    assert posts[-1] == {"color": "#ff0000", "off": False}
-    _post_rgb(page, lambda: page.fill("#rLeds", "40") or page.press("#rLeds", "Enter"))
-    assert posts[-1] == {"zone_sizes": {"JRAINBOW1": 40}}
-    _post_rgb(page, lambda: page.click("#rOff"))
-    assert posts[-1] == {"off": True}
-
-
-def test_lighting_count_aid_lights_leds_then_saves_the_count(open_page):
-    posts = []
-    page = open_page(setup=_rgb_routes(json.loads(json.dumps(RGB_READY)), posts))
-    page.wait_for_selector("#rCount", state="visible", timeout=15000)
-    _post_rgb(page, lambda: page.click("#rCount"))
-    assert posts[-1] == {"test_leds": 0}
-    assert page.locator("#rCountN").is_visible() and not page.locator("#rgbctl").is_visible()
-    _post_rgb(page, lambda: page.eval_on_selector(
-        "#rCountN", "e => { e.value = 36; e.dispatchEvent(new Event('change')); }"))
-    assert posts[-1] == {"test_leds": 36}
-    _post_rgb(page, lambda: page.click("#rCountDone"))
-    assert posts[-1] == {"zone_sizes": {"JRAINBOW1": 36}}
-    assert page.locator("#rgbctl").is_visible()
 
 
 def test_every_card_has_exactly_one_resize_grip(open_page):
     """PCM-LAYOUT-016: card content reused the grip's class name (.rs), so layout code and
-    tests found four "grips" on the Lighting card. Classes the layout owns stay unique."""
+    tests found four "grips" on the (since removed) Lighting card. Classes the layout owns
+    stay unique."""
     page = open_page(app=True)
     counts = page.evaluate("""[...document.querySelectorAll('.card')].map(c =>
         [c.dataset.card, c.querySelectorAll('.rs').length])""")
     assert all(n == 1 for _, n in counts), counts
+
+
+def test_the_page_has_no_hardware_controls(open_page):
+    """PCM-GPU-025 (owner, 2026-12-01): PC Monitor only reads the fans, the GPU and the
+    lights. The GPU controls and Lighting cards are gone and the page never calls their APIs."""
+    calls = []
+    page = open_page(setup=lambda p: p.on("request", lambda r: calls.append(r.url)))
+    cards = page.evaluate("[...document.querySelectorAll('.card')].map(c => c.dataset.card)")
+    assert "gpuctl" not in cards and "rgb" not in cards, cards
+    page.wait_for_timeout(1500)
+    assert not [u for u in calls if "/api/gpu" in u or "/api/rgb" in u], calls
