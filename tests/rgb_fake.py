@@ -11,12 +11,16 @@ import rgb_control as r
 def mode(name, flags, color_mode, colors=0, bmin=0, bmax=10, smin=0, smax=2, value=0):
     return {"name": name, "value": value, "flags": flags, "speed_min": smin, "speed_max": smax,
             "brightness_min": bmin, "brightness_max": bmax, "colors_min": colors,
-            "colors_max": colors, "speed": 1, "brightness": bmax, "direction": 0,
+            "colors_max": colors, "speed": min(max(1, smin), smax), "brightness": bmax,
+            "direction": 0,
             "color_mode": color_mode, "colors": [(0, 0, 0)] * colors}
 
 
-def board(active=2, rainbow_leds=0):
-    """MS-7D19 as OpenRGB 1.1 reports it (trimmed to four modes)."""
+def board(active=2, rainbow_leds=0, static_color_mode=None):
+    """MS-7D19 as OpenRGB 1.1 reports it (trimmed to four modes).
+
+    `static_color_mode=r.COLOR_MODE_RANDOM` gives Static the color mode the real board
+    reports, which its own flags don't allow (PCM-READ-011)."""
     return {
         "type": r.DEVICE_TYPE_MOTHERBOARD,
         "name": "MSI MPG B560I GAMING EDGE WIFI (MS-7D19)",
@@ -25,7 +29,8 @@ def board(active=2, rainbow_leds=0):
         "active_mode": active,
         "modes": [
             mode("Direct", 0x20, r.COLOR_MODE_PER_LED, bmin=10, bmax=10, smax=0),
-            mode("Static", 0x130, r.COLOR_MODE_PER_LED, smax=0),
+            mode("Static", 0x130, r.COLOR_MODE_PER_LED if static_color_mode is None
+                 else static_color_mode, smax=0),
             mode("Rainbow wave", 0x191, r.COLOR_MODE_RANDOM),
             mode("Breathing", 0x131, r.COLOR_MODE_PER_LED),
         ],
@@ -71,10 +76,16 @@ def pack_controller(c, version=4):
 
 
 class FakeOpenRGB:
-    """Answers the SDK packets PC Monitor uses and records every packet it receives."""
+    """Answers the SDK packets PC Monitor uses and records every packet it receives.
 
-    def __init__(self, controllers=None, version=4):
+    Like OpenRGB 1.1 it applies UPDATEMODE only when the color mode is one the mode's flags
+    allow and the speed is inside the mode's speed range, either way round (otherwise it drops
+    it without a word), and keeps the LED colors it is sent, so a
+    read-back shows what the board took (PCM-READ-011)."""
+
+    def __init__(self, controllers=None, version=4, ignore=()):
         self.controllers = controllers if controllers is not None else [board(), gpu()]
+        self.ignore = frozenset(ignore)      # write packets to drop, like a broken board
         self.version = version
         self.packets = []            # (device, packet id, payload)
         self.sock = socket.socket()
@@ -122,13 +133,17 @@ class FakeOpenRGB:
         conn.sendall(r.HEADER.pack(r.MAGIC, dev, pkt, len(body)) + body)
 
     def _serve(self, conn):
+        version = 0
         with conn:
             try:
                 while True:
                     magic, dev, pkt, size = r.HEADER.unpack(self._exact(conn, r.HEADER.size))
                     body = self._exact(conn, size)
                     self.packets.append((dev, pkt, body))
+                    if pkt in self.ignore:
+                        continue
                     if pkt == r.REQUEST_PROTOCOL_VERSION:
+                        version = min(struct.unpack("<I", body)[0], self.version)
                         self._reply(conn, 0, pkt, struct.pack("<I", self.version))
                     elif pkt == r.REQUEST_CONTROLLER_COUNT:
                         # an unasked-for notice first, as OpenRGB can send one at any time
@@ -141,5 +156,27 @@ class FakeOpenRGB:
                         zone, n = struct.unpack("<ii", body)
                         c = self.controllers[dev]
                         c["zones"][zone]["leds_count"] = n
+                        c["leds"] = ["LED %d" % i for i in
+                                     range(sum(z["leds_count"] for z in c["zones"]))]
+                        c["colors"] = [(0, 0, 0)] * len(c["leds"])
+                    elif pkt == r.UPDATEMODE:
+                        rd = r.Reader(body)
+                        rd.u32()
+                        idx = rd.i32()
+                        m = r.parse_mode(rd, version)
+                        c = self.controllers[dev]
+                        lo, hi = sorted((m["speed_min"], m["speed_max"]))
+                        if 0 <= idx < len(c["modes"]) and r.color_mode_allowed(
+                                c["modes"][idx]["flags"], m["color_mode"]) \
+                                and lo <= m["speed"] <= hi:
+                            c["modes"][idx] = m
+                            c["active_mode"] = idx
+                    elif pkt == r.UPDATELEDS:
+                        rd = r.Reader(body)
+                        rd.u32()
+                        colors = rd.colors()
+                        c = self.controllers[dev]
+                        if len(colors) == len(c["colors"]):
+                            c["colors"] = colors
             except (EOFError, OSError):
                 return

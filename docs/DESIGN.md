@@ -1241,6 +1241,37 @@ Tests: integration `test_the_server_waits_for_the_client_to_close_after_a_reply`
 must not close a connection whose client is still open) and
 `test_a_client_that_never_closes_frees_the_server_thread`.
 
+### F24 change (2026-12-01): only allowed color modes, and every change is read back (PCM-READ-011)
+On the Office PC the board reports Static with flags "brightness, per-LED" but color mode
+"random", which those flags don't allow. OpenRGB 1.1 silently drops an UPDATEMODE whose color
+mode its flags don't allow, and `plan` copied the reported color mode, so every Static change was
+dropped while `/api/rgb` answered 200 and saved the choice (the person saw the lights stay as
+they were). Now:
+- `fit_color_mode` keeps the reported color mode when the flags allow it, otherwise takes the
+  first allowed of per-LED, mode specific, random, none. `plan` and the count aid use it.
+- OpenRGB answers no write packet, so after the writes the service reads the board back on the
+  same connection (OpenRGB handles one client's packets in order) and `check_applied` compares
+  the zone sizes, active mode and LED colors with what was sent. A mismatch is
+  `NotAppliedError`: the reply is 502 with what didn't take ("OpenRGB did not switch to
+  Static ...") and the choice is not saved. The page already shows the error as a toast.
+- `tests/rgb_fake.py` now behaves like OpenRGB 1.1 here: it applies UPDATEMODE only for an
+  allowed color mode, keeps the colors it is sent, can drop chosen write packets, and
+  `board(static_color_mode=COLOR_MODE_RANDOM)` reports Static as the real board does.
+
+Tests: unit `test_color_mode_is_one_the_modes_flags_allow`,
+`test_every_planned_mode_fits_its_flags_on_the_real_board` (family guard over every mode),
+`test_static_on_the_real_board_sends_its_color`, `test_check_applied_spots_a_dropped_change`;
+integration `test_static_reaches_the_real_board_whose_static_reports_random` and
+`test_a_change_the_board_does_not_take_is_an_error_and_not_saved` (dropped mode, colors or
+resize).
+
+*Changes 2026-12-01 (F24, PR #19 review):* the read-back also compares the mode's brightness,
+speed, direction, color mode and mode colors with what was sent, so a dropped change to the
+mode the board is already on is caught too. The fake drops an UPDATEMODE whose speed is outside
+the mode's range, and its default speeds sit inside their ranges as on the real board. Tests:
+integration `test_a_dropped_change_to_the_current_mode_is_an_error_and_not_saved`,
+`test_fake_drops_a_mode_whose_speed_is_out_of_its_range`; unit
+`test_fixture_speeds_sit_inside_their_ranges_like_the_real_report`.
 ### F20 change (2026-12-01): the fans are driven by the elevated helper (PCM-GPU-023)
 On the Office PC the fan part of every change failed with "NVAPI fan control write needs
 administrator rights (status -137)": the fan loop ran inside the server, which is not
