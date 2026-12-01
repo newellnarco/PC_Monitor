@@ -261,8 +261,10 @@ def test_real_window_resize_corners_are_reachable_at_the_bottom(page):
         page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
         covered = page.evaluate("""() => [...document.querySelectorAll('[data-card]')].filter(c => c.offsetParent)
             .map(c => [c.dataset.card, c.querySelector('.rs').getBoundingClientRect()])
-            .filter(([, r]) => r.bottom > 0 && r.top < innerHeight)
-            .map(([id, r]) => [id, document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)])
+            .filter(([, r]) => r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth)
+            .map(([id, r]) => [id, document.elementFromPoint(          // the visible part's center
+              (Math.max(r.left, 0) + Math.min(r.right, innerWidth)) / 2,
+              (Math.max(r.top, 0) + Math.min(r.bottom, innerHeight)) / 2)])
             .filter(([id, e]) => !e || !e.classList.contains('rs') || e.closest('[data-card]').dataset.card !== id)
             .map(([id, e]) => id + ' under ' + (e ? e.id || e.className : 'nothing'))""")
         assert covered == [], covered

@@ -553,12 +553,40 @@ def test_virtual_adapters_come_from_windows_and_failures_say_none(srv):
 
     def run(cmd, **kw):
         seen.append(cmd)
-        return SimpleNamespace(returncode=0, stdout="vEthernet (FSE HostVnic)\r\nLocal Area Connection* 8\r\n\r\n")
-    assert srv.virtual_nics(run) == {"vEthernet (FSE HostVnic)", "Local Area Connection* 8"}
+        seen.append(kw)
+        return SimpleNamespace(returncode=0, stdout="vEthernet (FSE HostVnic)\r\nVPN-é\r\n\r\n", stderr="")
+    names, err = srv.virtual_nics(run)
+    assert names == {"vEthernet (FSE HostVnic)", "VPN-é"} and err is None
     assert "Get-NetAdapter" in seen[0][-1] and "Set-" not in seen[0][-1]      # read only
-    assert srv.virtual_nics(lambda *a, **k: SimpleNamespace(returncode=1, stdout="")) is None
+    assert "UTF8" in seen[0][-1] and seen[1]["encoding"] == "utf-8"          # accents match psutil
+    names, err = srv.virtual_nics(lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="denied"))
+    assert names is None and "denied" in err
 
     def boom(*a, **k):
         raise OSError("no powershell")
-    assert srv.virtual_nics(boom) is None
+    assert srv.virtual_nics(boom) == (None, "OSError: no powershell")
     assert srv.is_virtual_nic("vEthernet (WSL)", set())          # named rule if Windows can't say
+
+
+def test_virtual_adapter_refresh_keeps_the_last_list_and_logs_changes_once(srv, caplog):
+    """CodeRabbit PR #25: a failed refresh keeps the last good list; failure and recovery are
+    each logged once, not on every retry."""
+    import logging
+    from types import SimpleNamespace
+    good = lambda *a, **k: SimpleNamespace(returncode=0, stdout="vEthernet (X)\n", stderr="")
+    bad = lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="denied")
+    srv._last_err.pop("virtual adapters", None)
+    with caplog.at_level(logging.INFO):
+        assert srv.refresh_virtual_nics(good) is None
+        srv.refresh_virtual_nics(bad)
+        srv.refresh_virtual_nics(bad)
+        assert srv.virtual_nics_state["names"] == {"vEthernet (X)"}
+        srv.refresh_virtual_nics(good)
+    text = caplog.text
+    assert text.count("virtual adapters failed") == 1 and text.count("recovered") == 1
+
+
+def test_virtual_adapter_loop_is_not_started_by_the_sampler(srv):
+    """CodeRabbit PR #25: the sampler restarts after a crash; a worker it started would pile up."""
+    import inspect
+    assert "virtual_nics_loop" not in inspect.getsource(srv._sampler)

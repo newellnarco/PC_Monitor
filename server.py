@@ -407,21 +407,24 @@ def link_mbps(speed):
     return None if speed >= 4294 else speed
 
 
-VIRTUAL_NIC_PS = "Get-NetAdapter -IncludeHidden | Where-Object Virtual | ForEach-Object Name"
+VIRTUAL_NIC_PS = ("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+                  "Get-NetAdapter -IncludeHidden | Where-Object Virtual | ForEach-Object Name")
 virtual_nics_state = {"names": set()}
 
 
 def virtual_nics(run=subprocess.run):
-    """Names of Windows' virtual adapters (Hyper-V vEthernet, VPN, WAN miniport), or None if
-    Windows couldn't be asked (PCM-READ-015)."""
+    """Names of Windows' virtual adapters (Hyper-V vEthernet, VPN, WAN miniport) and None, or
+    None and why Windows couldn't be asked (PCM-READ-015). UTF-8 both ways, so a name with an
+    accent matches psutil's (CodeRabbit PR #25)."""
     try:
         out = run(["powershell", "-NoProfile", "-Command", VIRTUAL_NIC_PS],
-                  capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW)
-    except (OSError, subprocess.SubprocessError):
-        return None
+                  capture_output=True, encoding="utf-8", errors="replace", timeout=20,
+                  creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, f"{type(e).__name__}: {e}"
     if out.returncode != 0:
-        return None
-    return {line.strip() for line in out.stdout.splitlines() if line.strip()}
+        return None, f"Get-NetAdapter exited {out.returncode}: {(out.stderr or '').strip()[:200]}"
+    return {line.strip() for line in (out.stdout or "").splitlines() if line.strip()}, None
 
 
 def is_virtual_nic(name, virtual):
@@ -451,13 +454,26 @@ def net_rates(prev_io, io, stats, dt, virtual):
     return ifaces, down_total, up_total
 
 
+def refresh_virtual_nics(run=subprocess.run):
+    """One refresh: keep the last good answer if Windows can't be asked, log the failure once
+    and the recovery once (CodeRabbit PR #25)."""
+    names, err = virtual_nics(run)
+    if names is not None:
+        virtual_nics_state["names"] = names
+        if virtual_nics_state.get("err"):
+            log.info("virtual adapter list: recovered")
+            _last_err.pop("virtual adapters", None)   # the next failure is logged again
+    else:
+        log_failure("virtual adapters", OSError(err))
+    virtual_nics_state["err"] = err
+    return err
+
+
 def virtual_nics_loop():
-    """Adapters come and go (a VPN connects, Hyper-V starts), so ask again every 5 minutes;
-    keep the last answer if Windows can't be asked."""
+    """Adapters come and go (a VPN connects, Hyper-V starts), so ask again every 5 minutes.
+    Started once with the other loops, not by the sampler, which restarts after a crash."""
     while True:
-        names = virtual_nics()
-        if names is not None:
-            virtual_nics_state["names"] = names
+        refresh_virtual_nics()
         time.sleep(300)
 
 
@@ -1560,7 +1576,6 @@ def _sampler():
               "threads": psutil.cpu_count(), "host": socket.gethostname()}
     threading.Thread(target=lambda: static.update(battery_name=battery_name()),
                      daemon=True).start()
-    threading.Thread(target=virtual_nics_loop, daemon=True).start()
 
     psutil.cpu_percent(percpu=True)
     temps, temp_t, saved_t = {"gpu": None, "cpu": None, "zone": None}, 0.0, 0.0
@@ -2014,7 +2029,7 @@ if __name__ == "__main__":
     for sig in ("SIGTERM", "SIGBREAK"):
         if hasattr(signal, sig):
             signal.signal(getattr(signal, sig), _stop_cleanly)
-    for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, events_loop, speed_loop, ups_loop, board_loop,
+    for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, virtual_nics_loop, events_loop, speed_loop, ups_loop, board_loop,
                sampler):
         threading.Thread(target=fn, daemon=True).start()
     print(f"PC monitor running at http://{HOST}:{PORT}  (Ctrl+C to stop)")

@@ -2422,3 +2422,11 @@ the branch is cut.
   `test_virtual_adapters_come_from_windows_and_failures_say_none`,
   `test_virtual_adapter_is_labelled_on_the_network_card`.
 - **Lesson:** a total over several sources must ask whether the sources overlap.
+
+## 2026-12-01: CodeRabbit findings index for PR #25
+| CodeRabbit finding (PR #25) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Non-ASCII virtual adapter names can escape the virtual check](https://github.com/newellnarco/PC_Monitor/pull/25#discussion_r4748943247) | Yes, fixed: PowerShell writes UTF-8 and Python reads UTF-8 (`errors="replace"`, so a bad byte can't end the loop). Test checks both and an accented name (mutation-checked). | PCM-READ-015 follow-up | `read-status` |
+| [Record discovery failures and recovery](https://github.com/newellnarco/PC_Monitor/pull/25#discussion_r4748943253) | Yes, fixed: `virtual_nics` returns the reason; `refresh_virtual_nics` keeps the last good list, logs the failure once through `log_failure` and the recovery once. `test_virtual_adapter_refresh_keeps_the_last_list_and_logs_changes_once` (mutation-checked). | PCM-READ-015 follow-up | `read-status` |
+| [Start the discovery worker outside the sampler retry scope](https://github.com/newellnarco/PC_Monitor/pull/25#discussion_r4748943258) | Yes, fixed: `virtual_nics_loop` starts once with the other loops; `test_virtual_adapter_loop_is_not_started_by_the_sampler`. | PCM-READ-015 follow-up | `read-status` |
+| [The bottom resize-handle guard can fail on a handle that nothing covers](https://github.com/newellnarco/PC_Monitor/pull/25#discussion_r4748943265) | Yes, fixed: the guard keeps handles that overlap the window on both axes and tests the center of their visible part. | PCM-ISO-020 follow-up | `test-isolation` |
