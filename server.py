@@ -407,6 +407,60 @@ def link_mbps(speed):
     return None if speed >= 4294 else speed
 
 
+VIRTUAL_NIC_PS = "Get-NetAdapter -IncludeHidden | Where-Object Virtual | ForEach-Object Name"
+virtual_nics_state = {"names": set()}
+
+
+def virtual_nics(run=subprocess.run):
+    """Names of Windows' virtual adapters (Hyper-V vEthernet, VPN, WAN miniport), or None if
+    Windows couldn't be asked (PCM-READ-015)."""
+    try:
+        out = run(["powershell", "-NoProfile", "-Command", VIRTUAL_NIC_PS],
+                  capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return {line.strip() for line in out.stdout.splitlines() if line.strip()}
+
+
+def is_virtual_nic(name, virtual):
+    """Hyper-V names its host adapters "vEthernet (...)", which also covers the case where
+    Windows couldn't be asked."""
+    return name in virtual or name.lower().startswith(("vethernet", "vswitch"))
+
+
+def net_rates(prev_io, io, stats, dt, virtual):
+    """Per-adapter rates and the totals shown as "Down now" / "Up now". Traffic of a VM or WSL
+    crosses a virtual adapter and then the physical one, so adding both counted it twice
+    (PCM-READ-015): the totals add only adapters that are up and not virtual."""
+    ifaces, down_total, up_total = [], 0.0, 0.0
+    for name, st in stats.items():
+        if "loopback" in name.lower():
+            continue
+        a, b = prev_io.get(name), io.get(name)
+        down = max(0, (b.bytes_recv - a.bytes_recv) / dt) if a and b else 0
+        up = max(0, (b.bytes_sent - a.bytes_sent) / dt) if a and b else 0
+        virt = is_virtual_nic(name, virtual)
+        if st.isup and not virt:
+            down_total += down
+            up_total += up
+        ifaces.append({"name": name, "up": st.isup, "speed_mbps": link_mbps(st.speed),
+                       "virtual": virt, "down": down, "up_rate": up})
+    ifaces.sort(key=lambda i: (not i["up"], i["name"]))
+    return ifaces, down_total, up_total
+
+
+def virtual_nics_loop():
+    """Adapters come and go (a VPN connects, Hyper-V starts), so ask again every 5 minutes;
+    keep the last answer if Windows can't be asked."""
+    while True:
+        names = virtual_nics()
+        if names is not None:
+            virtual_nics_state["names"] = names
+        time.sleep(300)
+
+
 def cpu_usage(per_core, utility):
     """CPU use as Task Manager shows it (PCM-READ-014): % Processor Utility, which counts
     turbo; psutil's % Processor Time read about 10 points lower on the i9. Falls back to the
@@ -1506,6 +1560,7 @@ def _sampler():
               "threads": psutil.cpu_count(), "host": socket.gethostname()}
     threading.Thread(target=lambda: static.update(battery_name=battery_name()),
                      daemon=True).start()
+    threading.Thread(target=virtual_nics_loop, daemon=True).start()
 
     psutil.cpu_percent(percpu=True)
     temps, temp_t, saved_t = {"gpu": None, "cpu": None, "zone": None}, 0.0, 0.0
@@ -1567,21 +1622,9 @@ def _sampler():
 
         # Network
         io, stats = psutil.net_io_counters(pernic=True), psutil.net_if_stats()
-        dt = max(now - prev_t, 1e-3)
-        ifaces, down_total, up_total = [], 0.0, 0.0
-        for name, st in stats.items():
-            if "loopback" in name.lower():
-                continue
-            a, b = prev_io.get(name), io.get(name)
-            down = max(0, (b.bytes_recv - a.bytes_recv) / dt) if a and b else 0
-            up = max(0, (b.bytes_sent - a.bytes_sent) / dt) if a and b else 0
-            if st.isup:
-                down_total += down
-                up_total += up
-            ifaces.append({"name": name, "up": st.isup, "speed_mbps": link_mbps(st.speed),
-                           "down": down, "up_rate": up})
+        ifaces, down_total, up_total = net_rates(prev_io, io, stats, max(now - prev_t, 1e-3),
+                                                 virtual_nics_state["names"])
         prev_io, prev_t = io, now
-        ifaces.sort(key=lambda i: (not i["up"], i["name"]))
 
         # Memory
         vm = psutil.virtual_memory()

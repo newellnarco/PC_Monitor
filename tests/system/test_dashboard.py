@@ -1381,3 +1381,17 @@ def test_gpu_hot_spot_and_memory_turn_red_where_the_event_starts(open_page):
     assert "--bad" not in big("Hot spot"), big("Hot spot")
     assert "--bad" in big("Memory"), big("Memory")
     assert "null" not in page.inner_text("#net") and "over 4 Gb" in page.inner_text("#net")
+
+
+def test_virtual_adapter_is_labelled_on_the_network_card(open_page):
+    """PCM-READ-015: virtual adapters are left out of Down now / Up now; the row says so."""
+    def change(d):
+        d["net"]["ifaces"] = [{"name": "Ethernet", "up": True, "speed_mbps": 1000, "virtual": False,
+                               "down": 0, "up_rate": 0},
+                              {"name": "vEthernet (Default Switch)", "up": True, "speed_mbps": None,
+                               "virtual": True, "down": 0, "up_rate": 0}]
+    page = open_page(app=True, setup=_now_route(change))
+    page.wait_for_function("document.querySelectorAll('#net tr').length === 2", timeout=10000)
+    rows = page.evaluate("[...document.querySelectorAll('#net tr')].map(r => [r.innerText, r.title])")
+    assert "virtual" not in rows[0][0] and not rows[0][1]
+    assert "virtual" in rows[1][0] and "not added" in rows[1][1]

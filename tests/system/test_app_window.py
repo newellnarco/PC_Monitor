@@ -151,6 +151,20 @@ def _drag(page, box, dx, dy, release=True):
         page.mouse.up()
 
 
+def _handle(page, sel):
+    """Scroll a drag handle to the middle of the window and return its box. Scrolling only "if
+    needed" left a card's resize corner on the window's bottom edge, under the window's own
+    resize grip, so the drag resized nothing (PCM-ISO-020: full PC runs only, where the window
+    was 944 x 616)."""
+    page.locator(sel).evaluate("e => e.scrollIntoView({block: 'center', inline: 'center'})")
+    box = page.locator(sel).bounding_box()
+    hit = page.evaluate("([x, y, s]) => { const e = document.elementFromPoint(x, y); "
+                        "return e === document.querySelector(s) ? 'ok' : (e ? e.id || e.className : 'none'); }",
+                        [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, sel])
+    assert hit == "ok", f"{sel} is covered by {hit!r}, so a drag would miss it"
+    return box
+
+
 def test_real_window_cards_fit_the_screen(page):
     width, avail = page.evaluate("[document.getElementById('board').offsetWidth + 2 * PAD, screen.availWidth]")
     assert width <= avail, f"cards are {width}px wide on a {avail}px screen"
@@ -183,14 +197,14 @@ def test_real_window_resizes_and_cards_move(page):
     try:
         for cid in TEMP_CARDS:            # (2026-11-30) each of the three graph cards
             temps = page.locator(f'[data-card="{cid}"]')
-            page.locator(f'[data-card="{cid}"] .rs').scroll_into_view_if_needed()
+            handle = _handle(page, f'[data-card="{cid}"] .rs')
             before = temps.bounding_box()
             # shrink it, or grow it if it is already at its minimum height (on a short screen)
             dy = 60 if before["height"] <= 241 else -60
-            _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), 0, dy)
+            _drag(page, handle, 0, dy)
             assert temps.bounding_box()["height"] != before["height"], f"{cid} resize did nothing"
         for cid in ("power", "net", "fans"):                 # shrinking is limited by the content
-            _drag(page, page.locator(f'[data-card="{cid}"] .rs').bounding_box(), -200, -200)
+            _drag(page, _handle(page, f'[data-card="{cid}"] .rs'), -200, -200)
         overflow = page.evaluate("""() => [...document.querySelectorAll('[data-card]')].filter(c => c.offsetParent)
             .filter(c => c.scrollWidth > c.clientWidth + 1 || c.scrollHeight > c.clientHeight + 1).map(c => c.dataset.card)""")
         assert overflow == [], f"cards smaller than their content: {overflow}"
@@ -235,5 +249,22 @@ def test_real_window_dropped_card_stays_put(page):
         wait_updates(page)            # two completed 1-second updates after the drop
         end = card.bounding_box()
         assert abs(end["y"] - (start["y"] + 250)) <= 15, f"card snapped back: {start} -> {end}"
+    finally:
+        page.click("#bEdit")
+
+
+def test_real_window_resize_corners_are_reachable_at_the_bottom(page):
+    """PCM-ISO-020 family guard: scrolled all the way down, no card's resize corner sits under
+    the window's own resize grips, so a person can always resize the lowest cards."""
+    page.click("#bEdit")
+    try:
+        page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+        covered = page.evaluate("""() => [...document.querySelectorAll('[data-card]')].filter(c => c.offsetParent)
+            .map(c => [c.dataset.card, c.querySelector('.rs').getBoundingClientRect()])
+            .filter(([, r]) => r.bottom > 0 && r.top < innerHeight)
+            .map(([id, r]) => [id, document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)])
+            .filter(([id, e]) => !e || !e.classList.contains('rs') || e.closest('[data-card]').dataset.card !== id)
+            .map(([id, e]) => id + ' under ' + (e ? e.id || e.className : 'nothing'))""")
+        assert covered == [], covered
     finally:
         page.click("#bEdit")
