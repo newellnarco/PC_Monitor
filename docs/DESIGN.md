@@ -1340,3 +1340,17 @@ its own timer now; if one does again, it needs its own test.
 - **Tests:** 3 unit tests in `tests/unit/test_server_logic.py`, 3 page tests in
   `tests/system/test_dashboard.py` (listed in ledger PCM-READ-013).
 - **Not yet covered:** the plausible findings listed in PCM-READ-013, which need the PC.
+
+### F3/F17/F18 change (2026-12-01): readings matched against the PC (PCM-READ-014)
+- **Motherboard series:** it is only the board's own sensor, read through LibreHardwareMonitor.
+  The ACPI thermal zone is never charted or logged as the board temperature, even before
+  LHM answers. It is still checked for the high-temperature alert. This replaces F18's "no
+  board sensor: ACPI as before". A PC without LHM shows no board line.
+- **CPU usage:** `% Processor Utility` (what Task Manager shows), capped at 100, with the mean
+  of psutil's cores as the fallback. The per-core bars are unchanged.
+- **Per-program memory:** the private working set (Task Manager's Memory column), added up per
+  exe, with the working set as the fallback.
+- **Latency:** the median of 3 connects.
+- **Link speed:** a link that reads 4294 Mb/s (psutil's 32-bit cap) is shown as "up, over 4 Gb".
+- **GPU hot spot and memory junction tiles:** red over 212 °F, where their event starts.
+- **Tests:** listed in ledger PCM-READ-014.

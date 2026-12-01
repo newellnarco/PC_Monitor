@@ -378,7 +378,8 @@ def test_settings_accept_only_a_past_power_supply_change(srv):
 # ---- DESIGN.md F18 (2026-11-30): all three temperature series start together (PCM-READ-008)
 def test_motherboard_reading_never_mixes_sensors(srv):
     pick = srv.pick_board_temp
-    assert pick(acpi=27.9, board=None, board_seen=False) == 27.9     # no board sensor: ACPI as before
+    # PCM-READ-014: never the ACPI zone, even before LHM answers (it put a dip in the line)
+    assert pick(acpi=27.9, board=None, board_seen=False) is None
     assert pick(acpi=27.9, board=38.0, board_seen=False) == 38.0     # the board's own sensor wins
     assert pick(acpi=27.9, board=38.0, board_seen=True) == 38.0
     assert pick(acpi=27.9, board=None, board_seen=True) is None      # board seen before: a gap, not ACPI
@@ -465,3 +466,49 @@ def test_a_control_named_apart_from_its_fan_is_matched_by_sensor_id(srv):
     rows = [dict(f, pct=None) for f in fans]
     srv.gpu_fan_pcts(rows, controls, 71)
     assert [r["pct"] for r in rows] == [71.0, 58.0]
+
+
+# ---- PCM-READ-014: second (isolated) reading-accuracy review
+def test_history_reload_drops_acpi_rows_written_before_lhm_answered(srv, tmp_path):
+    import json as _json
+    import os as _os
+    import time
+    folder = tmp_path / "readings"
+    folder.mkdir()
+    now = time.time()
+    rows = [{"t": now - 30, "cpu_t": None, "gpu_t": 40.0, "board_t": 27.9},   # ACPI, before LHM
+            {"t": now - 20, "cpu_t": 50.0, "gpu_t": 41.0, "board_t": 41.5},
+            # CodeRabbit PR #24: a v2 row is the board's own sensor even with no CPU reading
+            {"v": 2, "t": now - 10, "cpu_t": None, "gpu_t": 41.0, "board_t": 41.6}]
+    name = time.strftime("readings-%Y-%m-%d.jsonl", time.localtime(now))
+    with open(_os.path.join(folder, name), "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(_json.dumps(r) + "\n")
+    got = srv.load_history(str(folder), now, 3600, 1)
+    assert [r[3] for r in got] == [None, 41.5, 41.6]
+
+
+def test_cpu_usage_is_processor_utility_like_task_manager(srv):
+    assert srv.cpu_usage([20.0, 23.4], 31.8) == 31.8
+    assert srv.cpu_usage([20.0, 23.4], 136.9) == 100.0        # turbo: capped, as Task Manager
+    assert srv.cpu_usage([20.0, 24.0], None) == 22.0          # no counter: mean of the cores
+
+
+def test_latency_is_the_median_of_a_few_connects(srv):
+    assert srv.steady_latency([129.0, 6.9, 7.6]) == 7.6
+    assert srv.steady_latency([None, 6.9, 105.1]) == 6.9
+    assert srv.steady_latency([None, None, None]) is None
+
+
+def test_per_program_memory_is_the_private_working_set(srv):
+    # PDH lists one entry per process, several under the same name (seen on the Office PC)
+    private = srv.private_by_name([("claude", 1000.0), ("claude", 700.0), ("claude#1", 81.0),
+                                   ("_Total", 9e9), ("Idle", 8192.0), ("svchost#12", 5.0)])
+    assert private == {"claude": 1781.0, "svchost": 5.0}
+    assert srv.proc_bytes("claude.exe", 3332.0, private) == 1781.0
+    assert srv.proc_bytes("Registry", 50.0, private) == 50.0      # no counter: working set
+
+
+def test_a_link_over_4_gb_is_not_shown_as_4_3_gb(srv):
+    assert srv.link_mbps(4294) is None
+    assert srv.link_mbps(1000) == 1000 and srv.link_mbps(2500) == 2500

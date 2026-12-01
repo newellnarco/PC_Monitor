@@ -1364,3 +1364,20 @@ def test_status_says_readings_stopped_when_they_are_old(open_page):
     page.wait_for_function("document.getElementById('status').textContent.includes('readings stopped')",
                            timeout=10000)
     assert page.get_attribute("#status", "class") == "dead"
+
+
+def test_gpu_hot_spot_and_memory_turn_red_where_the_event_starts(open_page):
+    """PCM-READ-014: they turned red at the core limit (176 °F) with no event until 212 °F."""
+    def change(d):
+        d["gpu"] = {"name": "NVIDIA GeForce RTX 3090 Ti", "temp": 50, "util": 5, "fan_pct": 30,
+                    "mem_used": 2048, "mem_total": 24576, "power": 100, "clock": 1000}
+        d["extra_temps"] = [{"name": "GPU Hot Spot", "hw": "nvidia", "value": 90},           # 194 °F
+                            {"name": "GPU Memory Junction", "hw": "nvidia", "value": 101}]   # 213.8 °F
+        d["net"]["ifaces"] = [{"name": "vEthernet (Default Switch)", "up": True, "speed_mbps": None,
+                               "down": 0, "up_rate": 0}]
+    page = open_page(app=True, setup=_now_route(change))
+    page.wait_for_function("document.querySelectorAll('#gpu .stats').length === 2", timeout=10000)
+    big = lambda lbl: page.evaluate(f"[...document.querySelectorAll('#gpu .stat')].find(e => /{lbl}/.test(e.textContent)).querySelector('.big').outerHTML")
+    assert "--bad" not in big("Hot spot"), big("Hot spot")
+    assert "--bad" in big("Memory"), big("Memory")
+    assert "null" not in page.inner_text("#net") and "over 4 Gb" in page.inner_text("#net")

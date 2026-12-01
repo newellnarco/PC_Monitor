@@ -185,7 +185,8 @@ def test_history_rows_start_with_every_sensor(tmp_path):
     res = _run_child(tmp_path, LATE_LHM)
     rows = res["rows"]
     assert res["early"] == 0, "history rows were added before LibreHardwareMonitor answered"
-    assert res["early_zone"] == 27.0, "before the board sensor is seen, the ACPI zone is used"
+    # PCM-READ-014: the ACPI zone (27.9 °C frozen on the Office PC) is never shown as the board
+    assert res["early_zone"] is None, "the ACPI zone was shown as the motherboard temperature"
     first = rows[0]
     assert first[1] == 45.0 and first[2] == 55.0 and first[3] == 38.0, f"first row is missing a sensor: {first}"
     # after LibreHardwareMonitor drops out, the board series shows a gap, never the ACPI zone
