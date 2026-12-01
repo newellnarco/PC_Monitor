@@ -512,3 +512,81 @@ def test_per_program_memory_is_the_private_working_set(srv):
 def test_a_link_over_4_gb_is_not_shown_as_4_3_gb(srv):
     assert srv.link_mbps(4294) is None
     assert srv.link_mbps(1000) == 1000 and srv.link_mbps(2500) == 2500
+
+
+def _nic(recv, sent):
+    from types import SimpleNamespace
+    return SimpleNamespace(bytes_recv=recv, bytes_sent=sent)
+
+
+def _st(up, speed=1000):
+    from types import SimpleNamespace
+    return SimpleNamespace(isup=up, speed=speed)
+
+
+def test_vm_traffic_is_not_counted_twice(srv):
+    """PCM-READ-015: a WSL/VM download crosses vEthernet and then Ethernet; the totals added
+    both. Live on the Office PC: Ethernet and "vEthernet (Default Switch)" are both up."""
+    prev = {"Ethernet": _nic(0, 0), "vEthernet (Default Switch)": _nic(0, 0),
+            "OpenVPN TAP": _nic(0, 0), "Loopback Pseudo-Interface 1": _nic(0, 0)}
+    now = {"Ethernet": _nic(10_000, 2_000), "vEthernet (Default Switch)": _nic(9_000, 1_500),
+           "OpenVPN TAP": _nic(4_000, 400), "Loopback Pseudo-Interface 1": _nic(5e6, 5e6)}
+    stats = {k: _st(True, 4294 if "vEthernet" in k else 1000) for k in now}
+    ifaces, down, up = srv.net_rates(prev, now, stats, 1.0, {"OpenVPN TAP"})
+    assert (down, up) == (10_000, 2_000)                 # the physical adapter only
+    rows = {i["name"]: i for i in ifaces}
+    assert rows["vEthernet (Default Switch)"]["virtual"] and rows["OpenVPN TAP"]["virtual"]
+    assert not rows["Ethernet"]["virtual"] and "Loopback Pseudo-Interface 1" not in rows
+    assert rows["vEthernet (Default Switch)"]["down"] == 9_000   # still shown on its own row
+
+
+def test_down_adapters_are_not_counted_and_sort_last(srv):
+    prev = {"Ethernet": _nic(0, 0), "Wi-Fi": _nic(0, 0)}
+    now = {"Ethernet": _nic(1_000, 100), "Wi-Fi": _nic(500, 50)}
+    ifaces, down, up = srv.net_rates(prev, now, {"Ethernet": _st(True), "Wi-Fi": _st(False)}, 2.0, set())
+    assert (down, up) == (500, 50) and [i["name"] for i in ifaces] == ["Ethernet", "Wi-Fi"]
+
+
+def test_virtual_adapters_come_from_windows_and_failures_say_none(srv):
+    from types import SimpleNamespace
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append(cmd)
+        seen.append(kw)
+        return SimpleNamespace(returncode=0, stdout="vEthernet (FSE HostVnic)\r\nVPN-é\r\n\r\n", stderr="")
+    names, err = srv.virtual_nics(run)
+    assert names == {"vEthernet (FSE HostVnic)", "VPN-é"} and err is None
+    assert "Get-NetAdapter" in seen[0][-1] and "Set-" not in seen[0][-1]      # read only
+    assert "UTF8" in seen[0][-1] and seen[1]["encoding"] == "utf-8"          # accents match psutil
+    names, err = srv.virtual_nics(lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="denied"))
+    assert names is None and "denied" in err
+
+    def boom(*a, **k):
+        raise OSError("no powershell")
+    assert srv.virtual_nics(boom) == (None, "OSError: no powershell")
+    assert srv.is_virtual_nic("vEthernet (WSL)", set())          # named rule if Windows can't say
+
+
+def test_virtual_adapter_refresh_keeps_the_last_list_and_logs_changes_once(srv, caplog):
+    """CodeRabbit PR #25: a failed refresh keeps the last good list; failure and recovery are
+    each logged once, not on every retry."""
+    import logging
+    from types import SimpleNamespace
+    good = lambda *a, **k: SimpleNamespace(returncode=0, stdout="vEthernet (X)\n", stderr="")
+    bad = lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="denied")
+    srv._last_err.pop("virtual adapters", None)
+    with caplog.at_level(logging.INFO):
+        assert srv.refresh_virtual_nics(good) is None
+        srv.refresh_virtual_nics(bad)
+        srv.refresh_virtual_nics(bad)
+        assert srv.virtual_nics_state["names"] == {"vEthernet (X)"}
+        srv.refresh_virtual_nics(good)
+    text = caplog.text
+    assert text.count("virtual adapters failed") == 1 and text.count("recovered") == 1
+
+
+def test_virtual_adapter_loop_is_not_started_by_the_sampler(srv):
+    """CodeRabbit PR #25: the sampler restarts after a crash; a worker it started would pile up."""
+    import inspect
+    assert "virtual_nics_loop" not in inspect.getsource(srv._sampler)

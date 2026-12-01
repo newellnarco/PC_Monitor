@@ -407,6 +407,76 @@ def link_mbps(speed):
     return None if speed >= 4294 else speed
 
 
+VIRTUAL_NIC_PS = ("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+                  "Get-NetAdapter -IncludeHidden | Where-Object Virtual | ForEach-Object Name")
+virtual_nics_state = {"names": set()}
+
+
+def virtual_nics(run=subprocess.run):
+    """Names of Windows' virtual adapters (Hyper-V vEthernet, VPN, WAN miniport) and None, or
+    None and why Windows couldn't be asked (PCM-READ-015). UTF-8 both ways, so a name with an
+    accent matches psutil's (CodeRabbit PR #25)."""
+    try:
+        out = run(["powershell", "-NoProfile", "-Command", VIRTUAL_NIC_PS],
+                  capture_output=True, encoding="utf-8", errors="replace", timeout=20,
+                  creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, f"{type(e).__name__}: {e}"
+    if out.returncode != 0:
+        return None, f"Get-NetAdapter exited {out.returncode}: {(out.stderr or '').strip()[:200]}"
+    return {line.strip() for line in (out.stdout or "").splitlines() if line.strip()}, None
+
+
+def is_virtual_nic(name, virtual):
+    """Hyper-V names its host adapters "vEthernet (...)", which also covers the case where
+    Windows couldn't be asked."""
+    return name in virtual or name.lower().startswith(("vethernet", "vswitch"))
+
+
+def net_rates(prev_io, io, stats, dt, virtual):
+    """Per-adapter rates and the totals shown as "Down now" / "Up now". Traffic of a VM or WSL
+    crosses a virtual adapter and then the physical one, so adding both counted it twice
+    (PCM-READ-015): the totals add only adapters that are up and not virtual."""
+    ifaces, down_total, up_total = [], 0.0, 0.0
+    for name, st in stats.items():
+        if "loopback" in name.lower():
+            continue
+        a, b = prev_io.get(name), io.get(name)
+        down = max(0, (b.bytes_recv - a.bytes_recv) / dt) if a and b else 0
+        up = max(0, (b.bytes_sent - a.bytes_sent) / dt) if a and b else 0
+        virt = is_virtual_nic(name, virtual)
+        if st.isup and not virt:
+            down_total += down
+            up_total += up
+        ifaces.append({"name": name, "up": st.isup, "speed_mbps": link_mbps(st.speed),
+                       "virtual": virt, "down": down, "up_rate": up})
+    ifaces.sort(key=lambda i: (not i["up"], i["name"]))
+    return ifaces, down_total, up_total
+
+
+def refresh_virtual_nics(run=subprocess.run):
+    """One refresh: keep the last good answer if Windows can't be asked, log the failure once
+    and the recovery once (CodeRabbit PR #25)."""
+    names, err = virtual_nics(run)
+    if names is not None:
+        virtual_nics_state["names"] = names
+        if virtual_nics_state.get("err"):
+            log.info("virtual adapter list: recovered")
+            _last_err.pop("virtual adapters", None)   # the next failure is logged again
+    else:
+        log_failure("virtual adapters", OSError(err))
+    virtual_nics_state["err"] = err
+    return err
+
+
+def virtual_nics_loop():
+    """Adapters come and go (a VPN connects, Hyper-V starts), so ask again every 5 minutes.
+    Started once with the other loops, not by the sampler, which restarts after a crash."""
+    while True:
+        refresh_virtual_nics()
+        time.sleep(300)
+
+
 def cpu_usage(per_core, utility):
     """CPU use as Task Manager shows it (PCM-READ-014): % Processor Utility, which counts
     turbo; psutil's % Processor Time read about 10 points lower on the i9. Falls back to the
@@ -1567,21 +1637,9 @@ def _sampler():
 
         # Network
         io, stats = psutil.net_io_counters(pernic=True), psutil.net_if_stats()
-        dt = max(now - prev_t, 1e-3)
-        ifaces, down_total, up_total = [], 0.0, 0.0
-        for name, st in stats.items():
-            if "loopback" in name.lower():
-                continue
-            a, b = prev_io.get(name), io.get(name)
-            down = max(0, (b.bytes_recv - a.bytes_recv) / dt) if a and b else 0
-            up = max(0, (b.bytes_sent - a.bytes_sent) / dt) if a and b else 0
-            if st.isup:
-                down_total += down
-                up_total += up
-            ifaces.append({"name": name, "up": st.isup, "speed_mbps": link_mbps(st.speed),
-                           "down": down, "up_rate": up})
+        ifaces, down_total, up_total = net_rates(prev_io, io, stats, max(now - prev_t, 1e-3),
+                                                 virtual_nics_state["names"])
         prev_io, prev_t = io, now
-        ifaces.sort(key=lambda i: (not i["up"], i["name"]))
 
         # Memory
         vm = psutil.virtual_memory()
@@ -1971,7 +2029,7 @@ if __name__ == "__main__":
     for sig in ("SIGTERM", "SIGBREAK"):
         if hasattr(signal, sig):
             signal.signal(getattr(signal, sig), _stop_cleanly)
-    for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, events_loop, speed_loop, ups_loop, board_loop,
+    for fn in (gpu_loop, internet_loop, lhm_loop, mem_loop, virtual_nics_loop, events_loop, speed_loop, ups_loop, board_loop,
                sampler):
         threading.Thread(target=fn, daemon=True).start()
     print(f"PC monitor running at http://{HOST}:{PORT}  (Ctrl+C to stop)")

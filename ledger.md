@@ -2378,3 +2378,55 @@ the branch is cut.
 | [Use shared temperature ranges for the GPU sensors](https://github.com/newellnarco/PC_Monitor/pull/24#discussion_r4748198214) | Not done here. The fix only moves the red point of the two tiles to where their existing event starts (212 °F). Adding new owner-editable ranges and a yellow level is a new feature the owner hasn't asked for. The tiles and the event now agree, and that was the defect. | PCM-READ-014 | `sensor-sanity` |
 | [Report failed private-working-set queries](https://github.com/newellnarco/PC_Monitor/pull/24#discussion_r4748198220) | Yes, fixed: `Pdh.array` returns None on failure; `mem_loop` logs it once through `log_failure` and publishes `procs_source` ("private" or "working_set"). | PCM-READ-014 follow-up | `read-status` |
 | [Identify motherboard readings by provenance, not CPU availability](https://github.com/newellnarco/PC_Monitor/pull/24#discussion_r4748198229) | Yes, fixed: readings rows now carry `"v": 2`; for v2 rows `board_t` is always the board's own sensor and is kept even with no CPU reading; only older rows use the no-CPU rule. Test `test_history_reload_drops_acpi_rows_written_before_lhm_answered` extended (mutation-checked: the old rule drops the v2 board reading). | PCM-READ-014 follow-up | `read-status` |
+
+## 2026-12-01: PCM-ISO-020 — window-resize test missed the card's corner in full runs (follows the note above)
+- **Family:** `test-isolation`
+- **Discovered:** 2026-12-01, the pre-existing full-run failure of
+  `test_real_window_resizes_and_cards_move` ("temp_board resize did nothing"). A diagnostic
+  full run on the Office PC printed the window and the drag.
+- **Symptom:** in a full run the app window was 944 × 616 CSS px. After
+  `scroll_into_view_if_needed()` the Motherboard card's resize corner sat at the window's bottom
+  edge (handle y 600–616 of 616). `document.elementFromPoint` at the handle's center was a
+  window resize `grip`, and the handle got no pointer events at all. The GPU and CPU cards,
+  higher up, resized normally.
+- **Root cause:** the test scrolled only as far as needed, so the handle ended up on the window
+  edge, under the window's own fixed resize grips (z-index above cards). Run alone, the
+  handle wasn't on the edge. Scrolled all the way down, the corner sits clear of the grips, so a
+  person can still resize the card; this was the test, not the page.
+- **Fix:** `_handle()` scrolls each handle to the middle of the window and fails with the name
+  of whatever covers it before dragging, so a covered handle can't read as "resize did nothing".
+- **Prevention:** `_handle()` in every resize drag of `test_real_window_resizes_and_cards_move`;
+  new family guard `test_real_window_resize_corners_are_reachable_at_the_bottom` (scrolled to the
+  bottom in Edit mode, no visible card's resize corner is under a grip). Checked with a full
+  Office PC run.
+- **Lesson:** when a drag "does nothing", check what is under the pointer before blaming the
+  handler. Fixed overlays (window grips, menu bar) sit on the window edges, so test drags start
+  from the middle of the window.
+
+## 2026-12-01: PCM-READ-015 — VM and WSL traffic counted twice in Down now / Up now
+- **Family:** `read-status`
+- **Discovered:** 2026-12-01, follow-up to the PCM-READ-014 review. Live on the Office PC:
+  psutil sees `Ethernet` (Realtek 2.5GbE) and `vEthernet (Default Switch)` up. Both Hyper-V
+  switches (Default Switch, FSE Switch) are Internal, so a VM's or WSL's traffic crosses the
+  vEthernet adapter and then Ethernet (NAT) to reach the internet.
+- **Symptom:** "Down now" / "Up now" added every adapter that was up, so a VM/WSL download was
+  counted on vEthernet and again on Ethernet, about twice its real rate.
+- **Root cause:** the totals didn't know which adapters are virtual.
+- **Fix:** `net_rates()` adds only adapters that are up and not virtual. `virtual_nics()` asks
+  Windows (`Get-NetAdapter -IncludeHidden | Where-Object Virtual`, read only) at start and every
+  5 minutes; names starting "vEthernet" or "vSwitch" count as virtual even if Windows can't be
+  asked. Each adapter row gets `virtual`, and the Network card shows "· virtual" with a tooltip
+  saying it isn't added to the totals.
+- **Prevention:** `test_vm_traffic_is_not_counted_twice` (mutation-checked: counting virtual
+  adapters again fails it), `test_down_adapters_are_not_counted_and_sort_last`,
+  `test_virtual_adapters_come_from_windows_and_failures_say_none`,
+  `test_virtual_adapter_is_labelled_on_the_network_card`.
+- **Lesson:** a total over several sources must ask whether the sources overlap.
+
+## 2026-12-01: CodeRabbit findings index for PR #25
+| CodeRabbit finding (PR #25) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Non-ASCII virtual adapter names can escape the virtual check](https://github.com/newellnarco/PC_Monitor/pull/25#discussion_r4748943247) | Yes, fixed: PowerShell writes UTF-8 and Python reads UTF-8 (`errors="replace"`, so a bad byte can't end the loop). Test checks both and an accented name (mutation-checked). | PCM-READ-015 follow-up | `read-status` |
+| [Record discovery failures and recovery](https://github.com/newellnarco/PC_Monitor/pull/25#discussion_r4748943253) | Yes, fixed: `virtual_nics` returns the reason; `refresh_virtual_nics` keeps the last good list, logs the failure once through `log_failure` and the recovery once. `test_virtual_adapter_refresh_keeps_the_last_list_and_logs_changes_once` (mutation-checked). | PCM-READ-015 follow-up | `read-status` |
+| [Start the discovery worker outside the sampler retry scope](https://github.com/newellnarco/PC_Monitor/pull/25#discussion_r4748943258) | Yes, fixed: `virtual_nics_loop` starts once with the other loops; `test_virtual_adapter_loop_is_not_started_by_the_sampler`. | PCM-READ-015 follow-up | `read-status` |
+| [The bottom resize-handle guard can fail on a handle that nothing covers](https://github.com/newellnarco/PC_Monitor/pull/25#discussion_r4748943265) | Yes, fixed: the guard keeps handles that overlap the window on both axes and tests the center of their visible part. | PCM-ISO-020 follow-up | `test-isolation` |
