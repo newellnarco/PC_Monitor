@@ -2187,3 +2187,23 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-GPU-023 | GPU fan changes never reached the fans |
+
+## 2026-12-01: PCM-GPU-024 — the watchdog kept undoing GPU Tweak II's fan speed
+- **Family:** `gpu-controls`
+- **Discovered:** 2026-12-01, the person: "now your gpu fans don't work and neighter do the asus gpu tweak". GPU Tweak II was set to Manual 53 % / 52 %, and the fans stayed at 0 RPM.
+- **Symptom:** any manual GPU fan speed set by another program was put back on driver auto within a minute.
+- **Root cause:** `watchdog_due` treated a missing or unreadable heartbeat as "PC Monitor stopped while driving the fans". The installed helper had no fan loop running (PCM-GPU-023), so there was never a heartbeat, and the elevated watchdog put every manual speed back on auto, every minute. A stale heartbeat from a loop that had already handed the fans back did the same.
+- **Fix:** the watchdog acts only on a heartbeat whose loop left the fans manual (`"manual": true`) and then went stale. It hands them back once and marks the heartbeat `"manual": false`. The loop writes that mark itself whenever it returns the fans to auto. The watchdog never acts while GPU Tweak II runs or that can't be checked. On the Office PC, the person approved turning off the installed "PC Monitor GPU watchdog" task until the fixed helper is installed.
+- **Prevention:** `test_watchdog_rules` (no heartbeat or a handed-back one is never due), `test_the_watchdog_never_takes_the_fans_from_another_program` (4 cases), `test_the_watchdog_hands_back_once_then_leaves_a_later_manual_speed_alone`, `test_the_loop_marks_the_fans_handed_back_when_it_returns_them_to_auto`. Mutation-checked.
+- **Lesson:** a safety fallback that resets something must prove the thing is its own to reset. "I have no record" means "not mine", not "reset it".
+
+| Id | Entry |
+|---|---|
+| PCM-GPU-024 | The watchdog kept undoing GPU Tweak II's fan speed |
+
+## 2026-12-01: CodeRabbit findings index for PR #20
+All four findings were valid and fixed in this PR (family `gpu-controls` unless noted):
+- [gpu_helper.py:135](https://github.com/newellnarco/PC_Monitor/pull/20#discussion_r4747384567): with GPU Tweak II running, the heat override still wrote 100 %. Fixed: the reader returns `SUSPENDED` (GPU Tweak II running or not checkable) and the loop then makes no writes at all, handing its own manual fans back once. Test `test_a_suspended_loop_writes_nothing_even_when_the_gpu_is_hot`.
+- [gpu_helper.py:152](https://github.com/newellnarco/PC_Monitor/pull/20#discussion_r4747384586) (`read-status`): a failed temperature read ran the fans at 100 % with no reason shown. Fixed: `smi_temp` keeps `temp.error`, the loop publishes `temp_error`, and the card says "Fans at 100 %: could not read the GPU temperature (...)". Test `test_a_failed_temperature_read_is_published_with_the_full_speed_fail_safe`.
+- [gpu_setup.ps1:79](https://github.com/newellnarco/PC_Monitor/pull/20#discussion_r4747384592): the fan task was stopped after the private Python was replaced, so setup could fail half-way. Fixed: all three tasks are turned off and stopped before any file is copied, turned back on in `finally`, and the fan loop is started last. Test `test_setup_stops_every_task_using_the_private_python_before_replacing_it`.
+- [index.html:906](https://github.com/newellnarco/PC_Monitor/pull/20#discussion_r4747384600): with the fan task missing, the card said to click "Update GPU controls" but showed no button. Fixed: `setup_needed` from the service drives both the message and the button. Tests `test_setup_is_offered_exactly_when_the_card_says_to_update` and `test_a_missing_fan_task_offers_the_update_and_fan_problems_are_shown`.

@@ -136,8 +136,11 @@ def test_watchdog_rules():
     assert not watchdog_due({"t": now - 60}, now, coolers_manual=False)
     assert not watchdog_due({"t": now - 5}, now, coolers_manual=True)
     assert watchdog_due({"t": now - 16}, now, coolers_manual=True)
-    assert watchdog_due(None, now, coolers_manual=True)
-    assert watchdog_due({"t": "x"}, now, coolers_manual=True)
+    assert watchdog_due({"t": now - 16, "manual": True}, now, coolers_manual=True)
+    # PCM-GPU-024: fans PC Monitor never drove, or already handed back, are someone else's
+    assert not watchdog_due(None, now, coolers_manual=True)
+    assert not watchdog_due({"t": "x"}, now, coolers_manual=True)
+    assert not watchdog_due({"t": now - 600, "manual": False}, now, coolers_manual=True)
 
 
 def test_helper_watchdog_restores_auto_only_when_the_server_stopped(tmp_path):
@@ -146,11 +149,48 @@ def test_helper_watchdog_restores_auto_only_when_the_server_stopped(tmp_path):
     api = FakeNvapi()
     api.levels.append(60)                               # fans manual
     beat.write_text(json.dumps({"t": 1000.0}))
-    assert not gpu_helper.watchdog(lambda: api, str(beat), now=1010.0)
+    assert not gpu_helper.watchdog(lambda: api, str(beat), now=1010.0, run=Sys())
     assert api.levels == [60]
-    assert gpu_helper.watchdog(lambda: api, str(beat), now=1020.0)
+    assert gpu_helper.watchdog(lambda: api, str(beat), now=1020.0, run=Sys())
     assert api.levels == [60, None]
-    assert not gpu_helper.watchdog(lambda: api, str(beat), now=5000.0)   # already auto
+    assert not gpu_helper.watchdog(lambda: api, str(beat), now=5000.0, run=Sys())   # already auto
+
+
+@pytest.mark.parametrize("case", ["no heartbeat", "handed back", "gpu tweak", "tweak unknown"])
+def test_the_watchdog_never_takes_the_fans_from_another_program(tmp_path, case):
+    """PCM-GPU-024: with no fan loop running, the watchdog put GPU Tweak II's manual fan speed
+    back on driver auto every minute. It may only undo a manual speed PC Monitor left."""
+    import gpu_helper
+    beat = tmp_path / "fan_heartbeat.json"
+    if case != "no heartbeat":
+        beat.write_text(json.dumps({"t": 1000.0, "manual": case != "handed back"}))
+    sys = {"gpu tweak": Sys(running=("GPUTweakII.exe",)), "tweak unknown": Sys(rc=1)}.get(case, Sys())
+    api = FakeNvapi()
+    api.levels.append(53)                               # GPU Tweak II's manual 53 %
+    for t in (5000.0, 5060.0):
+        assert not gpu_helper.watchdog(lambda: api, str(beat), now=t, run=sys)
+    assert api.levels == [53]
+
+
+def test_the_watchdog_hands_back_once_then_leaves_a_later_manual_speed_alone(tmp_path):
+    import gpu_helper
+    beat = tmp_path / "fan_heartbeat.json"
+    beat.write_text(json.dumps({"t": 1000.0, "manual": True}))
+    api = FakeNvapi()
+    api.levels.append(60)
+    assert gpu_helper.watchdog(lambda: api, str(beat), now=1100.0, run=Sys())
+    api.levels.append(53)                               # the person then sets a speed elsewhere
+    assert not gpu_helper.watchdog(lambda: api, str(beat), now=1200.0, run=Sys())
+    assert api.levels == [60, None, 53]
+
+
+def test_the_loop_marks_the_fans_handed_back_when_it_returns_them_to_auto(make, tmp_path):
+    loop, api = make({"mode": "fixed", "pct": 70}, [50, 50])
+    loop.step()
+    assert json.load(open(tmp_path / "fan_heartbeat.json"))["manual"] is True
+    loop.setting = lambda: {"mode": "auto"}
+    loop.step()
+    assert json.load(open(tmp_path / "fan_heartbeat.json"))["manual"] is False
 
 
 # ---- PCM-GPU-023: the loop runs in the elevated helper and publishes its state
@@ -209,7 +249,36 @@ def test_the_helper_leaves_the_fans_to_the_driver_without_a_valid_choice(reader,
 
 @pytest.mark.parametrize("sys", [Sys(running=("GPUTweakII.exe",)), Sys(rc=1)])
 def test_the_helper_leaves_the_fans_alone_while_gpu_tweak_runs_or_cant_be_checked(reader, sys):
-    assert reader({"preset": "performance"}, sys=sys)() is None
+    assert reader({"preset": "performance"}, sys=sys)() == gpu_helper.SUSPENDED
+
+
+@pytest.mark.parametrize("start_manual", [False, True])
+def test_a_suspended_loop_writes_nothing_even_when_the_gpu_is_hot(make, start_manual):
+    """CodeRabbit PR #20: while GPU Tweak II owns the fans (or that can't be checked) the
+    heat override must not write 100 % every pass; fans we left manual go back to auto once."""
+    api = FakeNvapi(start_manual=start_manual)
+    loop, _ = make(gpu_helper.SUSPENDED, [85, 90, 95], api)
+    assert [loop.step() for _ in range(3)] == [None, None, None]
+    assert api.levels == ([None] if start_manual else [])
+    assert loop.state["mode"] == "suspended" and not loop.state["hot"]
+
+
+def test_a_failed_temperature_read_is_published_with_the_full_speed_fail_safe(tmp_path):
+    """CodeRabbit PR #20 (read-status): the loop runs the fans at 100 % without a reading and
+    the state says why; the note clears once a read works."""
+    sys, now = Sys(temp="bad"), [0.0]
+    temp = gpu_helper.smi_temp(run=sys, clock=lambda: now[0])
+    state = tmp_path / "fan_state.json"
+    loop = FanLoop(lambda: FakeNvapi(), lambda: {"mode": "fixed", "pct": 50}, temp,
+                   str(tmp_path / "hb.json"), sleep=lambda s: None, state_file=str(state))
+    loop.run_once()
+    got = json.load(open(state))
+    assert got["pct"] == 100 and got["error"] is None
+    assert got["temp_error"].startswith("could not read the GPU temperature (ValueError")
+    now[0], sys.temp = 5.0, "60"
+    loop.run_once()
+    got = json.load(open(state))
+    assert (got["pct"], got["temp_error"]) == (50, None)
 
 
 def test_gpu_tweak_is_checked_every_10_seconds_not_every_pass(reader):
@@ -228,3 +297,4 @@ def test_the_helper_reads_the_gpu_temperature_at_most_every_2_seconds():
     now[0] = 2.0
     sys.temp = "bad"
     assert temp() is None                      # a failed read gives no temperature
+    assert "could not read the GPU temperature" in temp.error

@@ -1279,3 +1279,32 @@ fresh helper state, explains a stale one and starts the task at most once a minu
 never writes to the fans), system `test_dashboard.py` (Update button when the helper is not
 current), Windows `test_gpu_windows.py` (setup registers the fans task). Checked on the Office
 PC after the one approval: fixed 100 % spins the fans up, auto returns them to the driver.
+
+*Changes 2026-12-01 (PCM-GPU-024 and the CodeRabbit review of PR #20).*
+- **The watchdog only undoes what PC Monitor did.** The heartbeat now says whether the loop
+  left the fans manual (`"manual": true`) or handed them back (`false`). The watchdog puts the
+  fans back on driver auto only when a heartbeat says manual and has gone stale. It does that
+  once, then marks the heartbeat handed back. No heartbeat means PC Monitor never drove the
+  fans. The watchdog never acts while GPU Tweak II runs or that can't be checked. Before this,
+  a missing heartbeat reset GPU Tweak II's manual speed every minute.
+- **Paused while GPU Tweak II controls the fans.** The loop's setting is `suspended` while GPU
+  Tweak II runs or can't be checked. The loop then writes nothing, not even the heat override.
+  If it left the fans manual, it hands them back once. The card says "Paused while GPU Tweak II
+  controls the fans".
+- **A failed temperature read is shown.** The fans still go to 100 %. The state also carries
+  `temp_error`, and the card says "Fans at 100 %: could not read the GPU temperature (...)".
+- **Setup stops the tasks first.** All three tasks are turned off and stopped before the
+  private Python is replaced. They are turned back on afterwards, even if setup fails, and the
+  fan loop is started last.
+- **`setup_needed`.** The service sets it when the helper is installed but either out of date
+  or missing its fan task (or the task can't be listed). The fan message and the "Update GPU
+  controls" button both follow it.
+
+Tests: unit `test_setup_stops_every_task_using_the_private_python_before_replacing_it`;
+integration `test_watchdog_rules`, `test_the_watchdog_never_takes_the_fans_from_another_program`,
+`test_the_watchdog_hands_back_once_then_leaves_a_later_manual_speed_alone`,
+`test_the_loop_marks_the_fans_handed_back_when_it_returns_them_to_auto`,
+`test_a_suspended_loop_writes_nothing_even_when_the_gpu_is_hot`,
+`test_a_failed_temperature_read_is_published_with_the_full_speed_fail_safe`,
+`test_setup_is_offered_exactly_when_the_card_says_to_update`; system
+`test_a_missing_fan_task_offers_the_update_and_fan_problems_are_shown`.

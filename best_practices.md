@@ -3687,3 +3687,10 @@ change what it checks (`edited`, `ready_for_review`).
   (`test_the_server_never_writes_to_the_fans`).
 - A change to the helper files needs the installed copy updated: the card's "Update GPU
   controls" appears when `helper_current` is false. Each scheduled task's Python starts with `$py`.
+
+### `gpu-controls` (addition, 2026-12-01, PCM-GPU-024)
+- A fallback that resets hardware (a watchdog that puts fans back on auto) must prove that the
+  state it resets is PC Monitor's own. A missing or unreadable record means "not ours": leave
+  it alone. After resetting once, mark the record so the next run doesn't reset it again.
+- While another program owns a control (GPU Tweak II), or that can't be checked, PC Monitor
+  makes no writes to it at all, including safety overrides.

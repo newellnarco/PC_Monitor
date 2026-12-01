@@ -1360,6 +1360,38 @@ def test_an_out_of_date_helper_offers_the_update(open_page):
     page.wait_for_selector('#gpresets [data-preset="gaming"]', timeout=15000)
     assert not page.is_visible("#gSetup")
 
+def test_a_missing_fan_task_offers_the_update_and_fan_problems_are_shown(open_page):
+    """CodeRabbit PR #20: with the helper current but its fan task missing, the card says to
+    click Update GPU controls, so that button must be there (setup_needed). A failed
+    temperature read and a pause for GPU Tweak II are said, not hidden behind 100 %."""
+    posts = []
+    fans = {"mode": "auto", "pct": None, "hot": False, "coolers": [], "temp_error": None,
+            "error": "needs the updated GPU helper: click Update GPU controls and approve the Windows prompt"}
+    page = open_page(setup=_gpu_routes(dict(GPU_READY, helper_current=True, setup_needed=True,
+                                            fans=fans), posts))
+    page.wait_for_selector("#gSetup:visible", timeout=15000)
+    assert page.text_content("#gSetup") == "Update GPU controls"
+    _post_gpu(page, lambda: page.click("#gSetup"))
+    assert posts[-1] == ("gpu/setup", {})
+    page.context.close()
+    fans = {"mode": "fixed", "pct": 100, "hot": False, "error": None,
+            "coolers": [{"id": 1, "level": 100, "rpm": 2900, "manual": True}],
+            "temp_error": "could not read the GPU temperature (ValueError: nvidia-smi exited with 9)"}
+    page = open_page(setup=_gpu_routes(dict(GPU_READY, helper_current=True, setup_needed=False,
+                                            fans=fans), posts))
+    page.wait_for_function("document.querySelector('#gfans').textContent.includes('temperature')",
+                           timeout=15000)
+    assert page.text_content("#gfans").startswith("Fans at 100 %: could not read the GPU temperature")
+    assert not page.is_visible("#gSetup")
+    page.context.close()
+    fans = {"mode": "suspended", "pct": None, "hot": False, "error": None, "coolers": [],
+            "temp_error": None}
+    page = open_page(setup=_gpu_routes(dict(GPU_READY, helper_current=True, fans=fans), posts))
+    page.wait_for_function("document.querySelector('#gfans').textContent.includes('Paused')",
+                           timeout=15000)
+    assert "GPU Tweak II" in page.text_content("#gfans")
+
+
 def test_a_card_that_grows_between_updates_never_overlaps_the_next(server, browser, restore_settings):
     """PCM-LAYOUT-013: content that arrives on its own timer (the GPU controls load every 5 s,
     not with the 1 s update) must re-run the layout, or a manual layout shows the grown card

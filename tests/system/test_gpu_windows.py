@@ -250,5 +250,5 @@ def test_setup_registers_the_elevated_fan_loop_with_no_time_limit():
     out = _ps(block + "\n$fSet.ExecutionTimeLimit; $fSet.MultipleInstances; $fSet.RestartCount")
     assert out.split() == ["PT0S", "IgnoreNew", "3"], out
     assert "'{0} \"{1}\" fans'" in s and "Register-ScheduledTask -TaskName 'PC Monitor GPU fans'" in s
-    assert s.index("Stop-ScheduledTask -TaskName 'PC Monitor GPU fans'") < \
+    assert s.index("Stop-ScheduledTask -TaskName $t") < s.index("Copy-PrivatePython $src $runtime") < \
         s.index("Start-ScheduledTask -TaskName 'PC Monitor GPU fans'")

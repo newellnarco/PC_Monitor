@@ -140,6 +140,23 @@ def _setup_script():
     return (pathlib.Path(__file__).resolve().parents[2] / "gpu_setup.ps1").read_text(encoding="utf-8")
 
 
+def test_setup_stops_every_task_using_the_private_python_before_replacing_it():
+    """CodeRabbit PR #20: Windows won't delete a running pythonw.exe, so the fan loop (and the
+    other tasks on the private Python copy) must be turned off and stopped before
+    Copy-PrivatePython, turned back on afterwards, and the loop started only at the end."""
+    s = _setup_script()
+    copy = s.index("Copy-PrivatePython $src $runtime")
+    assert "$runtimeTasks = 'PC Monitor GPU fans', 'PC Monitor GPU watchdog', 'PC Monitor GPU'" in s
+    assert s.index("Disable-ScheduledTask -TaskName $t") < copy
+    assert s.index("Stop-ScheduledTask -TaskName $t") < copy
+    assert s.index("Disable-ScheduledTask") < s.index("try {")          # before any file is copied
+    fin = s.index("} finally {")
+    assert fin < s.index("Enable-ScheduledTask -TaskName $t")
+    assert s.rindex("Register-ScheduledTask -TaskName 'PC Monitor GPU fans'") < \
+        s.index("Start-ScheduledTask -TaskName 'PC Monitor GPU fans'")
+    assert s.count("Start-ScheduledTask") == 1 and s.index("Start-ScheduledTask") > fin
+
+
 def test_the_elevated_helper_runs_isolated_from_admin_only_python():
     """PCM-GPU-005: the task's Python must ignore user site-packages and PYTHON* variables
     (-I), and setup refuses a Python folder that non-administrators can change. The ACL

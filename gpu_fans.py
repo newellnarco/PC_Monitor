@@ -117,7 +117,8 @@ class FanLoop:
         # need administrator rights, reads don't, so fans already on auto are left alone
         # (PCM-GPU-018).
         self.api, self.hot, self.fails, self.manual = None, False, 0, None
-        self.state = {"mode": "auto", "pct": None, "hot": False, "error": None, "coolers": []}
+        self.state = {"mode": "auto", "pct": None, "hot": False, "error": None, "coolers": [],
+                      "temp_error": None}
         self.stop_event = threading.Event()
 
     def _say(self, msg):
@@ -129,7 +130,15 @@ class FanLoop:
         if self.api is None:
             self.api = self.api_factory()
         fan = self.setting() or {"mode": "auto"}
-        pct, hot = g.fan_target(fan, self.temp(), self.hot)
+        temp = self.temp()
+        self.state["temp_error"] = getattr(self.temp, "error", None)
+        if fan["mode"] == "suspended":
+            # Another program (GPU Tweak II) drives the fans, or that couldn't be checked:
+            # hand ours back once if we left them manual, then write nothing, not even the
+            # heat override (CodeRabbit PR #20).
+            pct, hot = None, False
+        else:
+            pct, hot = g.fan_target(fan, temp, self.hot)
         if hot and not self.hot:
             self._say("GPU at or above %d C: fans to 100 %%" % g.HEAT_ON_C)
         self.hot = hot
@@ -139,6 +148,7 @@ class FanLoop:
             if self.manual:
                 self.api.set_level(None)
                 self.manual = False
+                self._beat(manual=False)     # ours no longer: the watchdog leaves them alone
         else:
             self.api.set_level(pct)
             self.manual = True
@@ -160,11 +170,11 @@ class FanLoop:
         except OSError:
             pass
 
-    def _beat(self):
+    def _beat(self, manual=True):
         tmp = self.heartbeat_file + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"t": time.time(), "pid": os.getpid()}, f)
+                json.dump({"t": time.time(), "pid": os.getpid(), "manual": manual}, f)
             os.replace(tmp, self.heartbeat_file)
         except OSError:
             pass
@@ -191,6 +201,7 @@ class FanLoop:
                 self.api.set_level(None)
                 self._say("fans back on driver auto")
                 self.manual = False
+                self._beat(manual=False)
             # no write made: an unknown state (None) stays unknown, so the next pass that can
             # read the coolers still puts manual fans back on auto (CodeRabbit PR #14)
         except Exception as e:      # noqa: BLE001 - best effort; the watchdog covers it
@@ -204,10 +215,18 @@ class FanLoop:
 
 
 def watchdog_due(heartbeat, now, coolers_manual, stale=15):
-    """The helper's watchdog: True if fans are manual but the server stopped beating."""
-    if not coolers_manual:
+    """The helper's watchdog: True only if PC Monitor's loop left the fans manual and then
+    stopped beating. No heartbeat, or one the loop wrote when it handed the fans back
+    ("manual": false), means the fans are someone else's (GPU Tweak II, the person): the
+    watchdog must leave them alone (PCM-GPU-024: it reset GPU Tweak II's manual speed every
+    minute)."""
+    if not coolers_manual or not isinstance(heartbeat, dict):
+        return False
+    if heartbeat.get("manual", True) is not True:
         return False
     try:
         return now - float(heartbeat["t"]) > stale
     except (TypeError, KeyError, ValueError):
-        return True
+        return False
+
+

@@ -18,6 +18,17 @@ $ErrorActionPreference = 'Stop'
 $log = Join-Path $env:ProgramData 'PC Monitor\gpu_setup.log'
 New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
 Start-Transcript -Path $log -Force | Out-Null
+# Every task that runs the private Python copy is turned off and stopped before that copy is
+# replaced: Windows won't delete a running pythonw.exe, so setup would stop half-way with
+# some helper files already new (CodeRabbit PR #20). They are turned back on in `finally`,
+# and the fan loop is started again only once everything is installed.
+$runtimeTasks = 'PC Monitor GPU fans', 'PC Monitor GPU watchdog', 'PC Monitor GPU'
+foreach ($t in $runtimeTasks) {
+    if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) {
+        Disable-ScheduledTask -TaskName $t | Out-Null
+        Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+    }
+}
 try {
     $dest = Join-Path $env:ProgramFiles 'PC Monitor'
     if (-not (Test-Path -LiteralPath $dest)) { New-Item -ItemType Directory $dest | Out-Null }
@@ -75,10 +86,17 @@ try {
         -Argument ('{0} "{1}" fans' -f $py, (Join-Path $dest 'gpu_helper.py')) -WorkingDirectory $dest
     Register-ScheduledTask -TaskName 'PC Monitor GPU fans' -Action $fAction -Trigger $trigger `
         -Principal $principal -Settings $fSet -Force | Out-Null
-    # An older loop keeps the old code loaded: restart it on the files just installed.
-    Stop-ScheduledTask -TaskName 'PC Monitor GPU fans' -ErrorAction SilentlyContinue
-    Start-ScheduledTask -TaskName 'PC Monitor GPU fans'
     'ok'
 } finally {
+    foreach ($t in $runtimeTasks) {
+        if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) {
+            Enable-ScheduledTask -TaskName $t | Out-Null
+        }
+    }
+    # The fan loop was stopped above (an older one kept the old code loaded): start it on
+    # the files now installed.
+    if (Get-ScheduledTask -TaskName 'PC Monitor GPU fans' -ErrorAction SilentlyContinue) {
+        Start-ScheduledTask -TaskName 'PC Monitor GPU fans' -ErrorAction SilentlyContinue
+    }
     Stop-Transcript | Out-Null
 }

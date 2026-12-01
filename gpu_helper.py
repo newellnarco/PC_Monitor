@@ -87,29 +87,44 @@ def apply(request, run=run):
     return res
 
 
-def watchdog(api_factory=None, heartbeat_file=HEARTBEAT_FILE, now=None):
-    """Put the fans back on driver auto if they are manual and the server's heartbeat is
-    stale (the server was killed while it was driving them). Returns True if it did."""
+def watchdog(api_factory=None, heartbeat_file=HEARTBEAT_FILE, now=None, run=run):
+    """Put the fans back on driver auto if PC Monitor's loop left them manual and its
+    heartbeat went stale (the loop was killed while driving them). Returns True if it did.
+    It hands them back once and marks the heartbeat, and it never touches fans while GPU
+    Tweak II runs or that can't be checked: manual fans are then someone else's (PCM-GPU-024)."""
     import gpu_fans
-    api = (api_factory or gpu_fans.Nvapi)()
-    manual = any(c["manual"] for c in api.status())
     try:
         with open(heartbeat_file, encoding="utf-8") as f:
             beat = json.load(f)
     except (OSError, ValueError):
-        beat = None
-    if gpu_fans.watchdog_due(beat, time.time() if now is None else now, manual):
-        api.set_level(None)
-        return True
-    return False
+        return False                    # PC Monitor never drove the fans
+    try:
+        if g.gputweak_conflict(process_names(run), False)["gputweak_running"]:
+            return False
+    except (g.Invalid, OSError, subprocess.SubprocessError):
+        return False
+    api = (api_factory or gpu_fans.Nvapi)()
+    manual = any(c["manual"] for c in api.status())
+    if not gpu_fans.watchdog_due(beat, time.time() if now is None else now, manual):
+        return False
+    api.set_level(None)
+    tmp = heartbeat_file + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({**beat, "manual": False}, f)
+    os.replace(tmp, heartbeat_file)
+    return True
+
+
+SUSPENDED = {"mode": "suspended"}     # another program owns the fans: no writes at all
 
 
 def fan_setting_reader(request_file=REQUEST_FILE, lock_file=LOCK_FILE, run=run,
                        clock=time.monotonic):
     """The fan loop's `setting()`: the saved request's fans, read under the request lock like
-    `apply_file` (PCM-GPU-012). Driver auto (None) when there is no valid choice, the lock
-    can't be opened, or GPU Tweak II runs or can't be checked (two programs must not fight
-    over the fans). While the lock is busy the last setting is kept."""
+    `apply_file` (PCM-GPU-012). Driver auto (None) when there is no valid choice or the lock
+    can't be opened. SUSPENDED while GPU Tweak II runs or can't be checked: two programs must
+    not fight over the fans, so the loop makes no writes at all, not even the heat override
+    (CodeRabbit PR #20). While the lock is busy the last setting is kept."""
     last = {"fan": None, "tweak_at": None, "tweak": False}
 
     def setting():
@@ -128,17 +143,19 @@ def fan_setting_reader(request_file=REQUEST_FILE, lock_file=LOCK_FILE, run=run,
                 except (OSError, ValueError):
                     req = None
         except TimeoutError:
-            return None if last["tweak"] else last["fan"]
+            return SUSPENDED if last["tweak"] else last["fan"]
         except OSError:
-            return None
+            return SUSPENDED if last["tweak"] else None
         last["fan"] = g.fan_from_request(req)
-        return None if last["tweak"] else last["fan"]
+        return SUSPENDED if last["tweak"] else last["fan"]
     return setting
 
 
 def smi_temp(run=run, every=2.0, clock=time.monotonic):
     """The fan loop's `temp()`: GPU temperature in C from nvidia-smi, read at most every
-    `every` seconds; None when the read fails."""
+    `every` seconds; None when the read fails. `temp.error` keeps why the last read failed
+    (None once a read works), so the page can say the fans run at 100 % because the
+    temperature can't be read (CodeRabbit PR #20, read-status)."""
     cache = {"at": None, "temp": None}
 
     def temp():
@@ -147,10 +164,14 @@ def smi_temp(run=run, every=2.0, clock=time.monotonic):
             cache["at"] = now
             try:
                 out = run(["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"])
-                cache["temp"] = float(out.stdout.splitlines()[0]) if out.returncode == 0 else None
-            except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+                if out.returncode != 0:
+                    raise ValueError(f"nvidia-smi exited with {out.returncode}")
+                cache["temp"], temp.error = float(out.stdout.splitlines()[0]), None
+            except (OSError, subprocess.SubprocessError, IndexError, ValueError) as e:
                 cache["temp"] = None
+                temp.error = f"could not read the GPU temperature ({type(e).__name__}: {e})"[:200]
         return cache["temp"]
+    temp.error = None
     return temp
 
 

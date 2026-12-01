@@ -137,7 +137,7 @@ class GpuService:
         st = self._read_json(self.fan_state_file)
         if isinstance(st, dict) and isinstance(st.get("t"), (int, float)) \
                 and 0 <= self.clock() - st["t"] < FAN_STATE_FRESH:
-            return {k: st.get(k) for k in ("mode", "pct", "hot", "error", "coolers")}
+            return {k: st.get(k) for k in ("mode", "pct", "hot", "error", "coolers", "temp_error")}
         try:
             coolers = self.read_coolers() if self.read_coolers else []
         except OSError:
@@ -146,14 +146,21 @@ class GpuService:
         current = self.helper_current() if current is None else current
         if not ready:
             why = None                  # the card already asks to enable GPU controls
-        elif not current or self.task_state(FAN_TASK) in (None, QUERY_FAILED):
+        elif self.setup_needed(ready, current):
             why = "needs the updated GPU helper: click Update GPU controls and approve the Windows prompt"
         elif self.task_state(FAN_TASK) == "Disabled":
             why = "The GPU fan task is turned off in Task Scheduler"
         else:
             self.start_fan_task()
             why = "Starting the GPU fan control…"
-        return {"mode": "auto", "pct": None, "hot": False, "error": why, "coolers": coolers}
+        return {"mode": "auto", "pct": None, "hot": False, "error": why, "coolers": coolers,
+                "temp_error": None}
+
+    def setup_needed(self, ready, current):
+        """The helper is installed but setup must run again: its files are older than the
+        app's, or the fan task is missing or can't be listed. The card's message and its
+        "Update GPU controls" button both use this, so they always agree (CodeRabbit PR #20)."""
+        return bool(ready) and (not current or self.task_state(FAN_TASK) in (None, QUERY_FAILED))
 
     def state(self, power_log=(), psu_since=None):
         lim, now = self.read_card()
@@ -163,6 +170,8 @@ class GpuService:
         st = {"available": lim is not None, "error": None if lim else now,
               "limits": lim, "now": now if lim else None,
               "helper_ready": ready, "helper_current": current,
+              "setup_needed": self.setup_needed(ready, current) if self.fans else
+              bool(ready) and current is False,
               "helper_disabled": self.task_state(TASK) == "Disabled",
               "conflict": self._conflict(),
               "presets": {k: g.PRESETS[k] for k in g.PRESET_ORDER},

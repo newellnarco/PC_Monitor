@@ -897,13 +897,16 @@ function renderGpuCtl() {
   $('gFan').closest('.gctl').querySelectorAll('[for=gFan], #gFan, #gFanV').forEach(e => e.style.visibility = $('gFanMode').value === 'fixed' ? '' : 'hidden');
   const f = g && g.fans;
   $('gfans').textContent = !f ? '' : f.error ? 'Fan control: ' + f.error :
+    (f.temp_error ? 'Fans at 100 %: ' + f.temp_error + ' · ' : '') +
+    (f.mode === 'suspended' ? 'Paused while GPU Tweak II controls the fans · ' : '') +
     (f.hot ? 'GPU hot: fans at 100 % · ' : '') + (f.coolers || []).map(c => 'fan ' + c.id + ' ' + c.level + ' % ' + c.rpm + ' rpm').join(' · ') +
     (f.pct == null ? ' (driver auto)' : '');
   $('gPowerV').textContent = $('gPower').value + ' W'; $('gClockV').textContent = gClockText($('gClock').value);
   for (const el of [$('gPower'), $('gClock'), $('gFanMode'), $('gFan')]) el.disabled = !ready;
   $('gApply').disabled = !(ready && gpuEdited);
-  // an installed helper from before the fan loop is updated with the same one approval (PCM-GPU-023)
-  const gUpdate = g && g.available && g.helper_ready && g.helper_current === false;
+  // an installed helper from before the fan loop, or one whose fan task is missing, is updated
+  // with the same one approval (PCM-GPU-023; setup_needed: CodeRabbit PR #20)
+  const gUpdate = g && g.available && g.helper_ready && (g.setup_needed || g.helper_current === false);
   $('gSetup').style.display = g && g.available && ((!g.helper_ready && !g.helper_disabled) || gUpdate) ? '' : 'none';
   $('gSetup').textContent = gUpdate ? 'Update GPU controls' : 'Enable GPU controls';
   let m = '';

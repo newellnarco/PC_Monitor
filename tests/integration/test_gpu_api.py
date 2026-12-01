@@ -426,6 +426,20 @@ def test_a_stale_fan_state_says_why_nothing_drives_the_fans(tmp_path, tasks, sam
     assert error in fans["error"] and fans["mode"] == "auto" and fans["coolers"] == [{"id": 1, "rpm": 0}]
 
 
+@pytest.mark.parametrize("tasks,same,needed", [
+    ({"PC Monitor GPU": "Ready"}, True, True),          # helper current, fan task missing
+    (FANS_READY, False, True),                          # helper files out of date
+    (FANS_READY, True, False),
+    ({"PC Monitor GPU": "Ready", "PC Monitor GPU fans": "Disabled"}, True, False),
+])
+def test_setup_is_offered_exactly_when_the_card_says_to_update(tmp_path, tasks, same, needed):
+    """CodeRabbit PR #20: the message "click Update GPU controls" and the button agree."""
+    svc, _ = _svc(tmp_path, tasks, same)
+    st = svc.state()
+    assert st["setup_needed"] is needed
+    assert ("Update GPU controls" in (st["fans"]["error"] or "")) is needed
+
+
 def test_the_fan_task_is_started_at_most_once_a_minute(tmp_path):
     now = [1000.0]
     svc, fake = _svc(tmp_path, FANS_READY, clock=lambda: now[0])
