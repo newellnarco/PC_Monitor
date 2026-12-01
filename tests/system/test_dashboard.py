@@ -1644,31 +1644,27 @@ def test_lighting_controls_send_the_choice(open_page):
     assert page.input_value("#rMode") == "Rainbow wave"
     assert not page.locator("#rColor").is_visible(), "Rainbow wave picks its own colors"
     assert page.input_value("#rBright") == "50"
-    assert "0 LEDs" in page.text_content("#rmsgs")
     _post_rgb(page, lambda: page.select_option("#rMode", "Static"))
     assert posts[-1] == {"mode": "Static", "off": False}
     assert page.locator("#rColor").is_visible() and not page.locator("#rSpeed").is_visible()
     _post_rgb(page, lambda: page.click('#rSwatches [data-color="#ff0000"]'))
     assert posts[-1] == {"color": "#ff0000", "off": False}
-    _post_rgb(page, lambda: page.fill("#rLeds", "40") or page.press("#rLeds", "Enter"))
-    assert posts[-1] == {"zone_sizes": {"JRAINBOW1": 40}}
     _post_rgb(page, lambda: page.click("#rOff"))
     assert posts[-1] == {"off": True}
 
 
-def test_lighting_count_aid_lights_leds_then_saves_the_count(open_page):
+def test_lighting_card_has_no_led_count_controls(open_page):
+    """F24 change 2026-12-01: per-LED colors don't reach the lights on the Office PC's board,
+    so the LED count, the Count LEDs aid and the "0 LEDs" hint are gone from the card (the
+    owner said yes to hiding them)."""
     posts = []
     page = open_page(setup=_rgb_routes(json.loads(json.dumps(RGB_READY)), posts))
-    page.wait_for_selector("#rCount", state="visible", timeout=15000)
-    _post_rgb(page, lambda: page.click("#rCount"))
-    assert posts[-1] == {"test_leds": 0}
-    assert page.locator("#rCountN").is_visible() and not page.locator("#rgbctl").is_visible()
-    _post_rgb(page, lambda: page.eval_on_selector(
-        "#rCountN", "e => { e.value = 36; e.dispatchEvent(new Event('change')); }"))
-    assert posts[-1] == {"test_leds": 36}
-    _post_rgb(page, lambda: page.click("#rCountDone"))
-    assert posts[-1] == {"zone_sizes": {"JRAINBOW1": 36}}
-    assert page.locator("#rgbctl").is_visible()
+    page.wait_for_selector("#rgbctl", state="visible", timeout=15000)
+    for sel in ("#rLeds", "#rCount", "#rCountN", "#rCountDone"):
+        assert page.locator(sel).count() == 0, sel
+    card = page.text_content('[data-card="rgb"]')
+    assert "LEDs" not in card and "Count" not in card, card
+    assert posts == []
 
 
 def test_every_card_has_exactly_one_resize_grip(open_page):

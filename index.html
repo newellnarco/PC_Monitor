@@ -104,7 +104,6 @@
   .gctl output { text-align:right; }
   .swatch { width:22px; height:22px; padding:0; border-radius:50%; }
   #rColor { width:100%; height:22px; padding:0; border:1px solid var(--line); background:var(--card); }
-  #rLeds { width:70px; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:5px; font:inherit; }
   .gmsg { font-size:12px; margin-top:6px; overflow-wrap:anywhere; }
   .gmsg.warn { color:var(--warn); } .gmsg.bad { color:var(--bad); }
   #gfans { white-space:normal; overflow-wrap:anywhere; }   /* the whole fan message (PCM-GPU-018) */
@@ -254,14 +253,9 @@
       <label for="rColor" class="rgbc">Color</label><input type="color" id="rColor" class="rgbc" value="#ffffff"><span class="rgbc"></span>
       <label for="rBright">Brightness</label><input type="range" id="rBright" min="0" max="100" step="5" value="50"><output id="rBrightV"></output>
       <label for="rSpeed" class="rgbs">Speed</label><input type="range" id="rSpeed" class="rgbs" min="0" max="100" step="50" value="50"><output id="rSpeedV" class="rgbs"></output>
-      <label for="rLeds" id="rLedsL">ARGB LEDs</label><input type="number" id="rLeds" min="0" max="200" step="1"><span></span>
     </div>
     <div class="presets rgbc" id="rSwatches"></div>
-    <div class="presets" id="rButtons" style="display:none"><button class="chip" id="rOff">Off</button><button class="chip" id="rCount" title="Light the ARGB LEDs one by one to find how many there are">Count LEDs</button></div>
-    <div class="gctl" id="rCountBox" style="display:none">
-      <label for="rCountN">Lit LEDs</label><input type="range" id="rCountN" min="0" max="200" step="1" value="0"><output id="rCountV"></output>
-    </div>
-    <div class="presets" id="rCountBtns" style="display:none"><button class="chip" id="rCountDone">Use this count</button><button class="chip" id="rCountCancel">Cancel</button></div>
+    <div class="presets" id="rButtons" style="display:none"><button class="chip" id="rOff">Off</button></div>
     <div id="rmsgs"></div>
   </div></section>
   <section class="card" data-card="mobo"><h2><span class="t">Motherboard</span><span class="x"></span></h2><div id="mobo"></div></section>
@@ -969,17 +963,16 @@ $('gmsgs').addEventListener('click', async e => {
 });
 // ------------------------------------------------ Motherboard lighting (DESIGN.md F24)
 const SWATCHES = ['#ffffff', '#ff0000', '#ff6a00', '#ffd000', '#00ff40', '#00e5ff', '#0040ff', '#8a2be2', '#ff00aa'];
-let rgbSt = null, rgbErr = null, rgbCounting = false;
-const rgbArgb = () => rgbSt && rgbSt.zones ? rgbSt.zones.find(z => z.resizable) : null;
+// No LED count or count aid on the card: this board's per-LED colors don't reach the lights
+// (F24 change 2026-12-01). The API still takes zone_sizes and test_leds.
+let rgbSt = null, rgbErr = null;
 function rgbModeInfo() { return rgbSt && rgbSt.modes ? rgbSt.modes.find(m => m.name === $('rMode').value) : null; }
 function renderRgb() {
   const s = rgbSt, ok = s && s.available, ch = (s && s.choice) || {};
   $('rgb').querySelector('.sub').textContent = !s ? (rgbErr ? 'Could not read the lighting (' + rgbErr + '); trying again' : 'Reading the lights…')
     : !ok ? (/not running/.test(s.error || '') ? "OpenRGB isn't running, so the lights can't be changed. It starts with Windows as the OpenRGB service." : s.error)
-    : rgbCounting ? 'Counting: raise the number until every LED on the chain is lit, then click Use this count.'
     : s.name;
-  for (const id of ['rgbctl', 'rButtons']) $(id).style.display = ok && !rgbCounting ? '' : 'none';
-  for (const id of ['rCountBox', 'rCountBtns']) $(id).style.display = ok && rgbCounting ? '' : 'none';
+  for (const id of ['rgbctl', 'rButtons']) $(id).style.display = ok ? '' : 'none';
   $('rgbmode').textContent = !ok ? '' : ch.off ? 'Off' : (ch.mode || s.mode || '');
   if (!ok) { $('rSwatches').style.display = 'none'; $('rmsgs').innerHTML = ''; return; }
   const names = s.modes.map(m => m.name);
@@ -989,20 +982,15 @@ function renderRgb() {
   if (ch.color && document.activeElement !== $('rColor')) $('rColor').value = ch.color;
   if (document.activeElement !== $('rBright')) $('rBright').value = ch.brightness != null ? ch.brightness : 50;
   if (document.activeElement !== $('rSpeed') && ch.speed != null) $('rSpeed').value = ch.speed;
-  const z = rgbArgb();
-  $('rLedsL').style.display = $('rLeds').style.display = z ? '' : 'none';
-  if (z) { $('rLedsL').textContent = z.name + ' LEDs'; $('rLeds').max = z.max; if (document.activeElement !== $('rLeds')) $('rLeds').value = z.leds; $('rCountN').max = z.max; }
-  $('rCount').style.display = z ? '' : 'none';
   const m = rgbModeInfo() || {};
   $('rgb').querySelectorAll('.rgbc').forEach(e => e.style.display = m.color ? '' : 'none');
   $('rgb').querySelectorAll('.rgbs').forEach(e => e.style.visibility = m.speed ? '' : 'hidden');
   $('rBrightV').textContent = $('rBright').value + ' %';
   $('rSpeedV').textContent = ({0:'slow', 50:'medium', 100:'fast'})[$('rSpeed').value] || $('rSpeed').value;
-  $('rCountV').textContent = $('rCountN').value;
   if (!$('rSwatches').children.length)
     $('rSwatches').innerHTML = SWATCHES.map(c => `<button class="chip swatch" data-color="${c}" style="background:${c}" title="${c}"></button>`).join('');
   $('rOff').classList.toggle('on', !!ch.off);
-  $('rmsgs').innerHTML = z && !z.leds && !rgbCounting ? gpuMsg('', z.name + ' is set to 0 LEDs, so colors and Off don\'t reach the fans on it yet. Click Count LEDs to find the number, or type it in.') : '';
+  $('rmsgs').innerHTML = '';
 }
 async function loadRgb() {
   try {
@@ -1031,15 +1019,8 @@ $('rColor').onchange = () => postRgb({color: $('rColor').value, off: false});
 $('rBright').oninput = $('rSpeed').oninput = () => renderRgb();
 $('rBright').onchange = () => postRgb({brightness: +$('rBright').value});
 $('rSpeed').onchange = () => postRgb({speed: +$('rSpeed').value});
-$('rLeds').onchange = () => { const z = rgbArgb(), n = Math.round(+$('rLeds').value);
-  if (z && n >= z.min && n <= z.max) postRgb({zone_sizes: {[z.name]: n}}); else toast('Enter 0 to ' + (z ? z.max : 200)); };
 $('rSwatches').onclick = e => { const b = e.target.closest('[data-color]'); if (b) { $('rColor').value = b.dataset.color; postRgb({color: b.dataset.color, off: false}); } };
 $('rOff').onclick = () => postRgb({off: !(rgbSt && rgbSt.choice && rgbSt.choice.off)});
-$('rCount').onclick = () => { rgbCounting = true; const z = rgbArgb(); $('rCountN').value = z && z.leds ? z.leds : 0; renderRgb(); layout(); postRgb({test_leds: +$('rCountN').value}, true); };
-$('rCountN').oninput = () => { $('rCountV').textContent = $('rCountN').value; };
-$('rCountN').onchange = () => postRgb({test_leds: +$('rCountN').value}, true);
-$('rCountDone').onclick = () => { const z = rgbArgb(); rgbCounting = false; if (z) postRgb({zone_sizes: {[z.name]: +$('rCountN').value}}); };
-$('rCountCancel').onclick = () => { rgbCounting = false; postRgb({}, true); };
 const postSettings = body => fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
 // one "read every" selector on each temperature card, all the same setting (DESIGN.md F18)
 const intervalSels = [...document.querySelectorAll('.interval')];

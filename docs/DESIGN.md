@@ -1272,3 +1272,14 @@ the mode's range, and its default speeds sit inside their ranges as on the real 
 integration `test_a_dropped_change_to_the_current_mode_is_an_error_and_not_saved`,
 `test_fake_drops_a_mode_whose_speed_is_out_of_its_range`; unit
 `test_fixture_speeds_sit_inside_their_ranges_like_the_real_report`.
+
+### F24 change (2026-12-01): no LED count or count aid on the card
+Live tests with the owner on the Office PC showed that per-LED colors (Direct mode, and the
+count aid built on it) never reach the lights on this board, while its own effects (Static,
+Rainbow wave and the rest) reach the AIO pump cover. The fans on JRAINBOW1 didn't respond to
+anything, so a hub is probably setting their color. The owner said yes to hiding the controls
+that can't work here: the card no longer shows the LED count field, the Count LEDs button with
+its slider, or the "set to 0 LEDs" hint. `/api/rgb` still accepts `zone_sizes` and `test_leds`,
+and their tests stay. Tests: system `test_lighting_card_has_no_led_count_controls` (replaces
+`test_lighting_count_aid_lights_leds_then_saves_the_count`); `test_lighting_controls_send_the_choice`
+no longer types an LED count.
