@@ -2347,8 +2347,17 @@ the branch is cut.
   - Speed-test upload counts buffered bytes, and the speed test was failing with 429 when checked.
   - With two NVIDIA cards, only the last one is shown.
   - The CPU fallback `max()` can include "Distance to TjMax" values.
+- **Found while checking the fix live on the Office PC (the unit tests passed both times):**
+  - `Pdh.array` read nothing, because ctypes returns PDH_MORE_DATA as a signed int. It is now
+    compared as unsigned.
+  - PDH then listed one entry per process under the same name ("claude" 18 times), and a dict
+    kept only the last one (194 MB of 1945). The entries are now a list that gets added up.
+  - After both fixes, claude.exe read 1936 MB against Windows' 1935 MB, and node.exe 728
+    against 728. CPU use was 63.4 % against Processor Utility 53.8 to 56.4 % read a moment
+    later; it moves second by second.
 - **Lesson:** compare each reading with what the owner compares it with, on the real PC, not
-  just with the source the code happens to read.
+  just with the source the code happens to read. A ctypes call needs a live check, because a
+  unit test can't reach it.
 
 | Id | Entry |
 |---|---|
