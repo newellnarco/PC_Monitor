@@ -187,7 +187,7 @@ def test_reading_row_carries_every_field(srv):
            "runtime_s": 900, "on_mains": True, "discharging": False}
     row = srv.reading_row(1000.123, cpu_t=71.25, gpu=gpu, board_t=33.0, usage=55.55, mhz=4321.7,
                           fans=fans, ups=ups, ups_err=None)
-    assert row == {"t": 1000.12, "cpu_t": 71.2, "gpu_t": 66.4, "board_t": 33.0, "cpu_pct": 55.5,
+    assert row == {"v": 2, "t": 1000.12, "cpu_t": 71.2, "gpu_t": 66.4, "board_t": 33.0, "cpu_pct": 55.5,
                    "cpu_mhz": 4322, "gpu_pct": 97.0, "gpu_w": 251.4, "gpu_mhz": 1890,
                    "fans": {"Pump": 2702}, "ups": {"in_v": 121, "out_v": 120, "load": 38,
                                                    "w": 230, "on_bat": False, "rt": 900},

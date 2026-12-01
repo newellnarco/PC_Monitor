@@ -2371,3 +2371,10 @@ the branch is cut.
 - **Status:** cause not found. It depends on an earlier test in the same run, because it only
   fails in a full run. Next time: print the window size and the board card's box before the
   drag in a full run.
+
+## 2026-12-01: CodeRabbit findings index for PR #24
+| CodeRabbit finding (PR #24) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Use shared temperature ranges for the GPU sensors](https://github.com/newellnarco/PC_Monitor/pull/24#discussion_r4748198214) | Not done here. The fix only moves the red point of the two tiles to where their existing event starts (212 °F). Adding new owner-editable ranges and a yellow level is a new feature the owner hasn't asked for. The tiles and the event now agree, and that was the defect. | PCM-READ-014 | `sensor-sanity` |
+| [Report failed private-working-set queries](https://github.com/newellnarco/PC_Monitor/pull/24#discussion_r4748198220) | Yes, fixed: `Pdh.array` returns None on failure; `mem_loop` logs it once through `log_failure` and publishes `procs_source` ("private" or "working_set"). | PCM-READ-014 follow-up | `read-status` |
+| [Identify motherboard readings by provenance, not CPU availability](https://github.com/newellnarco/PC_Monitor/pull/24#discussion_r4748198229) | Yes, fixed: readings rows now carry `"v": 2`; for v2 rows `board_t` is always the board's own sensor and is kept even with no CPU reading; only older rows use the no-CPU rule. Test `test_history_reload_drops_acpi_rows_written_before_lhm_answered` extended (mutation-checked: the old rule drops the v2 board reading). | PCM-READ-014 follow-up | `read-status` |

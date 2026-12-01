@@ -252,20 +252,21 @@ class Pdh:
 
     def array(self, key):
         """[(instance, value)] for a wildcard counter, e.g. \\Process(*)\\Working Set - Private.
-        A list, not a dict: processes with the same exe come back under the same name."""
+        A list, not a dict: processes with the same exe come back under the same name.
+        None when the query failed (CodeRabbit PR #24), so the caller can say so."""
         h = self.counters.get(key)
         if h is None:
-            return []
+            return None
         size, count = ctypes.c_ulong(0), ctypes.c_ulong(0)
         rc = self.pdh.PdhGetFormattedCounterArrayW(h, self.FMT_DOUBLE | self.NOCAP100,
                                                    ctypes.byref(size), ctypes.byref(count), None)
         if (rc & 0xFFFFFFFF) != self.MORE_DATA or not size.value:   # PDH_STATUS is signed in ctypes
-            return []
+            return None
         buf = (ctypes.c_byte * size.value)()
         rc = self.pdh.PdhGetFormattedCounterArrayW(h, self.FMT_DOUBLE | self.NOCAP100,
                                                    ctypes.byref(size), ctypes.byref(count), buf)
         if rc != 0:
-            return []
+            return None
         items = ctypes.cast(buf, ctypes.POINTER(_PdhItem))
         return [(items[i].name, items[i].value.value) for i in range(count.value)
                 if items[i].value.CStatus in (0, 1)]
@@ -797,11 +798,16 @@ def mem_loop():
                 g[0] += mi.rss          # full working set: the fallback (see proc_bytes)
                 g[1] += 1
             pdh.collect()
-            private = private_by_name(pdh.array("pws"))
+            arr = pdh.array("pws")
+            if arr is None and pdh.ok:      # say so, and show the working set instead
+                log_failure("memory", OSError("private working set query failed; "
+                                              "showing the working set"))
+            private = private_by_name(arr or [])
             for name, g in groups.items():
                 g[0] = proc_bytes(name, g[0], private)
             top = sorted(groups.items(), key=lambda kv: -kv[1][0])[:LIST_MAX]
-            mem_state.update(procs=[{"name": k, "bytes": v[0], "count": v[1]} for k, v in top],
+            mem_state.update(source="private" if arr else "working_set",
+                             procs=[{"name": k, "bytes": v[0], "count": v[1]} for k, v in top],
                              at=time.time())
         except Exception as e:
             log_failure("memory", e)
@@ -1161,7 +1167,7 @@ def _r(v, nd=1):
 def reading_row(t, cpu_t, gpu, board_t, usage, mhz, fans, ups, ups_err):
     """One readings-log line: compact keys, rounded values (DESIGN.md F23)."""
     gpu = gpu or {}
-    return {"t": round(t, 2), "cpu_t": _r(cpu_t), "gpu_t": _r(gpu.get("temp")),
+    return {"v": 2, "t": round(t, 2), "cpu_t": _r(cpu_t), "gpu_t": _r(gpu.get("temp")),
             "board_t": _r(board_t), "cpu_pct": _r(usage), "cpu_mhz": _r(mhz, None),
             "gpu_pct": _r(gpu.get("util")), "gpu_w": _r(gpu.get("power")),
             "gpu_mhz": _r(gpu.get("clock"), None),
@@ -1178,9 +1184,11 @@ def load_history(folder, now, window, interval):
     for r in load_readings(folder, now - window, now):
         if "ev" in r or r["t"] - last < interval - 0.05:
             continue
-        # rows written before LHM answered hold the ACPI zone as board_t (PCM-READ-014);
-        # LHM gives the CPU and board together, so no CPU reading means no board reading
-        board = r.get("board_t") if r.get("cpu_t") is not None else None
+        # from v2 rows board_t is only ever the board's own sensor (PCM-READ-014). Older rows
+        # held the ACPI zone until LHM answered; LHM gives the CPU too, so in those, no CPU
+        # reading means the board value was the ACPI zone (CodeRabbit PR #24)
+        legacy = r.get("v", 1) < 2
+        board = None if legacy and r.get("cpu_t") is None else r.get("board_t")
         rows.append((r["t"], r.get("gpu_t"), r.get("cpu_t"), board))
         last = r["t"]
     return rows
@@ -1579,7 +1587,8 @@ def _sampler():
         vm = psutil.virtual_memory()
         mem = {"total": vm.total, "used": vm.total - vm.available, "free": vm.available,
                "percent": round((vm.total - vm.available) / vm.total * 100, 1),
-               "procs": mem_state["procs"] if now - mem_state["at"] < 10 else []}
+               "procs": mem_state["procs"] if now - mem_state["at"] < 10 else [],
+               "procs_source": mem_state.get("source")}   # "private" or "working_set"
 
         # Power
         bat = psutil.sensors_battery()

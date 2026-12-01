@@ -477,13 +477,15 @@ def test_history_reload_drops_acpi_rows_written_before_lhm_answered(srv, tmp_pat
     folder.mkdir()
     now = time.time()
     rows = [{"t": now - 30, "cpu_t": None, "gpu_t": 40.0, "board_t": 27.9},   # ACPI, before LHM
-            {"t": now - 20, "cpu_t": 50.0, "gpu_t": 41.0, "board_t": 41.5}]
+            {"t": now - 20, "cpu_t": 50.0, "gpu_t": 41.0, "board_t": 41.5},
+            # CodeRabbit PR #24: a v2 row is the board's own sensor even with no CPU reading
+            {"v": 2, "t": now - 10, "cpu_t": None, "gpu_t": 41.0, "board_t": 41.6}]
     name = time.strftime("readings-%Y-%m-%d.jsonl", time.localtime(now))
     with open(_os.path.join(folder, name), "w", encoding="utf-8") as f:
         for r in rows:
             f.write(_json.dumps(r) + "\n")
     got = srv.load_history(str(folder), now, 3600, 1)
-    assert [r[3] for r in got] == [None, 41.5]
+    assert [r[3] for r in got] == [None, 41.5, 41.6]
 
 
 def test_cpu_usage_is_processor_utility_like_task_manager(srv):
