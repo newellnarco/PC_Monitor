@@ -217,3 +217,10 @@ def test_check_applied_spots_a_dropped_change():
         r.check_applied(steps, b2)
     b2["colors"] = [(1, 2, 3)]
     r.check_applied(steps, b2)
+
+
+def test_fixture_speeds_sit_inside_their_ranges_like_the_real_report():
+    """The real board reports Static and Direct with speed 0 in a 0..0 range."""
+    for m in board()["modes"]:
+        lo, hi = sorted((m["speed_min"], m["speed_max"]))
+        assert lo <= m["speed"] <= hi, m["name"]

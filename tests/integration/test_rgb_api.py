@@ -197,3 +197,33 @@ def test_a_change_the_board_does_not_take_is_an_error_and_not_saved(tmp_path, dr
         assert svc.load_choice() == {}
     finally:
         fake.close()
+
+
+def test_a_dropped_change_to_the_current_mode_is_an_error_and_not_saved(tmp_path):
+    """PCM-READ-011 follow-up (PR #19 review): the board is already on Rainbow wave, so a
+    dropped UPDATEMODE leaves the active mode as asked; its brightness and speed must still
+    be checked."""
+    fake = FakeOpenRGB(ignore={r.UPDATEMODE})
+    try:
+        svc = r.RgbService(str(tmp_path / "c.json"), port=fake.port, timeout=1.0)
+        code, out = svc.change({"mode": "Rainbow wave", "brightness": 50, "speed": 100})
+        assert code == 502, out
+        assert "Rainbow wave" in out["error"]
+        assert svc.load_choice() == {}
+    finally:
+        fake.close()
+
+
+def test_fake_drops_a_mode_whose_speed_is_out_of_its_range(tmp_path):
+    """The fake refuses what OpenRGB refuses: a speed outside the mode's range."""
+    fake = FakeOpenRGB()
+    try:
+        c = r.Client(port=fake.port).connect()
+        b = c.controller(0)
+        m = dict(b["modes"][1])                     # Static: speed range 0..0
+        m["speed"] = 1
+        c.update_mode(0, 1, m)
+        assert c.controller(0)["active_mode"] == 2  # still Rainbow wave
+        c.close()
+    finally:
+        fake.close()

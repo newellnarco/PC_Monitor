@@ -11,7 +11,8 @@ import rgb_control as r
 def mode(name, flags, color_mode, colors=0, bmin=0, bmax=10, smin=0, smax=2, value=0):
     return {"name": name, "value": value, "flags": flags, "speed_min": smin, "speed_max": smax,
             "brightness_min": bmin, "brightness_max": bmax, "colors_min": colors,
-            "colors_max": colors, "speed": 1, "brightness": bmax, "direction": 0,
+            "colors_max": colors, "speed": min(max(1, smin), smax), "brightness": bmax,
+            "direction": 0,
             "color_mode": color_mode, "colors": [(0, 0, 0)] * colors}
 
 
@@ -78,7 +79,8 @@ class FakeOpenRGB:
     """Answers the SDK packets PC Monitor uses and records every packet it receives.
 
     Like OpenRGB 1.1 it applies UPDATEMODE only when the color mode is one the mode's flags
-    allow (otherwise it drops it without a word), and keeps the LED colors it is sent, so a
+    allow and the speed is inside the mode's speed range, either way round (otherwise it drops
+    it without a word), and keeps the LED colors it is sent, so a
     read-back shows what the board took (PCM-READ-011)."""
 
     def __init__(self, controllers=None, version=4, ignore=()):
@@ -163,8 +165,10 @@ class FakeOpenRGB:
                         idx = rd.i32()
                         m = r.parse_mode(rd, version)
                         c = self.controllers[dev]
+                        lo, hi = sorted((m["speed_min"], m["speed_max"]))
                         if 0 <= idx < len(c["modes"]) and r.color_mode_allowed(
-                                c["modes"][idx]["flags"], m["color_mode"]):
+                                c["modes"][idx]["flags"], m["color_mode"]) \
+                                and lo <= m["speed"] <= hi:
                             c["modes"][idx] = m
                             c["active_mode"] = idx
                     elif pkt == r.UPDATELEDS:

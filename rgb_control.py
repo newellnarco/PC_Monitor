@@ -504,6 +504,15 @@ def check_applied(steps, controller):
                 raise NotAppliedError(
                     "OpenRGB did not switch to %s (the board is still on %s)"
                     % (step[2]["name"], controller["modes"][controller["active_mode"]]["name"]))
+            # Same mode as before proves nothing on its own: compare what was asked of it.
+            got = controller["modes"][step[1]]
+            for key in ("brightness", "speed", "direction", "color_mode"):
+                if key in step[2] and key in got and got[key] != step[2][key]:
+                    raise NotAppliedError("OpenRGB did not take the %s %s"
+                                          % (step[2]["name"], key.replace("_", " ")))
+            if [tuple(c) for c in got.get("colors", [])] != \
+                    [tuple(c) for c in step[2].get("colors", [])]:
+                raise NotAppliedError("OpenRGB did not take the %s colors" % step[2]["name"])
         elif step[0] == "leds":
             if [tuple(c) for c in controller["colors"]] != [tuple(c) for c in step[1]]:
                 raise NotAppliedError("OpenRGB did not take the new colors")

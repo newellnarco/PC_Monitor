@@ -2201,3 +2201,9 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-READ-011 | Lighting changes were dropped by OpenRGB while the card said they worked |
+
+## 2026-12-01: CodeRabbit findings index for PR #19
+| CodeRabbit finding (PR #19) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [A dropped change to the mode the board is already on passes the read-back](https://github.com/newellnarco/PC_Monitor/pull/19#discussion_r4747336175) | Yes, fixed: `check_applied` also compares the mode's brightness, speed, direction, color mode and mode colors; test `test_a_dropped_change_to_the_current_mode_is_an_error_and_not_saved` (mutation-checked: without the comparison it fails) | PCM-READ-011 follow-up | `read-status` |
+| [The fake accepts a speed outside the mode's range](https://github.com/newellnarco/PC_Monitor/pull/19#discussion_r4747336180) | Yes, fixed: the fake drops an UPDATEMODE whose speed is outside its range (either way round); the fixture's default speed now sits in its range, as the real board reports Static and Direct (speed 0, range 0..0, read from OpenRGB's saved profile on the Office PC). Tests `test_fake_drops_a_mode_whose_speed_is_out_of_its_range` (mutation-checked) and `test_fixture_speeds_sit_inside_their_ranges_like_the_real_report` | PCM-READ-011 follow-up | `test-isolation` (the fake must refuse what the device refuses) |

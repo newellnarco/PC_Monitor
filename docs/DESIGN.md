@@ -1264,3 +1264,11 @@ Tests: unit `test_color_mode_is_one_the_modes_flags_allow`,
 integration `test_static_reaches_the_real_board_whose_static_reports_random` and
 `test_a_change_the_board_does_not_take_is_an_error_and_not_saved` (dropped mode, colors or
 resize).
+
+*Changes 2026-12-01 (F24, PR #19 review):* the read-back also compares the mode's brightness,
+speed, direction, color mode and mode colors with what was sent, so a dropped change to the
+mode the board is already on is caught too. The fake drops an UPDATEMODE whose speed is outside
+the mode's range, and its default speeds sit inside their ranges as on the real board. Tests:
+integration `test_a_dropped_change_to_the_current_mode_is_an_error_and_not_saved`,
+`test_fake_drops_a_mode_whose_speed_is_out_of_its_range`; unit
+`test_fixture_speeds_sit_inside_their_ranges_like_the_real_report`.
