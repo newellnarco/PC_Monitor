@@ -49,7 +49,7 @@ FACTORY_SETTINGS = {"interval": 1, "hidden": [], "window": None, "layout": None,
                     "fan_ranges": {"pump": [2000, 2600, 4200, 6000],
                                    "cpu_fan": [1, 400, 2200, 2800]},
                     "temp_targets": {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]},
-                    "psu_replaced_at": None}
+                    "psu_replaced_at": None, "theme": "dark", "font_scale": 100}
 
 
 @pytest.fixture

@@ -1,10 +1,17 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PC Monitor</title>
 <script>
+// F26: theme and font size before the first paint, from the copy the page keeps (the saved
+// setting is applied as soon as it arrives)
+try {
+  const look = JSON.parse(localStorage.getItem('pcm-look') || '{}');
+  if (look.theme === 'light' || look.theme === 'dark') document.documentElement.dataset.theme = look.theme;
+  if (look.font_scale >= 70 && look.font_scale <= 130) document.documentElement.style.setProperty('--fs', look.font_scale / 100);
+} catch (e) {}
 // Runs first: sends this page's errors and console output to debug.log (POST /api/log),
 // and reloads the page if the main script never starts.
 (function () {
@@ -30,17 +37,34 @@
 </script>
 <style>
   :root {
+    /* F26: every colour is a variable, set per theme; the dark values are the original look */
     --bg:#0d1117; --card:#161b22; --line:#262d36; --text:#e6edf3; --dim:#8b949e;
     --ok:#3fb950; --warn:#d29922; --bad:#f85149; --accent:#1f6feb;
     --gpu:#7ee787; --cpu:#58a6ff; --zone:#a78bfa;
+    --bar:#010409; --hover:#21262d; --edge:#30363d; --editline:#3d444d; --ontext:#fff;
+    --tipbg:#010409f2; --shadow:#0008; --plate:rgba(13,17,23,.82);
+    --grid:#262d36; --axis:#8b949e; --band:rgba(248,81,73,.13); --bandline:rgba(248,81,73,.55);
+    --bandtext:#ff7b72; --target:rgba(63,185,80,.6);
+    --fs:1;                     /* F26 font scale: every text size is multiplied by it */
+    color-scheme:dark;
+  }
+  :root[data-theme="light"] {
+    --bg:#eef1f5; --card:#ffffff; --line:#d0d7de; --text:#1f2328; --dim:#59636e;
+    --ok:#1a7f37; --warn:#9a6700; --bad:#cf222e; --accent:#0969da;
+    --gpu:#1a7f37; --cpu:#0969da; --zone:#8250df;
+    --bar:#f6f8fa; --hover:#e6eaef; --edge:#afb8c1; --editline:#8c959f; --ontext:#fff;
+    --tipbg:#fffffff5; --shadow:#1f232833; --plate:rgba(255,255,255,.88);
+    --grid:#e1e5ea; --axis:#59636e; --band:rgba(207,34,46,.09); --bandline:rgba(207,34,46,.55);
+    --bandtext:#cf222e; --target:rgba(26,127,55,.7);
+    color-scheme:light;
   }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--text);
-         font:14px/1.4 "Segoe UI",system-ui,sans-serif;
+         font:calc(14px*var(--fs))/1.4 "Segoe UI",system-ui,sans-serif;
          font-variant-numeric:tabular-nums; }
   header { display:flex; align-items:baseline; gap:12px; padding:10px 14px 0; }
-  h1 { font-size:15px; margin:0; font-weight:600; white-space:nowrap; }
-  #status { color:var(--dim); font-size:12px; white-space:nowrap; }
+  h1 { font-size:calc(15px*var(--fs)); margin:0; font-weight:600; white-space:nowrap; }
+  #status { color:var(--dim); font-size:calc(12px*var(--fs)); white-space:nowrap; }
   #status.dead { color:var(--bad); font-weight:600; }
 
   /* app mode: the header doubles as the frameless window's title/menu bar */
@@ -49,17 +73,23 @@
   /* last resort when the cards cannot fit the screen even at full width: scroll, never cut off */
   html:has(body.app.tall), body.app.tall { overflow-x:hidden; overflow-y:auto; }
   body.app header { position:sticky; top:0; z-index:5; padding:0 0 0 12px; height:32px;
-                    align-items:center; background:#010409; border-bottom:1px solid var(--line); }
+                    align-items:center; background:var(--bar); border-bottom:1px solid var(--line); }
   #drag { flex:1; align-self:stretch; display:flex; align-items:center; gap:12px;
           min-width:0; overflow:hidden; cursor:default; user-select:none; }
   .menu { display:none; align-self:stretch; }
   body.app .menu { display:flex; }
-  .menu button { background:none; border:0; color:var(--text); font:inherit; font-size:13px;
+  .menu button { background:none; border:0; color:var(--text); font:inherit; font-size:calc(13px*var(--fs));
                  padding:0 13px; cursor:pointer; }
-  .menu button:hover { background:#21262d; }
+  .menu button:hover, #prefs button:hover { background:var(--hover); }
   .menu button.on { background:var(--accent); }
   .menu #bExit:hover { background:var(--bad); }
-  #winsize { color:var(--dim); font-size:12px; align-self:center; margin-right:8px; display:none; }
+  /* F26: font size and theme, in the header of the page and of the app window */
+  #prefs { display:flex; align-items:center; gap:2px; margin-left:auto; align-self:stretch; }
+  #prefs button { background:none; border:0; color:var(--text); font:inherit; font-size:calc(13px*var(--fs));
+                  padding:0 9px; cursor:pointer; border-radius:5px; }
+  body:not(.app) #prefs button { padding:3px 9px; }
+  #prefs .sep { width:1px; align-self:stretch; margin:7px 4px; background:var(--line); }
+  #winsize { color:var(--dim); font-size:calc(12px*var(--fs)); align-self:center; margin-right:8px; display:none; }
   body.edit #winsize { display:block; }
   body.edit { outline:2px dashed var(--accent); outline-offset:-2px; }
 
@@ -74,17 +104,17 @@
   #gripTR { right:0; top:0; width:8px; height:8px; cursor:nesw-resize; }
   #gripBL { left:0; bottom:0; width:14px; height:14px; cursor:nesw-resize; }
   #gripC { right:0; bottom:0; width:16px; height:16px; cursor:nwse-resize;
-           background:linear-gradient(135deg,transparent 55%,#30363d 55%); }
+           background:linear-gradient(135deg,transparent 55%,var(--edge) 55%); }
   body.edit #gripC { background:linear-gradient(135deg,transparent 50%,var(--accent) 50%); }
 
   #toast { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); background:var(--accent);
-           color:#fff; padding:6px 14px; border-radius:6px; font-size:13px; opacity:0;
+           color:var(--ontext); padding:6px 14px; border-radius:6px; font-size:calc(13px*var(--fs)); opacity:0;
            transition:opacity .25s; pointer-events:none; z-index:7; white-space:nowrap; }
   #toast.show { opacity:1; }
 
   /* edit strip: interval + hidden cards */
   #editbar { display:none; flex-wrap:wrap; align-items:center; gap:6px 10px; margin:0 0 8px;
-             padding:7px 10px; border:1px dashed var(--accent); border-radius:8px; font-size:12px; }
+             padding:7px 10px; border:1px dashed var(--accent); border-radius:8px; font-size:calc(12px*var(--fs)); }
   body.edit #editbar { display:flex; }
   #editbar select { background:var(--card); color:var(--text); border:1px solid var(--line);
                     border-radius:5px; font:inherit; padding:2px 4px; }
@@ -95,7 +125,7 @@
   .chip.on { background:var(--accent); border-color:var(--accent); }
   .chip:disabled { opacity:.5; cursor:default; }
   .hidebtn { display:none; background:none; border:1px solid var(--line); color:var(--dim);
-             border-radius:5px; font:inherit; font-size:10px; letter-spacing:0; text-transform:none;
+             border-radius:5px; font:inherit; font-size:calc(10px*var(--fs)); letter-spacing:0; text-transform:none;
              padding:0 7px; cursor:pointer; margin-left:8px; flex:none; }
   .hidebtn:hover { color:var(--text); border-color:var(--bad); }
   body.edit .hidebtn { display:block; }
@@ -109,35 +139,35 @@
   .card > div { min-height:0; }
   /* only the graph card has a fixed height; other cards grow to fit their content, so they never scroll */
   .card.fixedh > h2 + div:not(.legend) { flex:1; }
-  body.edit .card { border-color:#3d444d; }
+  body.edit .card { border-color:var(--editline); }
   body.edit .card h2 { cursor:move; user-select:none; touch-action:none; }
   .rs { display:none; position:absolute; right:0; bottom:0; width:16px; height:16px; cursor:nwse-resize; z-index:3;
         touch-action:none; background:linear-gradient(135deg,transparent 50%,var(--accent) 50%); }
   body.edit .rs { display:block; }
   h2 select { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:5px;
-              font:inherit; font-size:11px; padding:1px 2px; }
-  .card h2 { margin:0 0 6px; font-size:11px; font-weight:600; letter-spacing:.09em;
+              font:inherit; font-size:calc(11px*var(--fs)); padding:1px 2px; }
+  .card h2 { margin:0 0 6px; font-size:calc(11px*var(--fs)); font-weight:600; letter-spacing:.09em;
              text-transform:uppercase; color:var(--dim); display:flex; align-items:center; gap:8px; }
   .card h2 .t { flex:none; }
   .card h2 .x { flex:1; min-width:0; text-align:right; text-transform:none; letter-spacing:0;
                 font-weight:400; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .big { font-size:26px; font-weight:600; line-height:1.1; white-space:nowrap; }
+  .big { font-size:calc(26px*var(--fs)); font-weight:600; line-height:1.1; white-space:nowrap; }
   /* equal fixed-fraction columns: a value changing width can't push its neighbours */
   .stats { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:8px; }
-  .stat .lbl { color:var(--dim); font-size:11px; white-space:nowrap; }
+  .stat .lbl { color:var(--dim); font-size:calc(11px*var(--fs)); white-space:nowrap; }
   /* Video card second row: VRAM (used/total) gets the wider first column, so "24.0/24.0" fits */
   .stats.vramrow { grid-auto-flow:row; grid-template-columns:1.5fr 1fr 1fr 1fr; }
   /* Network: four speed tiles in a 300 px card; a smaller number so "2500" fits (PCM-LAYOUT-017) */
-  .stats.netrow .big { font-size:22px; }
-  .big small.of { font-size:14px; font-weight:400; color:var(--dim); }
-  .sub { color:var(--dim); font-size:12px; margin-top:6px; white-space:nowrap; overflow:hidden;
+  .stats.netrow .big { font-size:calc(22px*var(--fs)); }
+  .big small.of { font-size:calc(14px*var(--fs)); font-weight:400; color:var(--dim); }
+  .sub { color:var(--dim); font-size:calc(12px*var(--fs)); margin-top:6px; white-space:nowrap; overflow:hidden;
          text-overflow:ellipsis; }
-  .pill { display:flex; align-items:center; gap:8px; font-size:17px; white-space:nowrap; font-weight:600; }
+  .pill { display:flex; align-items:center; gap:8px; font-size:calc(17px*var(--fs)); white-space:nowrap; font-weight:600; }
   .speed { display:flex; align-items:center; gap:8px; overflow:visible; }
   .speed span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
-  .speed .chip { flex:none; width:74px; font-size:12px; }
+  .speed .chip { flex:none; width:calc(74px*var(--fs)); font-size:calc(12px*var(--fs)); }
   .chip:disabled { opacity:.5; cursor:default; }
-  .pill small { margin-left:auto; min-width:6ch; text-align:right; font-size:12px; color:var(--dim);
+  .pill small { margin-left:auto; min-width:6ch; text-align:right; font-size:calc(12px*var(--fs)); color:var(--dim);
                 font-weight:400; }
   .dot { width:11px; height:11px; border-radius:50%; background:var(--dim); flex:none; }
   .ok .dot { background:var(--ok); box-shadow:0 0 8px var(--ok); }
@@ -149,57 +179,58 @@
            align-items:end; }
   .cores b { background:var(--cpu); border-radius:2px 2px 0 0; min-height:2px; transition:height .4s;
              opacity:.85; }
-  table { width:100%; border-collapse:collapse; font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-size:calc(13px*var(--fs)); }
   td { padding:3px 0; border-top:1px solid var(--line); }
   td:first-child { max-width:0; width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   tr:first-child td { border-top:0; }
   td.r { text-align:right; white-space:nowrap; padding-left:10px; }
   td .dot { display:inline-block; margin-right:7px; width:8px; height:8px; }
-  .note { color:var(--dim); font-size:12px; margin-top:6px; }
+  .note { color:var(--dim); font-size:calc(12px*var(--fs)); margin-top:6px; }
   /* Motherboard card: label / value rows; long values wrap rather than being cut off */
-  .kv { display:grid; grid-template-columns:max-content minmax(0,1fr); font-size:13px; margin:0; }
+  .kv { display:grid; grid-template-columns:max-content minmax(0,1fr); font-size:calc(13px*var(--fs)); margin:0; }
   .kv dt, .kv dd { margin:0; padding:3px 0; border-top:1px solid var(--line); }
   .kv dt { color:var(--dim); padding-right:10px; }
   .kv dd { text-align:right; overflow-wrap:anywhere; }
   .kv dt:first-child, .kv dt:first-child + dd { border-top:0; }
-  .kv .chip { font-size:11px; padding:0 8px; margin-left:6px; }
+  .kv .chip { font-size:calc(11px*var(--fs)); padding:0 8px; margin-left:6px; }
   .issue { display:flex; gap:8px; align-items:baseline; padding:3px 0; border-top:1px solid var(--line); }
   .issue:first-child { border-top:0; }
   .issue .dot { width:8px; height:8px; align-self:center; }
   .issue .txt { flex:1; min-width:0; }
-  .issue .when { color:var(--dim); font-size:12px; white-space:nowrap; }
+  .issue .when { color:var(--dim); font-size:calc(12px*var(--fs)); white-space:nowrap; }
   .issue.error .dot { background:var(--bad); box-shadow:0 0 6px var(--bad); }
   .issue.warn .dot { background:var(--warn); }
-  .issue.past { color:var(--dim); font-size:12px; }
+  .issue.past { color:var(--dim); font-size:calc(12px*var(--fs)); }
   .issue.past .txt { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }   /* full text on hover */
-  #evtip { position:fixed; z-index:8; display:none; max-width:340px; background:#010409f2;
-           border:1px solid #30363d; border-radius:6px; padding:7px 10px; font-size:12px;
-           line-height:1.45; pointer-events:none; box-shadow:0 4px 14px #0008; }
+  #evtip { position:fixed; z-index:8; display:none; max-width:340px; background:var(--tipbg);
+           border:1px solid var(--edge); border-radius:6px; padding:7px 10px; font-size:calc(12px*var(--fs));
+           line-height:1.45; pointer-events:none; box-shadow:0 4px 14px var(--shadow); }
   #evtip .when { color:var(--dim); margin-top:3px; }
   .issue.past .dot { box-shadow:none; opacity:.6; }
   #recent { max-height:230px; overflow-y:auto; margin-top:6px; padding-right:6px; scrollbar-width:thin;
-            scrollbar-color:#30363d transparent; }
+            scrollbar-color:var(--edge) transparent; }
   .card.fixedh #recent { max-height:none; }
-  .cap { color:var(--dim); font-size:11px; margin-top:8px; }
+  .cap { color:var(--dim); font-size:calc(11px*var(--fs)); margin-top:8px; }
   .legend { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin-bottom:6px; }
   .legend div { display:flex; align-items:center; gap:7px; }
   .legend i { width:14px; height:3px; border-radius:2px; }
-  .legend b { font-size:20px; font-weight:600; min-width:5ch; text-align:right; }
-  .legend span { color:var(--dim); font-size:12px; }
-  .legend .every { margin-left:auto; font-size:11px; }
+  .legend b { font-size:calc(20px*var(--fs)); font-weight:600; min-width:5ch; text-align:right; }
+  .legend span { color:var(--dim); font-size:calc(12px*var(--fs)); }
+  .legend .every { margin-left:auto; font-size:calc(11px*var(--fs)); }
   .legend select { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:5px;
-                   font:inherit; font-size:11px; padding:1px 2px; }
+                   font:inherit; font-size:calc(11px*var(--fs)); padding:1px 2px; }
   .chartwrap { position:relative; flex:1 1 320px; min-height:140px; }
   /* the reading row never gives up height to the chart (it was squeezed under it at 240 px) */
   .card.graph .legend { flex:none; }
   canvas { width:100%; height:100%; display:block; }
-  .tip { position:absolute; pointer-events:none; background:#010409ee; border:1px solid var(--line);
-         border-radius:6px; padding:6px 9px; font-size:12px; white-space:nowrap; display:none; }
+  .tip { position:absolute; pointer-events:none; background:var(--tipbg); border:1px solid var(--line);
+         border-radius:6px; padding:6px 9px; font-size:calc(12px*var(--fs)); white-space:nowrap; display:none; }
 </style>
 </head>
 <body>
 <header>
   <div id="drag" class="pywebview-drag-region"><h1>PC Monitor <span id="host"></span></h1><span id="status">connecting…</span></div>
+  <div id="prefs"><button id="bFontDown" aria-label="Smaller text">A&#8722;</button><button id="bFontUp" aria-label="Larger text">A+</button><span class="sep"></span><button id="bTheme" aria-label="Switch between light and dark"></button></div>
   <span id="winsize"></span>
   <div class="menu"><button id="bEdit" title="Hide cards, change the reading interval">Edit</button><button id="bSave" style="display:none" title="Keep this window size, position and card layout for next time">Save</button><button id="bMin" title="Minimize to the system tray">&#8211;</button><button id="bMax" title="Maximize">&#9633;</button><button id="bExit" title="Close">&#10005;</button></div>
 </header>
@@ -208,7 +239,7 @@
 <div id="toast"></div><div id="evtip"></div>
 <main>
  <div id="editbar">
-   <span>Drag a card by its title to move it, by its corner to resize. Cards make room for each other and keep an even gap.</span><button class="chip" id="bReset">Reset layout</button>
+   <span>Drag a card by its title to move it, by its corner to resize. Cards snap to a grid, so sizes match and every gap is the same.</span><button class="chip" id="bReset">Reset layout</button>
    <span class="sep"></span><span id="hiddenlbl">Hidden cards:</span><span id="hiddenlist"></span>
  </div>
  <div id="board">
@@ -240,13 +271,15 @@
 <script>
 const $ = id => document.getElementById(id);
 const SERIES = [
-  {key:'gpu',  label:'GPU',               color:'#7ee787'},
-  {key:'cpu',  label:'CPU package',       color:'#58a6ff'},
-  {key:'zone', label:'Motherboard', color:'#a78bfa'},
+  {key:'gpu',  label:'GPU',               color:'var(--gpu)'},     // colours follow the theme (F26)
+  {key:'cpu',  label:'CPU package',       color:'var(--cpu)'},
+  {key:'zone', label:'Motherboard', color:'var(--zone)'},
 ];
 const CARD_NAMES = {issues:'Events', power:'Power', net:'Network', cpu:'CPU', gpu:'Video card', mem:'Memory', fans:'Fans', mobo:'Motherboard',
                     temp_gpu:'GPU temperature', temp_cpu:'CPU temperature', temp_board:'Motherboard temperature'};
-const CARD_W = 300, GAP = 8, PAD = 14, TEMP_MIN_H = 240;      // fixed card width, column gap, page padding (px)
+// F26 grid: column pitch 102 px (96 + 6 gap), row pitch 19 px (13 + 6 gap); a normal card is 3
+// columns (300 px), the smallest temperature card 13 rows (241 px); PAD: page padding (px)
+const COL = 102, ROWP = 19, GAP = 6, PAD = 14, CARD_W = 300, TEMP_MIN_H = 241;
 // Each temperature card shows SECS_PER_PX seconds per pixel of plot width, so a wider card shows
 // more time (DESIGN.md F18). HIST_KEEP: seconds of history kept, from the server's history_seconds.
 const SECS_PER_PX = 6;
@@ -256,7 +289,17 @@ const hist = {t:[], gpu:[], cpu:[], zone:[]};
 const FAN_RANGES = {pump: [2000, 2600, 4200, 6000], cpu_fan: [1, 400, 2200, 2800]};
 // F22: [target, limit] °F per temperature series; green at or below target, yellow to the limit, red above
 const TEMP_TARGETS = {gpu: [167, 176], cpu: [158, 176], zone: [113, 131]};
-const prefs = {interval:1, hidden:[], layout:null, top_procs:5, events_shown:5, fan_ranges: FAN_RANGES, temp_targets: TEMP_TARGETS};
+const prefs = {interval:1, hidden:[], layout:null, top_procs:5, events_shown:5, fan_ranges: FAN_RANGES, temp_targets: TEMP_TARGETS,
+               theme:'dark', font_scale:100};
+// F26: font size (percent steps) and colour theme
+let FONT_SCALES = [70, 80, 90, 100, 110, 120, 130], FS = 1;
+// start from what the head script applied, so the page doesn't change look until the saved setting arrives
+prefs.theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+prefs.font_scale = Math.round((parseFloat(document.documentElement.style.getPropertyValue('--fs')) || 1) * 100);
+const THEME_VARS = ['--bg', '--card', '--line', '--text', '--dim', '--ok', '--warn', '--bad', '--accent', '--gpu', '--cpu',
+                    '--zone', '--bar', '--hover', '--edge', '--editline', '--ontext', '--tipbg', '--shadow', '--plate',
+                    '--grid', '--axis', '--band', '--bandline', '--bandtext', '--target'];
+const cssVar = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 let lastOk = 0;
 const isGraph = c => c.classList.contains('graph');           // the temperature cards (DESIGN.md F18)
 
@@ -516,7 +559,11 @@ function drawChart(c) {
   if (cv.width !== Math.round(W*dpr) || cv.height !== Math.round(H*dpr)) { cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr); }
   ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.clearRect(0,0,W,H);
-  const L = 40, R = 12, T = 8, B = 22, pw = W-L-R, ph = H-T-B;
+  // margins and text follow the font size; colours follow the theme (F26)
+  const L = Math.round(40 * FS), R = 12, T = 8, B = Math.round(22 * FS), pw = W-L-R, ph = H-T-B;
+  const pal = {grid: cssVar('--grid'), axis: cssVar('--axis'), band: cssVar('--band'), bandline: cssVar('--bandline'),
+               bandtext: cssVar('--bandtext'), target: cssVar('--target'), plate: cssVar('--plate'), line: cssVar('--' + c.key)};
+  const font = Math.round(11 * FS * 10) / 10 + 'px "Segoe UI",sans-serif';
   // the time shown follows the plot's width, capped at the history kept
   const WINDOW = Math.max(60, Math.min(Math.round(pw * SECS_PER_PX), HIST_KEEP));
   const now = hist.t.length ? hist.t[hist.t.length-1] : Date.now()/1000, t0 = now - WINDOW;
@@ -532,11 +579,11 @@ function drawChart(c) {
   // light red band: everything above the recommended limit, the same on every card
   // kept inside the plot: readings all above the limit shade the whole plot (CodeRabbit PR #7)
   const yLim = limitOnScale ? Math.min(T + ph, Math.max(T, Y(lim))) : top;
-  ctx.fillStyle = 'rgba(248,81,73,.13)'; ctx.fillRect(L, T, pw, yLim - T);
-  ctx.strokeStyle = 'rgba(248,81,73,.55)'; ctx.lineWidth = 1; ctx.setLineDash([4,4]);
+  ctx.fillStyle = pal.band; ctx.fillRect(L, T, pw, yLim - T);
+  ctx.strokeStyle = pal.bandline; ctx.lineWidth = 1; ctx.setLineDash([4,4]);
   ctx.beginPath(); ctx.moveTo(L, Math.round(yLim)+.5); ctx.lineTo(W-R, Math.round(yLim)+.5); ctx.stroke(); ctx.setLineDash([]);
-  ctx.font = '11px "Segoe UI",sans-serif'; ctx.lineWidth = 1;
-  ctx.strokeStyle = '#262d36'; ctx.fillStyle = '#8b949e';
+  ctx.font = font; ctx.lineWidth = 1;
+  ctx.strokeStyle = pal.grid; ctx.fillStyle = pal.axis;
   ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
   for (let v = lo; v <= hi; v += step) {
     const y = Math.round(Y(v)) + .5;
@@ -556,14 +603,14 @@ function drawChart(c) {
   // drawn after the grid so a grid row at the same height can't cover it (CodeRabbit PR #9)
   const targetY = target >= lo && target <= hi ? Math.round(Y(target)) + .5 : null;
   if (targetY != null) {
-    ctx.strokeStyle = 'rgba(63,185,80,.6)'; ctx.setLineDash([6,4]);
+    ctx.strokeStyle = pal.target; ctx.setLineDash([6,4]);
     ctx.beginPath(); ctx.moveTo(L, targetY); ctx.lineTo(W-R, targetY); ctx.stroke(); ctx.setLineDash([]);
   }
 
   // The line: up to HIST_KEEP points, so each pixel column draws only its first, lowest,
   // highest and last reading, which looks the same as drawing them all.
   const maxGap = Math.max(5, prefs.interval * 3 + 2);   // longer = server was down / PC asleep
-  ctx.lineWidth = 1.6; ctx.lineJoin = 'round'; ctx.strokeStyle = c.s.color; ctx.beginPath();
+  ctx.lineWidth = 1.6; ctx.lineJoin = 'round'; ctx.strokeStyle = pal.line; ctx.beginPath();
   let open = false, prev = 0, n = 0, col = null;
   const put = (x, v) => { open ? ctx.lineTo(x, Y(v)) : ctx.moveTo(x, Y(v)); open = true; };
   const flush = () => {
@@ -587,16 +634,16 @@ function drawChart(c) {
   // ---- labels last, on a backing plate, so no grid or data line runs through the text
   const plate = (parts, x, y) => {          // parts: [[text, colour], ...]; y = top of text
     const w = parts.reduce((n, p) => n + ctx.measureText(p[0]).width + 12, 0) - 12;
-    ctx.fillStyle = 'rgba(13,17,23,.82)'; ctx.fillRect(x - 5, y - 3, w + 10, 18);
+    ctx.fillStyle = pal.plate; ctx.fillRect(x - 5, y - 3, w + 10, Math.round(18 * FS));
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
     for (const [txt, color] of parts) { ctx.fillStyle = color; ctx.fillText(txt, x, y); x += ctx.measureText(txt).width + 12; }
   };
-  ctx.font = '11px "Segoe UI",sans-serif';
+  ctx.font = font;
   const bandLabel = limitOnScale ? 'Above recommended (over ' + lim + '°F)' : 'Over ' + lim + '°F (above this scale)';
   // the plate sits right of where the band is sampled (tests read the band's colour at its left edge)
-  plate([[bandLabel, '#ff7b72']], L + 24, limitOnScale ? T + 4 : T + 3);
+  plate([[bandLabel, pal.bandtext]], L + 24, limitOnScale ? T + 4 : T + 3);
   // what was drawn, for the tests (DESIGN.md F18)
-  c.drawn = {lo, hi, limitOnScale, n, L, pw, window: WINDOW, bandTop: T, yLim, plotBottom: T + ph, band: yLim > T, bandLabel, overlays: 0, limit: lim, target, targetY};   // overlays: lines other than the sensor's (none since 2026-11-30)
+  c.drawn = {lo, hi, limitOnScale, n, L, pw, window: WINDOW, bandTop: T, yLim, plotBottom: T + ph, band: yLim > T, bandLabel, overlays: 0, limit: lim, target, targetY, colors: pal};   // overlays: lines other than the sensor's (none since 2026-11-30)
 
   if (c.hoverX != null && hist.t.length) {
     const target = t0 + (c.hoverX - L)/pw*WINDOW;
@@ -606,10 +653,10 @@ function drawChart(c) {
     const t = hist.t[i];
     if (Math.abs(t - target) < Math.max(30, prefs.interval) && t >= t0) {
       const x = X(t);
-      ctx.strokeStyle = '#8b949e'; ctx.lineWidth = 1;
+      ctx.strokeStyle = pal.axis; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, H-B); ctx.stroke();
-      if (a[i] != null) { ctx.fillStyle = c.s.color; ctx.beginPath(); ctx.arc(x, Y(a[i]), 3.5, 0, 7); ctx.fill(); }
-      tip.innerHTML = `<div style="color:#8b949e">${new Date(t*1000).toLocaleTimeString()}</div>` +
+      if (a[i] != null) { ctx.fillStyle = pal.line; ctx.beginPath(); ctx.arc(x, Y(a[i]), 3.5, 0, 7); ctx.fill(); }
+      tip.innerHTML = `<div style="color:var(--dim)">${new Date(t*1000).toLocaleTimeString()}</div>` +
         `<div><span style="color:${c.s.color}">●</span> ${c.s.label}: <b>${a[i] == null ? 'n/a' : a[i].toFixed(1) + ' °F'}</b></div>`;
       tip.style.display = 'block';
       tip.style.left = Math.max(0, Math.min(x + 12, W - tip.offsetWidth - 4)) + 'px';
@@ -631,53 +678,93 @@ function push(t, temps) {
   if (cut) { hist.t.splice(0, cut); for (const s of SERIES) hist[s.key].splice(0, cut); }
 }
 
-// ---------- layout
-// Automatic: fixed-width cards packed into as many columns as fit, shortest column first.
-// Manual: once a card is dragged or resized (Edit mode), every card keeps the
-// position and size the user gave it (prefs.layout) until "Reset layout".
+// ---------- layout (DESIGN.md F26, docs/design/grid-layout-themes.md)
+// Every card sits on one grid: columns of 96 px and rows of 13 px, 6 px apart, so every gap
+// is the same and sizes snap to the same values. Automatic: a fixed plan puts each small
+// card in a column, kept until the layout really changes, so cards never hop between columns.
+// Manual: once a card is dragged or resized (Edit mode), every card keeps the place and size
+// the user gave it (prefs.layout) until "Reset layout". Card heights only grow during a
+// session, so a list that shrinks and grows again doesn't move the cards below it.
 const cards = [...document.querySelectorAll('[data-card]')];
 const isHidden = c => prefs.hidden.includes(c.dataset.card);
-const snap = v => Math.round(v / 10) * 10;
+const spanW = k => k * COL - GAP, spanH = k => k * ROWP - GAP;            // size of k grid units
+const colsOf = w => Math.max(1, Math.round((w + GAP) / COL));               // nearest whole units
+const rowsOf = h => Math.max(1, Math.round((h + GAP) / ROWP));
+const rowsUp = h => Math.max(1, Math.ceil((h + GAP) / ROWP - 1e-6));       // enough rows for h px
+const snapX = x => Math.max(0, Math.round(x / COL) * COL), snapY = y => Math.max(0, Math.round(y / ROWP) * ROWP);
+// smallest card: 3 columns (300 px), wider for large fonts so no number is clipped
+const minCols = () => Math.max(3, Math.ceil((CARD_W * FS + GAP) / COL - 1e-9));
+const cardW = () => spanW(minCols());
+const TEMP_MIN_ROWS = rowsUp(TEMP_MIN_H);
 // Height available for cards in the app window: the screen's usable height minus the bar above the board.
 const boardTop = () => Math.ceil($('board').getBoundingClientRect().top + window.scrollY);
 const roomH = () => APP ? screen.availHeight - boardTop() - PAD : Infinity;
 let autoMinCols = 1;          // fewest columns whose packed height still fits on the screen
-// most columns the screen is wide enough for (the app window can never be wider than its screen)
-const screenCols = () => APP ? Math.max(1, Math.floor((screen.availWidth - 2*PAD + GAP) / (CARD_W + GAP))) : Infinity;
-function autoRects() {
+// most card columns the screen is wide enough for (the app window can never be wider than its screen)
+const screenCols = () => APP ? Math.max(1, Math.floor((screen.availWidth - 2*PAD + GAP) / (minCols() * COL))) : Infinity;
+let grown = {};               // rows each card's content has needed this session (heights only grow)
+let plan = null;              // automatic layout: {key, colOf: {card id: column}}
+let dataReady = false;        // the first real readings have been drawn (the plan is made again then)
+// The layout really changed: measure heights afresh and make a new plan.
+function relayout() { grown = {}; plan = null; }
+// Put a saved layout on the grid: older layouts used 8 px gaps and 10 px snapping.
+function snapLayout(lay) {
+  if (!lay) return lay;
+  const mc = minCols();
+  for (const [id, r] of Object.entries(lay)) {
+    const graph = id.startsWith('temp_');
+    r.x = snapX(r.x); r.y = snapY(r.y); r.w = spanW(Math.max(mc, colsOf(r.w)));
+    r.h = r.h ? spanH(Math.max(graph ? TEMP_MIN_ROWS : 1, rowsOf(r.h))) : null;
+  }
+  return lay;
+}
+// Rows a card's content needs at its current width, never fewer than it needed earlier.
+function needRows(c) {
+  const id = c.dataset.card, rows = Math.max(rowsUp(c.offsetHeight), grown[id] || 0);
+  return (grown[id] = rows);
+}
+function autoRects(nat) {
   const shown = cards.filter(c => !isHidden(c));
   const small = shown.filter(c => !isGraph(c)), graphs = shown.filter(isGraph);   // graphs: DESIGN.md F18
-  for (const c of shown) { c.style.width = CARD_W + 'px'; c.style.height = ''; c.style.minHeight = ''; c.classList.remove('fixedh'); }
-  const hs = small.map(c => c.offsetHeight), gh = Math.max(0, ...graphs.map(c => c.offsetHeight)), room = roomH();
-  // the temperature cards go below the others, side by side, as many to a row as there are columns
-  const rowsOf = n => Math.ceil(graphs.length / n);
-  const pack = n => {
+  const mc = minCols(), pitch = mc * COL, room = roomH();
+  const rows = Object.fromEntries(small.map(c => [c.dataset.card, needRows(c)]));
+  const gRows = Math.max(TEMP_MIN_ROWS, ...graphs.map(c => rowsUp(nat[c.dataset.card] || 0)));
+  const perRow = n => Math.max(1, Math.min(3, n, graphs.length));
+  // shortest column first, in page order; heights in rows
+  const assign = n => {
+    const colH = Array(n).fill(0), colOf = {};
+    for (const c of small) { const i = colH.indexOf(Math.min(...colH)); colOf[c.dataset.card] = i; colH[i] += rows[c.dataset.card]; }
+    return colOf;
+  };
+  const stack = (n, colOf) => {
     const colH = Array(n).fill(0), r = {};
-    small.forEach((c, k) => {
-      const i = colH.indexOf(Math.min(...colH));
-      r[c.dataset.card] = {x: i * (CARD_W + GAP), y: colH[i], w: CARD_W, h: null};
-      colH[i] += hs[k] + GAP;
-    });
-    const top = Math.max(0, ...colH), rows = rowsOf(n);
-    return {r, top, rows, total: top + rows * gh + Math.max(0, rows - 1) * GAP};
+    for (const c of small) {
+      const id = c.dataset.card, i = colOf[id] ?? 0;
+      r[id] = {x: i * pitch, y: colH[i] * ROWP, w: spanW(mc), h: spanH(rows[id])};
+      colH[i] += rows[id];
+    }
+    const top = Math.max(0, ...colH), gr = Math.ceil(graphs.length / perRow(n));
+    return {r, top, gr, total: (top + gr * gRows) * ROWP - GAP};
   };
   const maxN = Math.max(1, Math.min(Math.max(small.length, graphs.length), screenCols()));
   // A layout taller than the screen is avoided by using more columns (this also sets the
-  // minimum window width), but never more than fit the screen's width: past that the graph
-  // shrinks and, as a last resort, the window scrolls (see layout()).
+  // minimum window width), but never more than fit the screen's width: past that the graphs
+  // shrink and, as a last resort, the window scrolls (see layout()).
   autoMinCols = 1;
-  while (autoMinCols < maxN && pack(autoMinCols).total > room) autoMinCols++;
-  const fitN = Math.floor((window.innerWidth - 2*PAD + GAP + 4) / (CARD_W + GAP));
-  const cols = Math.max(1, Math.min(maxN, Math.max(fitN, autoMinCols)));
-  const p = pack(cols);
+  while (autoMinCols < maxN && stack(autoMinCols, assign(autoMinCols)).total > room) autoMinCols++;
+  const fitN = Math.floor((window.innerWidth - 2*PAD + GAP + 4) / pitch);
+  const n = Math.max(1, Math.min(maxN, Math.max(fitN, autoMinCols)));
+  const key = [n, mc, prefs.hidden.join(), prefs.top_procs, prefs.events_shown, dataReady].join('|');
+  if (!plan || plan.key !== key) plan = {key, colOf: assign(n)};
+  const p = stack(n, plan.colOf);
   // last resort on a short screen: the temperature cards share whatever height is left,
-  // down to TEMP_MIN_H (past that the window scrolls)
-  const fullW = cols * CARD_W + (cols - 1) * GAP;
-  const h = p.total > room ? Math.max(TEMP_MIN_H, Math.floor((room - p.top - (p.rows - 1) * GAP) / p.rows)) : null;
+  // down to their smallest size (past that the window scrolls)
+  let gr = gRows;
+  if (p.total > room) gr = Math.max(TEMP_MIN_ROWS, Math.floor(((room + GAP) / ROWP - p.top) / p.gr));
+  const per = perRow(n), span = Math.floor(n * mc / per);
   graphs.forEach((c, i) => {
-    const row = Math.floor(i / cols), inRow = Math.min(cols, graphs.length - row * cols);
-    const w = Math.floor((fullW - (inRow - 1) * GAP) / inRow);
-    p.r[c.dataset.card] = {x: (i % cols) * (w + GAP), y: p.top + row * ((h || gh) + GAP), w, h};
+    const row = Math.floor(i / per);
+    p.r[c.dataset.card] = {x: (i % per) * span * COL, y: (p.top + row * gr) * ROWP, w: spanW(span), h: spanH(gr)};
   });
   return p.r;
 }
@@ -690,37 +777,38 @@ function dropOversizedLayout() {
   const w = Math.max(0, ...Object.values(prefs.layout).map(r => r.x + r.w));
   if (w + 2*PAD <= screen.availWidth) return false;
   window.pmLog('info', `saved card layout is ${w} px wide, screen is ${screen.availWidth} px: using the automatic layout`);
-  prefs.layout = null;
+  prefs.layout = null; relayout();
   setTimeout(() => toast('Saved layout was wider than this screen, so cards were rearranged. Save to keep it'), 500);
   return true;
 }
 function layout() {
   dropOversizedLayout();
   for (const c of cards) c.style.display = isHidden(c) ? 'none' : '';
-  const manual = !!prefs.layout, rects = prefs.layout || autoRects();
+  const manual = !!prefs.layout;
+  if (manual) snapLayout(prefs.layout);
   const shown = cards.filter(c => !isHidden(c));
-  // 1) apply sizes, then measure real heights (most cards size to their content)
+  // 1) each card at its width with its natural height, measured in one pass
+  for (const c of shown) {
+    const r = manual && prefs.layout[c.dataset.card];
+    c.style.width = (r ? r.w : cardW()) + 'px';
+    c.style.height = ''; c.classList.remove('fixedh');
+  }
+  const nat = Object.fromEntries(shown.map(c => [c.dataset.card, c.offsetHeight]));
+  const rects = manual ? prefs.layout : autoRects(nat);
+  // 2) sizes: a card is never shorter than its content (PCM-LAYOUT-003), and the graphs, which
+  //    fill whatever space they get, at least their smallest height
   const items = [], late = [];
   for (const c of shown) {
-    const r = rects[c.dataset.card];
+    const id = c.dataset.card, r = rects[id];
     if (!r) { late.push(c); continue; }
-    // Never smaller than the content needs: at least CARD_W wide (the width every card is
-    // designed for), and a chosen height is only a minimum, so content that grows (a longer
-    // list, a wrapped line) makes the card taller and the layout makes room. Only the graph,
-    // which fills whatever space it gets, has a fixed height (at least TEMP_MIN_H).
-    if (r.w < CARD_W) r.w = CARD_W;
     const graph = isGraph(c);
-    if (graph && r.h && r.h < TEMP_MIN_H) r.h = TEMP_MIN_H;
-    c.style.left = r.x + 'px'; c.style.width = r.w + 'px';
-    c.style.height = graph && r.h ? r.h + 'px' : '';
-    c.style.minHeight = !graph && r.h ? r.h + 'px' : '';
-    c.classList.toggle('fixedh', graph && !!r.h);
-    items.push({c, id: c.dataset.card, x: r.x, y: r.y, w: r.w});
+    const rows = graph ? Math.max(TEMP_MIN_ROWS, r.h ? rowsOf(r.h) : rowsUp(nat[id]))
+                       : Math.max(r.h ? rowsOf(r.h) : 1, needRows(c));
+    items.push({c, id, graph, x: r.x, y: r.y, w: r.w, h: spanH(rows)});
   }
-  for (const it of items) it.h = it.c.offsetHeight;
-  // 2) manual layout: cards stay where the person put them and never overlap. They are
+  // 3) manual layout: cards stay where the person put them and never overlap. They are
   //    settled top to bottom (the one being dragged first, left where the pointer has it):
-  //    a card that would land on another is pushed straight down below it, GAP apart.
+  //    a card that would land on another is pushed straight down below it, one gap apart.
   //    Nothing slides up or left by itself (that made a dropped card snap back, PCM-LAYOUT-004).
   if (manual) {
     items.sort((a, b) => (b.id === draggingId) - (a.id === draggingId) || a.y - b.y || a.x - b.x);
@@ -736,20 +824,27 @@ function layout() {
     }
   }
   let W = 0, H = 0;
-  for (const it of items) { it.c.style.left = it.x + 'px'; it.c.style.top = it.y + 'px'; W = Math.max(W, it.x + it.w); H = Math.max(H, it.y + it.h); }
+  for (const it of items) W = Math.max(W, it.x + it.w), H = Math.max(H, it.y + it.h);
   for (const c of late) {                   // revealed after a manual layout: add below everything
-    const r = rects[c.dataset.card] = {x: 0, y: H ? H + GAP : 0, w: CARD_W, h: null};
-    c.style.left = r.x + 'px'; c.style.top = r.y + 'px'; c.style.width = r.w + 'px'; c.style.height = ''; c.style.minHeight = ''; c.classList.remove('fixedh');
-    W = Math.max(W, r.x + r.w); H = Math.max(H, r.y + c.offsetHeight);
+    const id = c.dataset.card, graph = isGraph(c);
+    const r = rects[id] = {x: 0, y: H ? H + GAP : 0, w: cardW(), h: null};
+    const rows = graph ? Math.max(TEMP_MIN_ROWS, rowsUp(nat[id])) : needRows(c);
+    items.push({c, id, graph, x: r.x, y: r.y, w: r.w, h: spanH(rows)});
+    W = Math.max(W, r.x + r.w); H = Math.max(H, r.y + spanH(rows));
+  }
+  for (const it of items) {
+    const s = it.c.style;
+    s.left = it.x + 'px'; s.top = it.y + 'px'; s.width = it.w + 'px'; s.height = it.h + 'px';
+    it.c.classList.toggle('fixedh', it.graph);
   }
   $('board').style.width = W + 'px'; $('board').style.height = H + 'px';
   if (APP) document.body.classList.toggle('tall', H > roomH() + 1);
-  $('editbar').style.width = Math.max(W, CARD_W) + 'px';
+  $('editbar').style.width = Math.max(W, cardW()) + 'px';
   draw();
 }
 window.addEventListener('resize', () => { layout(); fit(); });
 
-// Move (drag the card title) and resize (drag its corner): Edit mode only.
+// Move (drag the card title) and resize (drag its corner): Edit mode only, on the grid.
 function freeze() {          // switch from automatic to manual, keeping what is on screen
   if (prefs.layout) return;
   prefs.layout = {};
@@ -763,6 +858,7 @@ function dragger(handle, card, onMove) {
     if (!document.body.classList.contains('edit') || e.target.closest('button,select')) return;
     freeze(); handle.setPointerCapture(e.pointerId); e.preventDefault();
     draggingId = card.dataset.card;
+    if (handle.classList.contains('rs')) delete grown[draggingId];   // a resize may make it smaller again
     const r = prefs.layout[card.dataset.card];
     st = {px: e.clientX, py: e.clientY, x: r.x, y: r.y, w: r.w, h: card.offsetHeight};
   });
@@ -773,10 +869,10 @@ function dragger(handle, card, onMove) {
     // Never refuse a move or resize: keep it inside the screen's width instead. Lower is
     // fine; if the cards get taller than the screen, the window scrolls.
     // A resize stops at the screen's right edge (the card stays put); a move stops the whole
-    // card at the edge.
+    // card at the edge. Both stay on the grid.
     const right = APP ? screen.availWidth - 2*PAD : Infinity;
-    if (handle.classList.contains('rs')) r.w = Math.max(CARD_W, Math.min(r.w, right - r.x));
-    else r.x = Math.max(0, Math.min(r.x, right - r.w));
+    if (handle.classList.contains('rs')) r.w = spanW(Math.max(minCols(), Math.min(colsOf(r.w), Math.floor((right - r.x + GAP) / COL))));
+    else r.x = Math.max(0, Math.min(r.x, Math.floor((right - r.w) / COL) * COL));
     layout();
   });
   const end = () => {
@@ -794,17 +890,17 @@ function dragger(handle, card, onMove) {
   handle.addEventListener('pointerup', end); handle.addEventListener('pointercancel', end);
 }
 for (const c of cards) {
-  dragger(c.querySelector('h2'), c, (r, st, dx, dy) => { r.x = Math.max(0, snap(st.x + dx)); r.y = Math.max(0, snap(st.y + dy)); });
+  dragger(c.querySelector('h2'), c, (r, st, dx, dy) => { r.x = snapX(st.x + dx); r.y = snapY(st.y + dy); });
   const rs = document.createElement('div'); rs.className = 'rs'; rs.title = 'Drag to resize';
   c.appendChild(rs);
   dragger(rs, c, (r, st, dx, dy) => {
-    r.w = Math.max(CARD_W, snap(st.w + dx));
-    r.h = Math.max(isGraph(c) ? TEMP_MIN_H : 0, snap(st.h + dy));
+    r.w = spanW(Math.max(minCols(), colsOf(st.w + dx)));
+    r.h = spanH(Math.max(isGraph(c) ? TEMP_MIN_ROWS : 1, rowsOf(st.h + dy)));
   });
 }
 
 // ---------- hide / reveal cards, reading interval (Edit mode)
-$('bReset').onclick = () => { prefs.layout = null; layout(); fit(); checkDirty(); toast('Automatic layout restored. Save to keep it'); };
+$('bReset').onclick = () => { prefs.layout = null; relayout(); layout(); fit(); checkDirty(); toast('Automatic layout restored. Save to keep it'); };
 for (const c of cards) {
   const b = document.createElement('button');
   b.className = 'hidebtn'; b.textContent = 'Hide'; b.title = 'Hide this card';
@@ -814,7 +910,7 @@ for (const c of cards) {
 function hiddenChanged() {
   $('hiddenlbl').textContent = prefs.hidden.length ? 'Hidden cards (click to show):' : 'No hidden cards';
   $('hiddenlist').innerHTML = prefs.hidden.map(id => `<button class="chip" data-id="${id}">+ ${CARD_NAMES[id]}</button>`).join(' ');
-  layout(); fit(); checkDirty();
+  relayout(); layout(); fit(); checkDirty();
 }
 $('hiddenlist').onclick = e => {
   const b = e.target.closest('[data-id]'); if (!b) return;
@@ -840,16 +936,43 @@ for (const sel of intervalSels) sel.onchange = async () => {
   toast('Reading temperatures every ' + sel.selectedOptions[0].textContent);
 };
 $('evshown').onchange = async () => {
-  prefs.events_shown = +$('evshown').value;
+  prefs.events_shown = +$('evshown').value; relayout();
   await postSettings({events_shown: prefs.events_shown});
   toast('Listing the last ' + prefs.events_shown + ' event' + (prefs.events_shown > 1 ? 's' : ''));
 };
 $('topprocs').onchange = async () => {
-  prefs.top_procs = +$('topprocs').value;
+  prefs.top_procs = +$('topprocs').value; relayout();
   await postSettings({top_procs: prefs.top_procs});
   toast('Listing the top ' + prefs.top_procs + ' process' + (prefs.top_procs > 1 ? 'es' : ''));
 };
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 1800); }
+
+// ---------- font size and theme (F26): saved at once, like the list lengths
+function applyLook() {
+  const root = document.documentElement, fsOld = FS;
+  root.dataset.theme = prefs.theme;
+  FS = prefs.font_scale / 100; root.style.setProperty('--fs', FS);
+  const i = FONT_SCALES.indexOf(prefs.font_scale);
+  $('bFontDown').title = `Smaller text (now ${prefs.font_scale} %)`; $('bFontUp').title = `Larger text (now ${prefs.font_scale} %)`;
+  $('bFontDown').disabled = i <= 0; $('bFontUp').disabled = i >= FONT_SCALES.length - 1;
+  $('bTheme').textContent = prefs.theme === 'dark' ? '\u2600' : '\u263E';
+  $('bTheme').title = prefs.theme === 'dark' ? 'Switch to the light theme' : 'Switch to the dark theme';
+  try { localStorage.setItem('pcm-look', JSON.stringify({theme: prefs.theme, font_scale: prefs.font_scale})); } catch (e) {}
+  if (FS !== fsOld) relayout();      // every card's content changed size
+}
+const setLook = async (change, msg) => {
+  Object.assign(prefs, change); applyLook(); layout(); fit();
+  const r = await postSettings(change);
+  toast(r.ok ? msg : 'Could not save');
+};
+const stepFont = d => {
+  const i = FONT_SCALES.indexOf(prefs.font_scale), j = Math.max(0, Math.min(FONT_SCALES.length - 1, (i < 0 ? FONT_SCALES.indexOf(100) : i) + d));
+  if (FONT_SCALES[j] !== prefs.font_scale) setLook({font_scale: FONT_SCALES[j]}, 'Text size ' + FONT_SCALES[j] + ' %');
+};
+$('bFontDown').onclick = () => stepFont(-1);
+$('bFontUp').onclick = () => stepFont(1);
+$('bTheme').onclick = () => setLook({theme: prefs.theme === 'dark' ? 'light' : 'dark'}, prefs.theme === 'dark' ? 'Light theme' : 'Dark theme');
+applyLook();
 
 // ---------- unsaved changes: Save is shown only while the window or the cards differ from what is stored
 let savedKey = null, savedGeo = null;
@@ -868,7 +991,7 @@ const APP = new URLSearchParams(location.search).has('app');
 const api = () => window.pywebview && window.pywebview.api && window.pywebview.api.geometry ? window.pywebview.api : null;
 // Smallest window (CSS px) that still shows every visible card in full.
 const minW = () => Math.min(prefs.layout ? $('board').offsetWidth + 2*PAD
-                                         : autoMinCols * CARD_W + (autoMinCols - 1) * GAP + 2*PAD, screen.availWidth);
+                                         : autoMinCols * minCols() * COL - GAP + 2*PAD, screen.availWidth);
 const contentH = () => Math.ceil($('board').getBoundingClientRect().top + window.scrollY + $('board').offsetHeight + PAD);
 const maxH = () => screen.availHeight;
 const contentW = () => $('board').offsetWidth + 2*PAD;
@@ -962,7 +1085,9 @@ async function tick() {
   try {
     const d = await (await fetch('/api/now', {cache:'no-store'})).json();
     if (d.t) {
-      render(d); push(d.temps_t, d.temps); legend(); layout();
+      render(d); push(d.temps_t, d.temps); legend();
+      if (!dataReady) { dataReady = true; relayout(); }   // plan the columns with real content (F26)
+      layout();
       lastOk = Date.now();
       if (lastErr) { window.pmLog('info', 'updates working again'); lastErr = null; }
       const age = Date.now() / 1000 - d.t;   // the server answers but its readings stopped (PCM-READ-013)
@@ -981,7 +1106,7 @@ async function tick() {
     // bounded, so a server that accepts but never answers cannot stop the updates from starting
     const s = await (await fetch('/api/settings', {cache:'no-store', signal:AbortSignal.timeout(5000)})).json();
     if (s.history_seconds) HIST_KEEP = s.history_seconds;
-    prefs.interval = s.interval; prefs.hidden = s.hidden || []; prefs.layout = s.layout || null;
+    prefs.interval = s.interval; prefs.hidden = s.hidden || []; prefs.layout = snapLayout(s.layout || null);
     savedKey = prefsKey(); savedGeo = s.window || null;
     const opts = s.intervals.map(v => `<option value="${v}">${v >= 60 ? v/60 + ' min' : v + ' s'}</option>`).join('');
     for (const sel of intervalSels) { sel.innerHTML = opts; sel.value = s.interval; }
@@ -989,6 +1114,10 @@ async function tick() {
     prefs.top_procs = s.top_procs || 5; prefs.events_shown = s.events_shown || 5;
     if (s.fan_ranges) prefs.fan_ranges = {...FAN_RANGES, ...s.fan_ranges};
     if (s.temp_targets) prefs.temp_targets = {...TEMP_TARGETS, ...s.temp_targets};
+    if (s.font_scales) FONT_SCALES = s.font_scales;
+    if (s.theme) prefs.theme = s.theme;
+    if (s.font_scale) prefs.font_scale = s.font_scale;
+    applyLook();
     $('topprocs').innerHTML = $('evshown').innerHTML = counts;
     $('topprocs').value = prefs.top_procs; $('evshown').value = prefs.events_shown;
     const h = await (await fetch('/api/history', {cache:'no-store', signal:AbortSignal.timeout(5000)})).json();

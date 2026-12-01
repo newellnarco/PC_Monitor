@@ -14,7 +14,7 @@ APP_FILES = sorted(n for n in os.listdir(ROOT) if n.endswith((".py", ".ps1")) or
 # Factory defaults written into the copy, so the developer's own settings never reach the
 # subprocess's `import server` (PCM-ISO-008).
 FACTORY_SETTINGS = {"interval": 1, "hidden": [], "window": None, "layout": None,
-                    "top_procs": 5, "events_shown": 5}
+                    "top_procs": 5, "events_shown": 5, "theme": "dark", "font_scale": 100}
 
 WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="job objects are Windows-only")
 

@@ -70,6 +70,22 @@ def test_settings_get_includes_choices(api, srv):
     assert s["temp_targets"] == {"gpu": [167, 176], "cpu": [158, 176], "zone": [113, 131]}
 
 
+def test_settings_round_trip_theme_and_font_scale(api, srv):
+    """F26: the page saves the theme and font size at once and gets them back on reload."""
+    s = json.loads(api("GET", "/api/settings")[2])
+    assert (s["theme"], s["font_scale"]) == ("dark", 100)
+    assert s["font_scales"] == [70, 80, 90, 100, 110, 120, 130]
+    hdr = {"Content-Type": "application/json", "Origin": f"http://{srv.HOST}:{srv.PORT}"}
+    status, _, data = api("POST", "/api/settings", json.dumps({"theme": "light", "font_scale": 90}), hdr)
+    assert status == 200
+    assert (json.loads(data)["theme"], json.loads(data)["font_scale"]) == ("light", 90)
+    s = json.loads(api("GET", "/api/settings")[2])
+    assert (s["theme"], s["font_scale"]) == ("light", 90)
+    with open(srv.SETTINGS_FILE, encoding="utf-8") as f:
+        saved = json.load(f)
+    assert (saved["theme"], saved["font_scale"]) == ("light", 90)
+
+
 def test_settings_post_temp_targets(api, srv):
     hdr = {"Content-Type": "application/json", "Origin": f"http://{srv.HOST}:{srv.PORT}"}
     body = json.dumps({"temp_targets": {"zone": [104, 122], "gpu": [180, 170]}})

@@ -2430,3 +2430,47 @@ the branch is cut.
 | [Record discovery failures and recovery](https://github.com/newellnarco/PC_Monitor/pull/25#discussion_r4748943253) | Yes, fixed: `virtual_nics` returns the reason; `refresh_virtual_nics` keeps the last good list, logs the failure once through `log_failure` and the recovery once. `test_virtual_adapter_refresh_keeps_the_last_list_and_logs_changes_once` (mutation-checked). | PCM-READ-015 follow-up | `read-status` |
 | [Start the discovery worker outside the sampler retry scope](https://github.com/newellnarco/PC_Monitor/pull/25#discussion_r4748943258) | Yes, fixed: `virtual_nics_loop` starts once with the other loops; `test_virtual_adapter_loop_is_not_started_by_the_sampler`. | PCM-READ-015 follow-up | `read-status` |
 | [The bottom resize-handle guard can fail on a handle that nothing covers](https://github.com/newellnarco/PC_Monitor/pull/25#discussion_r4748943265) | Yes, fixed: the guard keeps handles that overlap the window on both axes and tests the center of their visible part. | PCM-ISO-020 follow-up | `test-isolation` |
+
+## 2026-12-01: PCM-LAYOUT-018 — cards jumped around, gaps were uneven, resized cards couldn't match
+- **Family:** `layout-interaction`
+- **Discovered:** 2026-12-01, the owner: "everything jumps around, buffers between cards is
+  inconsistent, resizing doesn't always allow the same size as other tiles that should be."
+- **Symptom:** in the automatic layout, cards hopped between columns every few seconds; gaps
+  between neighbours were 8 to 18 px; two cards dragged to "the same" size ended a few px apart.
+- **Root cause:** `layout()` ran every second and the automatic layout re-packed every card into
+  whichever column was shortest at that moment, using heights that follow live content (an
+  event, a process name, the speed test line), so a few px of growth moved every later card.
+  Places and sizes snapped to 10 px from where the drag started, with an 8 px gap, so edges and
+  sizes rarely lined up.
+- **Fix:** F26 (docs/design/grid-layout-themes.md): one grid (columns 96 px + 6 px gap, rows
+  13 px + 6 px gap); every place and size is whole units, so every gap is 6 px; the automatic
+  layout keeps a fixed column plan until the layout really changes; card heights only grow
+  during a session. Old saved layouts are snapped to the grid when loaded.
+- **Prevention:** system `tests/system/test_layout_grid.py`: every card on the grid, neighbours
+  exactly one gap apart, cards stay put while lists grow and shrink every second, resizes land on
+  the same sizes, moves land on the grid, old pixel layouts snap. Mutation-checked: with heights
+  allowed to shrink again `test_cards_stay_put_while_content_changes` fails; with the column
+  stacking off by one row `test_neighbouring_cards_are_one_gap_apart` fails; every new layout
+  test fails on the old page.
+- **Family-level guard:** the grid tests check every visible card, in browser and app-window
+  mode, at the smallest and largest font size, so any later card or layout change is checked
+  for the whole family (grid, gaps, overlap, clipping) and not one card.
+- **Lesson:** a layout that runs every second must be stable under its own input: decide
+  placement once and let live content only add room, never reshuffle.
+
+## 2026-12-01: note — `test_video_card_vram_tile` fails in the Linux sandbox only (pre-existing)
+- **Family:** `test-isolation`
+- **Discovered:** 2026-12-01, full suite in the cloud sandbox on main 447104b before any change:
+  `values cut off: ['2100']` (the GPU Clock tile). The sandbox has no Segoe UI and its fallback
+  font is wider. Not seen on the Office PC.
+- **Status:** left as is here (same result before and after F26). Next time: pick a test font
+  the sandbox has with Segoe UI's widths, or size the check against the real font only on Windows.
+
+| Id | Entry |
+|---|---|
+| PCM-LAYOUT-018 | Cards jumped around, gaps were uneven, resized cards couldn't match |
+
+## 2026-12-01: CodeRabbit findings index for PR #26
+| CodeRabbit finding (PR #26) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Use the shared `open_page` fixture in the old-layout test](https://github.com/newellnarco/PC_Monitor/pull/26#discussion_r4749164460) | Yes, fixed: `test_old_pixel_layout_is_snapped_to_the_grid` now uses `open_page(app=True)`, so a `console.error` the page logs while snapping an old layout fails it. No product failure, so no new entry. | PCM-LAYOUT-018 follow-up | `ci-check-accuracy` |

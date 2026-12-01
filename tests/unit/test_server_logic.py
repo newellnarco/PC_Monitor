@@ -590,3 +590,19 @@ def test_virtual_adapter_loop_is_not_started_by_the_sampler(srv):
     """CodeRabbit PR #25: the sampler restarts after a crash; a worker it started would pile up."""
     import inspect
     assert "virtual_nics_loop" not in inspect.getsource(srv._sampler)
+
+# ---- F26 (docs/design/grid-layout-themes.md): theme and font size settings
+def test_theme_and_font_scale_are_validated(srv):
+    assert (srv.settings["theme"], srv.settings["font_scale"]) == ("dark", 100)
+    srv.apply_settings({"theme": "light", "font_scale": 80})
+    assert (srv.settings["theme"], srv.settings["font_scale"]) == ("light", 80)
+    for bad_theme, bad_scale in (("blue", 85), ("", 0), (None, None), (1, True), (["dark"], "90"),
+                                 ("Light", 140), ("dark ", 60), ({}, 100.5)):
+        srv.apply_settings({"theme": bad_theme, "font_scale": bad_scale})
+        assert (srv.settings["theme"], srv.settings["font_scale"]) == ("light", 80), (bad_theme, bad_scale)
+    assert srv.FONT_SCALES == (70, 80, 90, 100, 110, 120, 130)
+    for v in srv.FONT_SCALES:
+        srv.apply_settings({"font_scale": v})
+        assert srv.settings["font_scale"] == v
+    srv.apply_settings({"theme": "dark"})
+    assert srv.settings["theme"] == "dark"

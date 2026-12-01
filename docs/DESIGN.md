@@ -1371,3 +1371,15 @@ its own timer now; if one does again, it needs its own test.
 - Resize drags in `tests/system/test_app_window.py` scroll the handle to the middle of the
   window and check nothing covers it first. New guard:
   `test_real_window_resize_corners_are_reachable_at_the_bottom`.
+
+## F26. Snap grid layout, font size and light/dark themes (added 2026-12-01)
+The full design is in [docs/design/grid-layout-themes.md](design/grid-layout-themes.md). In short:
+cards sit on one grid (columns 96 px + 6 px gap, rows 13 px + 6 px gap), so every gap is 6 px and
+sizes snap to the same values; the automatic layout keeps a fixed column plan and card heights only
+grow during a session, so cards stop jumping; new settings `font_scale` (70 to 130 %, A− / A+ in the
+header) and `theme` (dark or light, toggle in the header) save at once.
+
+### F11 change (2026-12-01): grid instead of masonry (PCM-LAYOUT-018)
+The 300 px column packing, 10 px snapping and 8 px gap of F11 are replaced by the F26 grid. The
+smallest temperature card is 241 px (13 rows) instead of 240 px. Saved layouts keep their format
+and are snapped to the grid when loaded.
