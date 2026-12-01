@@ -4,7 +4,7 @@ setting, and the light and dark themes. Same server and browser fixtures as test
 import pytest
 
 import test_dashboard as td
-from test_dashboard import (BASE, CARDS, FAKE_PYWEBVIEW, NO_OVERFLOW, NO_OVERLAP, OLD_LAYOUT, TEMP_CARDS,
+from test_dashboard import (BASE, CARDS, NO_OVERFLOW, NO_OVERLAP, OLD_LAYOUT, TEMP_CARDS,
                             _drag, _fast_net, _get, _post, saving, wait_live)
 
 # the same fixtures as test_dashboard.py (this module gets its own server)
@@ -143,25 +143,16 @@ def test_moved_card_lands_on_the_grid(open_page, restore_settings):
     assert page.evaluate(NO_OVERLAP) == []
 
 
-def test_old_pixel_layout_is_snapped_to_the_grid(server, browser, restore_settings):
-    """A layout saved with the old 8 px gaps and 10 px snapping shows up on the grid."""
+def test_old_pixel_layout_is_snapped_to_the_grid(open_page, restore_settings):
+    """A layout saved with the old 8 px gaps and 10 px snapping shows up on the grid.
+    (CodeRabbit PR #26) Uses open_page, so an error the page catches and logs fails it too."""
     _post("/api/settings", {"layout": OLD_LAYOUT, "hidden": []})
-    ctx = browser.new_context(viewport={"width": 1400, "height": 1000})
-    ctx.add_init_script(FAKE_PYWEBVIEW)
-    page = ctx.new_page()
-    errors = []
-    page.on("pageerror", lambda e: errors.append(str(e)))
-    try:
-        page.goto(BASE + "/?app=1")
-        wait_live(page, errors)
-        _settle(page)
-        boxes = page.evaluate(BOXES)
-        assert off_grid(boxes) == {}, off_grid(boxes)
-        assert page.evaluate(NO_OVERLAP) == []
-        assert all(b["w"] >= 300 for b in boxes.values())
-    finally:
-        ctx.close()
-    assert not errors, errors
+    page = open_page(app=True)
+    _settle(page)
+    boxes = page.evaluate(BOXES)
+    assert off_grid(boxes) == {}, off_grid(boxes)
+    assert page.evaluate(NO_OVERLAP) == []
+    assert all(b["w"] >= 300 for b in boxes.values())
 
 
 @pytest.mark.parametrize("app", [False, True], ids=["browser", "app-window"])

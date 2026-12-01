@@ -2469,3 +2469,8 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-LAYOUT-018 | Cards jumped around, gaps were uneven, resized cards couldn't match |
+
+## 2026-12-01: CodeRabbit findings index for PR #26
+| CodeRabbit finding (PR #26) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Use the shared `open_page` fixture in the old-layout test](https://github.com/newellnarco/PC_Monitor/pull/26#discussion_r4749164460) | Yes, fixed: `test_old_pixel_layout_is_snapped_to_the_grid` now uses `open_page(app=True)`, so a `console.error` the page logs while snapping an old layout fails it. No product failure, so no new entry. | PCM-LAYOUT-018 follow-up | `ci-check-accuracy` |
