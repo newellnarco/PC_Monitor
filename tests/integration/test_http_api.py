@@ -37,6 +37,13 @@ def test_unknown_path_is_404(api):
     assert api("GET", "/nope")[0] == 404
 
 
+@pytest.mark.parametrize("path", ["/api/gpu", "/api/rgb"])
+def test_the_removed_hardware_control_routes_are_gone(api, path):
+    """PCM-GPU-025: the GPU controls and Lighting APIs were removed (owner, 2026-12-01)."""
+    assert api("GET", path)[0] == 404
+    assert api("POST", path, b"{\"preset\": \"gaming\"}")[0] == 403
+
+
 def test_now_returns_latest_snapshot(api, srv):
     srv.latest.update({"t": 1, "cpu": {"usage": 5}})
     status, ctype, body = api("GET", "/api/now")

@@ -1272,3 +1272,49 @@ the mode's range, and its default speeds sit inside their ranges as on the real 
 integration `test_a_dropped_change_to_the_current_mode_is_an_error_and_not_saved`,
 `test_fake_drops_a_mode_whose_speed_is_out_of_its_range`; unit
 `test_fixture_speeds_sit_inside_their_ranges_like_the_real_report`.
+
+## F25. PC Monitor only reads the hardware (added 2026-12-01)
+Owner, 2026-12-01: "kill settings you changed the gpu, pump or cpu or other fans. and let asus
+gpu tweak and the bios do it." Then: "stop and remove any changes you made to fans pump, cpu
+and lighting and just keep the fan display like it was and get rid of lighting and gpu
+controls." This replaces F20 (GPU controls) and F24 (motherboard lighting). Those sections stay
+above as history (this file is append-only), but neither feature exists any more.
+
+- **Removed:**
+  - the GPU controls card and the Lighting card;
+  - `GET`/`POST /api/gpu`, `POST /api/gpu/setup`, `GET`/`POST /api/rgb`, which now answer
+    404 and 403;
+  - the server's in-process GPU fan loop;
+  - `gpu_control.py`, `gpu_fans.py`, `gpu_helper.py`, `gpu_service.py`, `gpu_setup.ps1`,
+    `gpu_acl.ps1` and `rgb_control.py`, with their tests;
+  - `gpuctl` from the card list. A saved layout or hidden list naming it is dropped on load.
+- **Kept unchanged:**
+  - the Fans card (rows, F21 colors, the note about headers reading 0 RPM);
+  - the Video card;
+  - GPU readings from `nvidia-smi`, which only reads;
+  - LibreHardwareMonitor readings;
+  - the `psu_replaced_at` setting. It is unused now, but kept so saved settings stay valid.
+- **Who controls what:** ASUS GPU Tweak II controls the GPU (power, clocks, fans). The BIOS
+  controls the CPU fan, the pump and the system fans. The board's own lighting settings
+  control the lights.
+- **On the Office PC:**
+  - The scheduled tasks "PC Monitor GPU" and "PC Monitor GPU watchdog" were turned off on
+    2026-12-01 and are deleted when this is deployed.
+  - The admin-only helper folder `%ProgramFiles%\PC Monitor` and the files in
+    `%ProgramData%\PC Monitor` are deleted too.
+  - The saved choices `rgb_choice.json` and the GPU request are removed.
+  - OpenRGB is uninstalled by the lighting thread.
+- **Board fan control** was designed (a draft F25 on a local branch) and dropped before it was
+  pushed, by the same decision.
+
+Tests:
+- unit `tests/unit/test_read_only.py`: no source file changes GPU limits, clocks or fans,
+  writes an LHM control, talks to OpenRGB, registers or runs a scheduled task, or asks for
+  elevation; the removed modules are gone;
+- integration `test_the_removed_hardware_control_routes_are_gone`;
+- system `test_the_page_has_no_hardware_controls`; `test_every_card_has_exactly_one_resize_grip`
+  is kept (PCM-LAYOUT-016).
+
+Not yet covered: PCM-LAYOUT-013 (a card that grows on its own timer must re-run the layout)
+was tested only through the GPU controls card, so that test went with it. No card grows on
+its own timer now; if one does again, it needs its own test.
