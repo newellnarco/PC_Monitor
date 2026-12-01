@@ -1318,3 +1318,14 @@ Tests:
 Not yet covered: PCM-LAYOUT-013 (a card that grows on its own timer must re-run the layout)
 was tested only through the GPU controls card, so that test went with it. No card grows on
 its own timer now; if one does again, it needs its own test.
+
+### F5 change (2026-12-01): each GPU fan's own percent (PCM-READ-012)
+- **What:** `_lhm_walk` also reads LHM's Control sensors (duty cycle, read only). Each GPU fan
+  row on the Fans card takes its percent from the control with the same hardware and name
+  (`GPU Fan 1`, `GPU Fan 2`). nvidia-smi's `fan.speed` is the first fan's only, so it is used
+  just for a card with a single fan row and no LHM control. A second fan with no control shows
+  no percent rather than the first fan's.
+- **Why:** the owner saw 71 % for both GPU fans while GPU Tweak showed 71 % and 58 %.
+- **Tests:** unit tests in `tests/unit/test_server_logic.py` (walk collects controls; per-fan
+  percents; no copying to a second fan; single-fan fallback).
+- **Not yet covered:** a sampler-level test that the Fans list uses `gpu_fan_pcts`.

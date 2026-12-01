@@ -270,6 +270,50 @@ def test_lhm_walk_extracts_temps_and_fans(srv):
     assert fans == [{"name": "CPU Fan", "hw": "ASUS Board", "rpm": 1200.0}]
 
 
+# PCM-READ-012: each GPU fan shows its own duty cycle, read from LHM's controls
+GPU = "NVIDIA GeForce RTX 3090 Ti"
+LHM_GPU_TREE = {"Text": "Sensor", "Children": [{"Text": "OFFICE", "Children": [
+    {"Text": GPU, "ImageURL": "images_icon/nvidia.png", "Children": [
+        {"Text": "Fans", "ImageURL": "images_icon/fan.png", "Children": [
+            {"Text": "GPU Fan 1", "Type": "Fan", "Value": "1855 RPM"},
+            {"Text": "GPU Fan 2", "Type": "Fan", "Value": "1450 RPM"}]},
+        {"Text": "Controls", "ImageURL": "images_icon/control.png", "Children": [
+            {"Text": "GPU Fan 1", "Type": "Control", "Value": "71.0 %"},
+            {"Text": "GPU Fan 2", "Type": "Control", "Value": "58,0 %"}]}]}]}]}
+
+
+def test_lhm_walk_reads_each_gpu_fan_control(srv):
+    temps, fans, controls = [], [], []
+    srv._lhm_walk(LHM_GPU_TREE, [], set(), temps, fans, controls)
+    assert fans == [{"name": "GPU Fan 1", "hw": GPU, "rpm": 1855.0},
+                    {"name": "GPU Fan 2", "hw": GPU, "rpm": 1450.0}]
+    assert controls == [{"name": "GPU Fan 1", "hw": GPU, "pct": 71.0},
+                        {"name": "GPU Fan 2", "hw": GPU, "pct": 58.0}]
+
+
+def test_each_gpu_fan_gets_its_own_percent_not_the_first_fans(srv):
+    """GPU Tweak showed Fan 71 % and Fan2 58 %; the card showed 71 % for both, because
+    nvidia-smi's fan.speed (first fan only) was copied to every GPU fan row."""
+    temps, fans, controls = [], [], []
+    srv._lhm_walk(LHM_GPU_TREE, [], set(), temps, fans, controls)
+    rows = [dict(f, pct=None) for f in fans]
+    srv.gpu_fan_pcts(rows, controls, 71)
+    assert [r["pct"] for r in rows] == [71.0, 58.0]
+
+
+def test_a_second_gpu_fan_without_a_control_shows_no_percent(srv):
+    rows = [{"name": "GPU Fan 1", "hw": GPU, "rpm": 1855.0, "pct": None},
+            {"name": "GPU Fan 2", "hw": GPU, "rpm": 1450.0, "pct": None}]
+    srv.gpu_fan_pcts(rows, [], 71)
+    assert [r["pct"] for r in rows] == [None, None]      # never the first fan's percent
+
+
+def test_a_single_gpu_fan_falls_back_to_nvidia_smi(srv):
+    rows = [{"name": "GPU Fan 1", "hw": GPU, "rpm": 1855.0, "pct": None}]
+    srv.gpu_fan_pcts(rows, [], 64)
+    assert rows[0]["pct"] == 64
+
+
 # ------------------------------------------------------------ issue tracking
 def test_issue_waits_for_hold_time(srv):
     found = {"cpu_temp": ("CPU", "warn", "hot", 3)}

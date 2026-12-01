@@ -729,13 +729,19 @@ def mem_loop():
 
 
 # ------------------------------------------- LibreHardwareMonitor (if running)
-lhm_state = {"ok": False, "cpu_temp": None, "temps": [], "fans": [], "at": 0.0}
+lhm_state = {"ok": False, "cpu_temp": None, "temps": [], "fans": [], "controls": [], "at": 0.0}
 
 
-def _lhm_walk(node, trail, kinds, temps, fans):
+def _lhm_walk(node, trail, kinds, temps, fans, controls=None):
+    """Collect temperatures, fan speeds and (read only) fan duty cycles from LHM's tree."""
     text = node.get("Text", "")
     kind = os.path.basename(node.get("ImageURL", "")).split(".")[0]
     typ = node.get("Type")
+    if typ == "Control" and controls is not None:
+        m = re.match(r"-?[\d.,]+", node.get("Value", "") or "")
+        if m:
+            controls.append({"name": text, "hw": trail[2] if len(trail) > 2 else "",
+                             "pct": float(m.group().replace(",", "."))})
     if typ in ("Temperature", "Fan"):
         m = re.match(r"-?[\d.,]+", node.get("Value", "") or "")
         if m:
@@ -747,7 +753,19 @@ def _lhm_walk(node, trail, kinds, temps, fans):
             else:
                 fans.append({"name": text, "hw": hw, "rpm": val})
     for child in node.get("Children", []):
-        _lhm_walk(child, trail + [text], kinds | {kind}, temps, fans)
+        _lhm_walk(child, trail + [text], kinds | {kind}, temps, fans, controls)
+
+
+def gpu_fan_pcts(rows, controls, smi_pct):
+    """Each GPU fan row's duty cycle (PCM-READ-012). LHM reports one control per GPU fan,
+    named like its fan ("GPU Fan 2"); nvidia-smi's fan.speed is only the first fan's, so it
+    is used only when the card has a single fan row and LHM gave no control."""
+    by_name = {(c["hw"], c["name"]): c["pct"] for c in controls}
+    for f in rows:
+        f["pct"] = by_name.get((f["hw"], f["name"]))
+    if len(rows) == 1 and rows[0]["pct"] is None:
+        rows[0]["pct"] = smi_pct
+    return rows
 
 
 def lhm_loop():
@@ -761,8 +779,8 @@ def lhm_loop():
                 conn = http.client.HTTPConnection(url.hostname, url.port, timeout=2)
             conn.request("GET", url.path, headers={"Connection": "keep-alive"})
             tree = json.loads(conn.getresponse().read())
-            temps, fans = [], []
-            _lhm_walk(tree, [], set(), temps, fans)
+            temps, fans, controls = [], [], []
+            _lhm_walk(tree, [], set(), temps, fans, controls)
             cpu = [t for t in temps if t["cpu"]]
             pick = None
             for pat in ("package", "tctl", "core max", "core average"):
@@ -772,7 +790,7 @@ def lhm_loop():
             cpu_temp = pick["value"] if pick else (
                 max(t["value"] for t in cpu) if cpu else None)
             lhm_state.update(ok=True, cpu_temp=cpu_temp, temps=temps, fans=fans,
-                             at=time.time())
+                             controls=controls, at=time.time())
             time.sleep(1)
         except Exception as e:
             log_failure("LibreHardwareMonitor", e)
@@ -1414,8 +1432,9 @@ def _sampler():
             fans += [{"name": f["name"], "hw": f["hw"], "rpm": f["rpm"], "pct": None}
                      for f in lhm["fans"]]
         gpu_rows = [f for f in fans if "nvidia" in f["hw"].lower()]
-        for f in gpu_rows:  # LHM has the RPM; add nvidia-smi's duty cycle
-            f["pct"] = gpu["fan_pct"] if gpu else None
+        # LHM has each fan's RPM and duty cycle; nvidia-smi's is the first fan's only
+        gpu_fan_pcts(gpu_rows, lhm.get("controls", []) if lhm_ok else [],
+                     gpu["fan_pct"] if gpu else None)
         if gpu and gpu["fan_pct"] is not None and not gpu_rows:
             fans.append({"name": "GPU fan", "hw": gpu["name"], "rpm": None,
                          "pct": gpu["fan_pct"]})

@@ -2230,3 +2230,29 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-GPU-025 | Hardware control removed; PC Monitor only reads |
+
+## 2026-12-01: PCM-READ-012 — the Fans card showed the first GPU fan's percent for both GPU fans
+- **Family:** `read-status`
+- **Discovered:** 2026-12-01, the owner on the Office PC: ASUS GPU Tweak II showed Fan 71 % and
+  Fan2 58 %, while PC Monitor's Fans card showed 71 % for both GPU fans ("percentages always
+  seems to stay 71%"). The owner also saw "800 as a base": that was GPU Fan 2's real RPM.
+- **Symptom:** both GPU fan rows always had the same percent; the RPMs were right.
+- **Root cause:** the sampler copied nvidia-smi's `fan.speed` into every GPU fan row, but
+  nvidia-smi reports only the first fan's duty cycle. LibreHardwareMonitor has one control
+  per GPU fan (`/gpu-nvidia/0/control/1` and `/control/2`, named like the fans), which
+  `_lhm_walk` ignored.
+- **Fix:** `_lhm_walk` also collects LHM's Control sensors (read only), and `gpu_fan_pcts`
+  gives each GPU fan row the control with the same hardware and name. nvidia-smi's percent is
+  used only when the card has one fan row and LHM has no control for it. Nothing is written.
+- **Prevention:** `test_lhm_walk_reads_each_gpu_fan_control`,
+  `test_each_gpu_fan_gets_its_own_percent_not_the_first_fans`,
+  `test_a_second_gpu_fan_without_a_control_shows_no_percent` and
+  `test_a_single_gpu_fan_falls_back_to_nvidia_smi`. Mutation-checked: copying nvidia-smi's
+  percent to every row again fails 2 of them. Not covered: the sampler's call to
+  `gpu_fan_pcts` itself (no sampler-level test of the Fans list yet).
+- **Lesson:** a value one source reports for "the device" may belong to only one of its parts.
+  Check what each reading really covers before showing it on every row.
+
+| Id | Entry |
+|---|---|
+| PCM-READ-012 | The Fans card showed the first GPU fan's percent for both GPU fans |
