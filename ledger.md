@@ -2302,3 +2302,63 @@ the branch is cut.
 |---|---|---|---|
 | [Make space for every fan speed](https://github.com/newellnarco/PC_Monitor/pull/23#discussion_r4747927921) | Yes, and the Office PC's real-window test caught it too (`test_real_window_resizes_and_cards_move`: the GPU card overflowed, which also pushed the board card off its grip). Fixed: the tile shows one number (the fastest fan) and turns red, with each fan's RPM in its tip, when one GPU fan is stopped while another spins; the Fans card lists every fan. Passed in the real window on the Office PC; `test_stopped_gpu_fans_are_listed_and_the_tile_shows_each_fan` mutation-checked | PCM-READ-013 follow-up | `layout-interaction` |
 | [Fan duty cycles can stay blank when LHM names a control differently from its fan](https://github.com/newellnarco/PC_Monitor/pull/23#discussion_r4747927927) | Yes (on the Office PC the names match, but LHM numbers them from different counts). Fixed: a fan with no same-named control is paired with the control whose SensorId has the same number on the same hardware. Test `test_a_control_named_apart_from_its_fan_is_matched_by_sensor_id` (mutation-checked) | PCM-READ-012 follow-up | `read-status` |
+
+## 2026-12-01: PCM-READ-014 — isolated live review: board chart dip, app memory, CPU use, latency, link speed, GPU hot-spot colors
+- **Family:** `read-status`
+- **Discovered:** 2026-12-01, the second reading-accuracy review the owner asked for ("review in
+  isolation from this session and knowledge of the code or its design or function"). The
+  reviewer ran in its own worktree with no docs, ledger or hints, read the code, and compared
+  the program's `/api/now` and `/api/history` with the Office PC's own sources (read only).
+- **Symptom (seen live unless marked):**
+  - The Motherboard chart had 62 points at 27.9 °C (82 °F), the frozen ACPI zone, among real
+    board readings of 41.5–48.5 °C. They were written after every start, before LHM answered.
+  - Per-program memory was the full working set summed per exe. For example, claude.exe × 16
+    showed 3050 MB, where Task Manager (private working set) shows 1781 MB.
+  - CPU usage was psutil's % Processor Time (21.7 %), where Task Manager shows % Processor
+    Utility (31.8 %).
+  - Internet latency jumped between 7 and 130 ms: one connect, timed inside the busy process.
+  - A 10 Gb adapter showed "4.3 Gb link", because psutil's speed is 32 bits.
+  - The GPU hot-spot and memory-junction tiles turned red at 176 °F, while their event starts
+    at 212 °F (from the code).
+- **Root cause:** each value came from a source that only approximates what the owner compares
+  it with (Task Manager, GPU Tweak, the board sensor). Nothing checked the program against
+  the PC's own figures.
+- **Fix:**
+  - `pick_board_temp` never charts the ACPI zone, which is still used for the alert.
+    `load_history` drops `board_t` from rows with no CPU reading (written before LHM answered).
+  - `mem_loop` sums `\Process(*)\Working Set - Private` (`private_by_name`/`proc_bytes`), with
+    the working set as the fallback.
+  - `cpu_usage` uses `% Processor Utility`, capped at 100. The per-core bars stay
+    % Processor Time.
+  - `steady_latency` takes the median of 3 connects.
+  - `link_mbps` gives None for 4294, shown as "up, over 4 Gb".
+  - `gpuHotColor` turns red over 212 °F.
+- **Prevention:** unit tests `test_motherboard_reading_never_mixes_sensors` (changed),
+  `test_history_reload_drops_acpi_rows_written_before_lhm_answered`,
+  `test_cpu_usage_is_processor_utility_like_task_manager`,
+  `test_latency_is_the_median_of_a_few_connects`,
+  `test_per_program_memory_is_the_private_working_set` and
+  `test_a_link_over_4_gb_is_not_shown_as_4_3_gb`. The integration test
+  `test_history_rows_start_with_every_sensor` was changed. The page test
+  `test_gpu_hot_spot_and_memory_turn_red_where_the_event_starts` was added. Each fix was
+  reverted on its own and its test failed (9 mutations).
+- **Not fixed (plausible):**
+  - Network totals can double-count vEthernet traffic.
+  - Speed-test upload counts buffered bytes, and the speed test was failing with 429 when checked.
+  - With two NVIDIA cards, only the last one is shown.
+  - The CPU fallback `max()` can include "Distance to TjMax" values.
+- **Lesson:** compare each reading with what the owner compares it with, on the real PC, not
+  just with the source the code happens to read.
+
+| Id | Entry |
+|---|---|
+| PCM-READ-014 | Isolated live review: board chart dip, app memory, CPU use, latency, link speed, GPU hot-spot colors |
+
+## 2026-12-01: note — `test_real_window_resizes_and_cards_move` fails in full runs on the Office PC (pre-existing)
+- **Family:** `test-isolation`
+- **Discovered:** 2026-12-01, full suite on the Office PC: it failed at be9fe55 (PR #23) and on
+  main d4725ec ("temp_board resize did nothing", height 240 before and after). Run on its own,
+  `tests/system/test_app_window.py` passes 4/4 on both.
+- **Status:** cause not found. It depends on an earlier test in the same run, because it only
+  fails in a full run. Next time: print the window size and the board card's box before the
+  drag in a full run.

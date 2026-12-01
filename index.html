@@ -264,6 +264,9 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;
 const n = (v, d=0) => v == null ? '–' : Number(v).toFixed(d);
 const F = c => c == null ? null : c * 9 / 5 + 32;   // sensors report °C; the page shows °F
 const LIMIT = 176;   // °F (80 °C): recommended sustained ceiling for CPU and GPU
+// hot spot and memory junction run hotter by design; red where the server raises its event
+// (over 100 °C = 212 °F), not at the core limit (PCM-READ-014)
+const gpuHotColor = v => v == null ? 'var(--dim)' : v > 212 ? 'var(--bad)' : 'var(--text)';
 const tempColor = v => v == null ? 'var(--dim)' : v > LIMIT ? 'var(--bad)' : v >= 158 ? 'var(--warn)' : 'var(--text)';
 // always Mb/s, at most four characters, so the unit never flips and the digits stay put
 const mbps = mb => mb == null ? '–' : mb >= 100 ? mb.toFixed(0) : mb >= 10 ? mb.toFixed(1) : mb.toFixed(2);
@@ -349,7 +352,7 @@ function render(d) {
      <div class="sub speed"><span>Mb/s · ${sp.running ? 'testing speed…' : sp.error ? 'speed test failed, will retry' : sp.at ? 'tested ' + clock(sp.at) + (sp.isp ? ' · ' + esc(sp.isp) : '') : 'speed test pending'}</span><button class="chip" id="bSpeed" ${sp.running ? 'disabled' : ''}>${sp.running ? 'Testing' : 'Test now'}</button></div>
      <table style="margin-top:6px">${net.ifaces.map(i =>
        `<tr><td><i class="dot" style="background:${i.up ? 'var(--ok)' : 'var(--dim)'}"></i>${esc(i.name)}</td>
-        <td class="r" style="color:var(--dim)">${i.up ? (i.speed_mbps >= 1000 ? (i.speed_mbps/1000).toFixed(i.speed_mbps % 1000 ? 1 : 0) + ' Gb link' : i.speed_mbps + ' Mb link') : 'down'}</td></tr>`).join('')}</table>`;
+        <td class="r" style="color:var(--dim)">${i.up ? (i.speed_mbps == null ? 'up, over 4 Gb' : i.speed_mbps >= 1000 ? (i.speed_mbps/1000).toFixed(i.speed_mbps % 1000 ? 1 : 0) + ' Gb link' : i.speed_mbps + ' Mb link') : 'down'}</td></tr>`).join('')}</table>`;
 
   // CPU  (temperature follows the chosen reading interval)
   const c = d.cpu, ct = F(d.temps.cpu), gt = F(d.temps.gpu);
@@ -384,8 +387,8 @@ function render(d) {
        </div>
        <div class="stats vramrow" style="margin-top:8px">
          ${stat('VRAM', g.mem_used == null || g.mem_total == null ? '–' : `${(g.mem_used/1024).toFixed(1)}<small class="of">/${(g.mem_total/1024).toFixed(1)}</small>`, 'GB')}
-         ${stat('Hot spot', hot == null ? '–' : n(hot), '°F', hot == null ? '' : tempColor(hot))}
-         ${stat('Memory', mj == null ? '–' : n(mj), '°F', mj == null ? '' : tempColor(mj))}
+         ${stat('Hot spot', hot == null ? '–' : n(hot), '°F', hot == null ? '' : gpuHotColor(hot))}
+         ${stat('Memory', mj == null ? '–' : n(mj), '°F', mj == null ? '' : gpuHotColor(mj))}
          ${stat('Fan', rpm == null ? '–' : n(rpm), 'RPM', fanStopped ? 'var(--bad)' : '', fanTip)}
        </div>
        <div class="bar"><i style="width:${g.mem_total && g.mem_used != null ? g.mem_used/g.mem_total*100 : 0}%;background:var(--gpu)"></i></div>`;

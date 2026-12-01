@@ -210,6 +210,10 @@ class _PdhValue(ctypes.Structure):
     _fields_ = [("CStatus", ctypes.c_ulong), ("value", ctypes.c_double)]
 
 
+class _PdhItem(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_wchar_p), ("value", _PdhValue)]
+
+
 class Pdh:
     FMT_DOUBLE, NOCAP100, MORE_DATA = 0x200, 0x8000, 0x800007D2
 
@@ -245,6 +249,25 @@ class Pdh:
     def collect(self):
         if self.ok:
             self.pdh.PdhCollectQueryData(self.query)
+
+    def array(self, key):
+        """{instance: value} for a wildcard counter, e.g. \\Process(*)\\Working Set - Private."""
+        h = self.counters.get(key)
+        if h is None:
+            return {}
+        size, count = ctypes.c_ulong(0), ctypes.c_ulong(0)
+        rc = self.pdh.PdhGetFormattedCounterArrayW(h, self.FMT_DOUBLE | self.NOCAP100,
+                                                   ctypes.byref(size), ctypes.byref(count), None)
+        if rc != self.MORE_DATA or not size.value:
+            return {}
+        buf = (ctypes.c_byte * size.value)()
+        rc = self.pdh.PdhGetFormattedCounterArrayW(h, self.FMT_DOUBLE | self.NOCAP100,
+                                                   ctypes.byref(size), ctypes.byref(count), buf)
+        if rc != 0:
+            return {}
+        items = ctypes.cast(buf, ctypes.POINTER(_PdhItem))
+        return {items[i].name: items[i].value.value for i in range(count.value)
+                if items[i].value.CStatus in (0, 1)}
 
     def get(self, key):
         h = self.counters.get(key)
@@ -360,18 +383,46 @@ def gpu_loop():
 net_state = {"online": None, "latency_ms": None, "at": 0.0}
 
 
+def connect_ms(target):
+    t0 = time.perf_counter()
+    try:
+        socket.create_connection(target, timeout=1.5).close()
+    except OSError:
+        return None
+    return (time.perf_counter() - t0) * 1000
+
+
+def steady_latency(times):
+    """The median of a few connects (PCM-READ-014): one connect timed in this busy process
+    jumped between 7 and 130 ms when another thread held the interpreter."""
+    ok = sorted(t for t in times if t is not None)
+    return round(ok[(len(ok) - 1) // 2], 1) if ok else None
+
+
+def link_mbps(speed):
+    """psutil's link speed tops out at 4294 Mb/s (32 bits of bit/s), so a 10 Gb adapter read
+    "4.3 Gb link" (PCM-READ-014). None means "over 4 Gb, exact speed unknown"."""
+    return None if speed >= 4294 else speed
+
+
+def cpu_usage(per_core, utility):
+    """CPU use as Task Manager shows it (PCM-READ-014): % Processor Utility, which counts
+    turbo; psutil's % Processor Time read about 10 points lower on the i9. Falls back to the
+    mean of the cores."""
+    if utility is not None:
+        return max(0.0, min(100.0, utility))
+    return sum(per_core) / len(per_core)
+
+
 def internet_loop():
     targets = [("1.1.1.1", 443), ("8.8.8.8", 53)]
     while True:
         online, latency = False, None
         for target in targets:
-            t0 = time.perf_counter()
-            try:
-                socket.create_connection(target, timeout=1.5).close()
-                online, latency = True, round((time.perf_counter() - t0) * 1000, 1)
+            times = [connect_ms(target) for _ in range(3)]
+            if any(t is not None for t in times):
+                online, latency = True, steady_latency(times)
                 break
-            except OSError:
-                continue
         net_state.update(online=online, latency_ms=latency, at=time.time())
         time.sleep(2)
 
@@ -709,7 +760,31 @@ def speed_loop():
 mem_state = {"procs": [], "at": 0.0}
 
 
+def private_by_name(pdh_values):
+    """Private working set per executable, from \\Process(*)\\Working Set - Private.
+    Instances are "chrome", "chrome#1"...; they are added up under "chrome.exe" to match
+    psutil's names (PCM-READ-014: the full working set counted shared pages once per process
+    and read about 1.7 times Task Manager's Memory column)."""
+    out = {}
+    for inst, v in pdh_values.items():
+        base = inst.split("#")[0]
+        if base in ("_Total", "Idle"):
+            continue
+        out[base.lower()] = out.get(base.lower(), 0) + v
+    return out
+
+
+def proc_bytes(name, rss_sum, private):
+    """Task Manager's figure when the counter has it, else psutil's working set."""
+    base = name[:-4] if name.lower().endswith(".exe") else name
+    v = private.get(base.lower())
+    return v if v is not None else rss_sum
+
+
 def mem_loop():
+    pdh = Pdh()
+    pdh.add("pws", r"\Process(*)\Working Set - Private")
+    pdh.collect()
     while True:
         try:
             groups = {}
@@ -718,8 +793,12 @@ def mem_loop():
                 if not mi or not name or name in ("System Idle Process", "Memory Compression"):
                     continue
                 g = groups.setdefault(name, [0, 0])
-                g[0] += mi.rss          # working set, as Task Manager's Memory column
+                g[0] += mi.rss          # full working set: the fallback (see proc_bytes)
                 g[1] += 1
+            pdh.collect()
+            private = private_by_name(pdh.array("pws"))
+            for name, g in groups.items():
+                g[0] = proc_bytes(name, g[0], private)
             top = sorted(groups.items(), key=lambda kv: -kv[1][0])[:LIST_MAX]
             mem_state.update(procs=[{"name": k, "bytes": v[0], "count": v[1]} for k, v in top],
                              at=time.time())
@@ -1098,7 +1177,10 @@ def load_history(folder, now, window, interval):
     for r in load_readings(folder, now - window, now):
         if "ev" in r or r["t"] - last < interval - 0.05:
             continue
-        rows.append((r["t"], r.get("gpu_t"), r.get("cpu_t"), r.get("board_t")))
+        # rows written before LHM answered hold the ACPI zone as board_t (PCM-READ-014);
+        # LHM gives the CPU and board together, so no CPU reading means no board reading
+        board = r.get("board_t") if r.get("cpu_t") is not None else None
+        rows.append((r["t"], r.get("gpu_t"), r.get("cpu_t"), board))
         last = r["t"]
     return rows
 
@@ -1384,9 +1466,10 @@ def pick_board_temp(acpi, board, board_seen):
     """The motherboard temperature: the board's own sensor (via LibreHardwareMonitor) when
     there is one. Once it has been seen, a missing reading is a gap, never the ACPI thermal
     zone, which is a different (often frozen) sensor and would put a step in the line."""
-    if board is not None:
-        return board
-    return None if board_seen else acpi
+    # PCM-READ-014: the ACPI zone is never charted or logged, even before LHM has answered;
+    # on the Office PC it sits at 27.9 °C while the board reads 41.5 °C, so every start put a
+    # false dip in the line. The alert still checks it (see add_temp_issues).
+    return board
 
 
 def sampler():
@@ -1403,6 +1486,7 @@ def _sampler():
     pdh = Pdh()
     pdh.add("perf", r"\Processor Information(_Total)\% Processor Performance")
     pdh.add("freq", r"\Processor Information(_Total)\Processor Frequency")
+    pdh.add("util", r"\Processor Information(_Total)\% Processor Utility")
     zones = pdh.expand(r"\Thermal Zone Information(*)\High Precision Temperature")
     for i, path in enumerate(zones):
         pdh.add(f"zone{i}", path)
@@ -1485,7 +1569,7 @@ def _sampler():
             if st.isup:
                 down_total += down
                 up_total += up
-            ifaces.append({"name": name, "up": st.isup, "speed_mbps": st.speed,
+            ifaces.append({"name": name, "up": st.isup, "speed_mbps": link_mbps(st.speed),
                            "down": down, "up_rate": up})
         prev_io, prev_t = io, now
         ifaces.sort(key=lambda i: (not i["up"], i["name"]))
@@ -1535,7 +1619,7 @@ def _sampler():
                 if x["name"] in ("GPU Hot Spot", "GPU Memory Junction") and x["value"] > 100:
                     found["gpu_" + x["name"]] = ("Video card", "warn",
                                                  f"{x['name']} high: {_fmt_f(x['value'])}", 3)
-        usage = sum(per_core) / len(per_core)
+        usage = cpu_usage(per_core, pdh.get("util"))
         if usage >= 95:
             found["cpu_pegged"] = ("CPU", "warn", "CPU pinned at full load for over 2 minutes", 120)
         if mhz and base and mhz < base * 0.7 and usage > 60:
