@@ -394,8 +394,8 @@ function render(d) {
      <div class="stats netrow" style="margin-top:6px">${stat('Down now', rate(net.down))}${stat('Up now', rate(net.up))}${stat('Max down', mbps(sp.down))}${stat('Max up', mbps(sp.up))}</div>
      <div class="sub speed"><span>Mb/s · ${sp.running ? 'testing speed…' : sp.error ? 'speed test failed, will retry' : sp.at ? 'tested ' + clock(sp.at) + (sp.isp ? ' · ' + esc(sp.isp) : '') : 'speed test pending'}</span><button class="chip" id="bSpeed" ${sp.running ? 'disabled' : ''}>${sp.running ? 'Testing' : 'Test now'}</button></div>
      <table style="margin-top:6px">${net.ifaces.map(i =>
-       `<tr><td><i class="dot" style="background:${i.up ? 'var(--ok)' : 'var(--dim)'}"></i>${esc(i.name)}</td>
-        <td class="r" style="color:var(--dim)">${i.up ? (i.speed_mbps == null ? 'up, over 4 Gb' : i.speed_mbps >= 1000 ? (i.speed_mbps/1000).toFixed(i.speed_mbps % 1000 ? 1 : 0) + ' Gb link' : i.speed_mbps + ' Mb link') : 'down'}</td></tr>`).join('')}</table>`;
+       `<tr${i.virtual ? ' title="Virtual adapter: its traffic also crosses a real one, so it is not added to Down now / Up now"' : ''}><td><i class="dot" style="background:${i.up ? 'var(--ok)' : 'var(--dim)'}"></i>${esc(i.name)}</td>
+        <td class="r" style="color:var(--dim)">${i.up ? (i.speed_mbps == null ? 'up, over 4 Gb' : i.speed_mbps >= 1000 ? (i.speed_mbps/1000).toFixed(i.speed_mbps % 1000 ? 1 : 0) + ' Gb link' : i.speed_mbps + ' Mb link') + (i.virtual ? ' · virtual' : '') : 'down'}</td></tr>`).join('')}</table>`;
 
   // CPU  (temperature follows the chosen reading interval)
   const c = d.cpu, ct = F(d.temps.cpu), gt = F(d.temps.gpu);

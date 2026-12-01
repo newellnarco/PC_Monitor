@@ -1355,6 +1355,23 @@ its own timer now; if one does again, it needs its own test.
 - **GPU hot spot and memory junction tiles:** red over 212 °F, where their event starts.
 - **Tests:** listed in ledger PCM-READ-014.
 
+### F3 change (2026-12-01): network totals leave out virtual adapters (PCM-READ-015)
+- "Down now" / "Up now" add only adapters that are up and not virtual. VM and WSL traffic
+  crosses a Hyper-V vEthernet adapter and then the physical one, so adding both counted it twice.
+- Virtual adapters come from Windows (`Get-NetAdapter -IncludeHidden | Where-Object Virtual`,
+  read only), asked at start and every 5 minutes. Names starting "vEthernet" or "vSwitch" count
+  as virtual if Windows can't be asked.
+- Each adapter row in `/api/now` `net.ifaces` gets `virtual`. The Network card shows
+  "· virtual" on those rows, with a tooltip saying they aren't in the totals.
+- **Tests:** `test_vm_traffic_is_not_counted_twice`, `test_down_adapters_are_not_counted_and_sort_last`,
+  `test_virtual_adapters_come_from_windows_and_failures_say_none` (unit),
+  `test_virtual_adapter_is_labelled_on_the_network_card` (system).
+
+### Real-window tests change (2026-12-01): drags start from the middle of the window (PCM-ISO-020)
+- Resize drags in `tests/system/test_app_window.py` scroll the handle to the middle of the
+  window and check nothing covers it first. New guard:
+  `test_real_window_resize_corners_are_reachable_at_the_bottom`.
+
 ## F26. Snap grid layout, font size and light/dark themes (added 2026-12-01)
 The full design is in [docs/design/grid-layout-themes.md](design/grid-layout-themes.md). In short:
 cards sit on one grid (columns 96 px + 6 px gap, rows 13 px + 6 px gap), so every gap is 6 px and
