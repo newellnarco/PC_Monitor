@@ -732,6 +732,12 @@ def mem_loop():
 lhm_state = {"ok": False, "cpu_temp": None, "temps": [], "fans": [], "controls": [], "at": 0.0}
 
 
+def _sensor_slot(node):
+    """The number at the end of LHM's SensorId ("/gpu-nvidia/0/control/2" -> 2), or None."""
+    m = re.search(r"/(\d+)$", node.get("SensorId", "") or "")
+    return int(m.group(1)) if m else None
+
+
 def _lhm_walk(node, trail, kinds, temps, fans, controls=None):
     """Collect temperatures, fan speeds and (read only) fan duty cycles from LHM's tree."""
     text = node.get("Text", "")
@@ -740,8 +746,11 @@ def _lhm_walk(node, trail, kinds, temps, fans, controls=None):
     if typ == "Control" and controls is not None:
         m = re.match(r"-?[\d.,]+", node.get("Value", "") or "")
         if m:
-            controls.append({"name": text, "hw": trail[2] if len(trail) > 2 else "",
-                             "pct": float(m.group().replace(",", "."))})
+            c = {"name": text, "hw": trail[2] if len(trail) > 2 else "",
+                 "pct": float(m.group().replace(",", "."))}
+            if _sensor_slot(node) is not None:
+                c["slot"] = _sensor_slot(node)
+            controls.append(c)
     if typ in ("Temperature", "Fan"):
         m = re.match(r"-?[\d.,]+", node.get("Value", "") or "")
         if m:
@@ -753,7 +762,10 @@ def _lhm_walk(node, trail, kinds, temps, fans, controls=None):
                 temps.append({"name": text, "hw": hw, "value": val,
                               "cpu": "cpu" in kinds})
             else:
-                fans.append({"name": text, "hw": hw, "rpm": val})
+                f = {"name": text, "hw": hw, "rpm": val}
+                if _sensor_slot(node) is not None:
+                    f["slot"] = _sensor_slot(node)
+                fans.append(f)
     for child in node.get("Children", []):
         _lhm_walk(child, trail + [text], kinds | {kind}, temps, fans, controls)
 
@@ -777,8 +789,11 @@ def gpu_fan_pcts(rows, controls, smi_pct):
     named like its fan ("GPU Fan 2"); nvidia-smi's fan.speed is only the first fan's, so it
     is used only when the card has a single fan row and LHM gave no control."""
     by_name = {(c["hw"], c["name"]): c["pct"] for c in controls}
+    by_slot = {(c["hw"], c["slot"]): c["pct"] for c in controls if c.get("slot") is not None}
     for f in rows:
         f["pct"] = by_name.get((f["hw"], f["name"]))
+        if f["pct"] is None and f.get("slot") is not None:   # LHM can name a control apart
+            f["pct"] = by_slot.get((f["hw"], f["slot"]))     # from its fan (CodeRabbit PR #23)
     if len(rows) == 1 and rows[0]["pct"] is None:
         rows[0]["pct"] = smi_pct
     return rows
@@ -1445,12 +1460,14 @@ def _sampler():
         # Fans
         fans = []
         if lhm_ok:
-            fans += [{"name": f["name"], "hw": f["hw"], "rpm": f["rpm"], "pct": None}
-                     for f in lhm["fans"]]
+            fans += [{"name": f["name"], "hw": f["hw"], "rpm": f["rpm"], "pct": None,
+                      "slot": f.get("slot")} for f in lhm["fans"]]
         gpu_rows = [f for f in fans if is_gpu_hw(f["hw"])]
         # LHM has each fan's RPM and duty cycle; nvidia-smi's is the first fan's only
         gpu_fan_pcts(gpu_rows, lhm.get("controls", []) if lhm_ok else [],
                      gpu["fan_pct"] if gpu else None)
+        for f in fans:
+            f.pop("slot", None)           # only for pairing fans with their controls
         if gpu and gpu["fan_pct"] is not None and not gpu_rows:
             fans.append({"name": "GPU fan", "hw": gpu["name"], "rpm": None,
                          "pct": gpu["fan_pct"]})

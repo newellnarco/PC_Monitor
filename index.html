@@ -368,7 +368,11 @@ function render(d) {
   const xt = name => { const x = d.extra_temps.find(t => t.name === name); return x ? F(x.value) : null; };
   const hot = xt('GPU Hot Spot'), mj = xt('GPU Memory Junction');
   const gfans = d.fans.filter(x => /nvidia|geforce/i.test(x.hw) && x.rpm != null);
-  const rpm = gfans.length ? gfans.map(x => n(x.rpm)).join(' / ') : null;   // every GPU fan, not the fastest (PCM-READ-013)
+  const rpm = gfans.length ? Math.max(...gfans.map(x => x.rpm)) : null;
+  // the tile has room for one number: the fastest fan, red with each fan's RPM in the tip when
+  // one GPU fan is stopped while another spins (PCM-READ-013); the Fans card lists every fan
+  const fanStopped = rpm > 0 && gfans.some(x => x.rpm === 0);
+  const fanTip = gfans.map(x => `${esc(x.name)}: ${n(x.rpm)} RPM`).join(', ');
   if (g) {
     $('gpuname').textContent = g.name;
     $('gpu').innerHTML =
@@ -382,7 +386,7 @@ function render(d) {
          ${stat('VRAM', g.mem_used == null || g.mem_total == null ? '–' : `${(g.mem_used/1024).toFixed(1)}<small class="of">/${(g.mem_total/1024).toFixed(1)}</small>`, 'GB')}
          ${stat('Hot spot', hot == null ? '–' : n(hot), '°F', hot == null ? '' : tempColor(hot))}
          ${stat('Memory', mj == null ? '–' : n(mj), '°F', mj == null ? '' : tempColor(mj))}
-         ${stat('Fan', rpm == null ? '–' : rpm, 'RPM')}
+         ${stat('Fan', rpm == null ? '–' : n(rpm), 'RPM', fanStopped ? 'var(--bad)' : '', fanTip)}
        </div>
        <div class="bar"><i style="width:${g.mem_total && g.mem_used != null ? g.mem_used/g.mem_total*100 : 0}%;background:var(--gpu)"></i></div>`;
   } else {

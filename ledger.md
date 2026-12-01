@@ -2275,7 +2275,7 @@ the branch is cut.
   - Also PCM-READ-012 (per-fan percent), already fixed in the same PR.
 - **Root cause:** each display path assumed a reading is present and in one known form; a
   missing value or a second device took a path nobody tested.
-- **Fix:** GPU fans always listed; Fan tile shows every GPU fan ("0 / 1,500"); `vram_issue`
+- **Fix:** GPU fans always listed; the Fan tile turns red when one GPU fan is stopped while another spins, with each fan's RPM in its tip (showing both numbers made the GPU card wider than its tile row on the Office PC); `vram_issue`
   guards None; the status line says "readings stopped" when the snapshot is over 10 s old;
   VRAM and Mains in show "–" when unknown; °F values from LHM are converted to °C;
   `is_gpu_hw` uses the page's match. All read only.
@@ -2296,3 +2296,9 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-READ-013 | Reading-accuracy review: stopped GPU fans hidden, one fan shown, frozen readings shown as live |
+
+## 2026-12-01: CodeRabbit findings index for PR #23
+| CodeRabbit finding (PR #23) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [Make space for every fan speed](https://github.com/newellnarco/PC_Monitor/pull/23#discussion_r4747927921) | Yes, and the Office PC's real-window test caught it too (`test_real_window_resizes_and_cards_move`: the GPU card overflowed, which also pushed the board card off its grip). Fixed: the tile shows one number (the fastest fan) and turns red, with each fan's RPM in its tip, when one GPU fan is stopped while another spins; the Fans card lists every fan. Passed in the real window on the Office PC; `test_stopped_gpu_fans_are_listed_and_the_tile_shows_each_fan` mutation-checked | PCM-READ-013 follow-up | `layout-interaction` |
+| [Fan duty cycles can stay blank when LHM names a control differently from its fan](https://github.com/newellnarco/PC_Monitor/pull/23#discussion_r4747927927) | Yes (on the Office PC the names match, but LHM numbers them from different counts). Fixed: a fan with no same-named control is paired with the control whose SensorId has the same number on the same hardware. Test `test_a_control_named_apart_from_its_fan_is_matched_by_sensor_id` (mutation-checked) | PCM-READ-012 follow-up | `read-status` |

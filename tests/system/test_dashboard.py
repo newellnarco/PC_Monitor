@@ -1333,8 +1333,8 @@ def test_stopped_gpu_fans_are_listed_and_the_tile_shows_each_fan(open_page):
     names = page.evaluate("[...document.querySelectorAll('#fans tr')].map(tr => tr.cells[0].textContent.trim())")
     assert names == ["CPU Fan", "GPU Fan 1", "GPU Fan 2"]
     assert "1 motherboard fan header reporting 0 RPM" in page.inner_text("#fans")
-    tile = page.evaluate("[...document.querySelectorAll('#gpu .stat')].find(e => /Fan/.test(e.textContent)).textContent")
-    assert "0 / 1,500" in tile or "0 / 1500" in tile, tile
+    big = page.evaluate("[...document.querySelectorAll('#gpu .stat')].find(e => /Fan/.test(e.textContent)).querySelector('.big').outerHTML")
+    assert "--bad" in big and "GPU Fan 1: 0 RPM" in big and "GPU Fan 2: 1500 RPM" in big, big
 
 
 def test_missing_vram_and_mains_voltage_show_a_dash(open_page):

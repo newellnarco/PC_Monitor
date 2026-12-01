@@ -447,3 +447,21 @@ def test_vram_not_available_does_not_crash_the_sampler(srv):
     assert found == {}
     srv.vram_issue(found, {"mem_used": 24000, "mem_total": 24576})
     assert "gpu_vram" in found
+
+
+def test_a_control_named_apart_from_its_fan_is_matched_by_sensor_id(srv):
+    """CodeRabbit PR #23: LHM numbers fan and control names from different counts, so a
+    control can be "GPU Fan" while the fans are "GPU Fan 1" and "GPU Fan 2"."""
+    tree = {"Text": "Sensor", "Children": [{"Text": "OFFICE", "Children": [
+        {"Text": GPU, "Children": [
+            {"Text": "Fans", "Children": [
+                {"Text": "GPU Fan 1", "Type": "Fan", "Value": "1855 RPM", "SensorId": "/gpu-nvidia/0/fan/1"},
+                {"Text": "GPU Fan 2", "Type": "Fan", "Value": "1450 RPM", "SensorId": "/gpu-nvidia/0/fan/2"}]},
+            {"Text": "Controls", "Children": [
+                {"Text": "GPU Fan", "Type": "Control", "Value": "71.0 %", "SensorId": "/gpu-nvidia/0/control/1"},
+                {"Text": "GPU Fan B", "Type": "Control", "Value": "58.0 %", "SensorId": "/gpu-nvidia/0/control/2"}]}]}]}]}
+    temps, fans, controls = [], [], []
+    srv._lhm_walk(tree, [], set(), temps, fans, controls)
+    rows = [dict(f, pct=None) for f in fans]
+    srv.gpu_fan_pcts(rows, controls, 71)
+    assert [r["pct"] for r in rows] == [71.0, 58.0]
