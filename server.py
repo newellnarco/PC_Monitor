@@ -258,7 +258,7 @@ class Pdh:
         size, count = ctypes.c_ulong(0), ctypes.c_ulong(0)
         rc = self.pdh.PdhGetFormattedCounterArrayW(h, self.FMT_DOUBLE | self.NOCAP100,
                                                    ctypes.byref(size), ctypes.byref(count), None)
-        if rc != self.MORE_DATA or not size.value:
+        if (rc & 0xFFFFFFFF) != self.MORE_DATA or not size.value:   # PDH_STATUS is signed in ctypes
             return {}
         buf = (ctypes.c_byte * size.value)()
         rc = self.pdh.PdhGetFormattedCounterArrayW(h, self.FMT_DOUBLE | self.NOCAP100,
