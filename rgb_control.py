@@ -73,6 +73,10 @@ class OpenRGBError(Exception):
     """OpenRGB is not reachable or answered with something we can't read."""
 
 
+class NotAppliedError(OpenRGBError):
+    """OpenRGB took the packets but the board does not show the change (PCM-READ-011)."""
+
+
 # ---------------------------------------------------------------- byte helpers
 
 class Reader:
@@ -383,6 +387,36 @@ def validate(body, controller):
     return out
 
 
+_COLOR_MODE_FLAGS = (
+    (COLOR_MODE_PER_LED, MODE_FLAG_HAS_PER_LED_COLOR),
+    (COLOR_MODE_MODE_SPECIFIC, MODE_FLAG_HAS_MODE_SPECIFIC_COLOR),
+    (COLOR_MODE_RANDOM, MODE_FLAG_HAS_RANDOM_COLOR),
+)
+_ANY_COLOR_FLAG = (MODE_FLAG_HAS_PER_LED_COLOR | MODE_FLAG_HAS_MODE_SPECIFIC_COLOR
+                   | MODE_FLAG_HAS_RANDOM_COLOR)
+
+
+def color_mode_allowed(flags, color_mode):
+    if color_mode == COLOR_MODE_NONE:
+        return not flags & _ANY_COLOR_FLAG
+    return any(cm == color_mode and flags & f for cm, f in _COLOR_MODE_FLAGS)
+
+
+def fit_color_mode(mode):
+    """A color mode the mode's own flags allow (PCM-READ-011).
+
+    OpenRGB 1.1 ignores an UPDATEMODE whose color_mode its flags don't allow, and this
+    board reports Static as flags "per-LED" with color_mode "random". Keep the reported
+    color mode when it is allowed, otherwise take the first allowed of per-LED, mode
+    specific, random, none."""
+    if color_mode_allowed(mode["flags"], mode["color_mode"]):
+        return mode["color_mode"]
+    for cm, flag in _COLOR_MODE_FLAGS:
+        if mode["flags"] & flag:
+            return cm
+    return COLOR_MODE_NONE
+
+
 def plan(choice, controller):
     """Turn a validated choice into the steps to send: list of (kind, args).
 
@@ -413,6 +447,7 @@ def plan(choice, controller):
     idx = names.index(name)
     mode = dict(modes[idx])
     mode["colors"] = list(mode["colors"])
+    mode["color_mode"] = fit_color_mode(mode)
     has_brightness = bool(mode["flags"] & MODE_FLAG_HAS_BRIGHTNESS) and "brightness_max" in mode
     if has_brightness:
         lo, hi = mode["brightness_min"], mode["brightness_max"]
@@ -447,9 +482,40 @@ def _plan_count(n, controller):
             colors += [(0, 0, 0)] * z["leds_count"]
     idx = names.index("Direct")
     mode = dict(controller["modes"][idx])
+    mode["color_mode"] = fit_color_mode(mode)
     steps.append(("mode", idx, mode))
     steps.append(("leds", colors))
     return steps
+
+
+def check_applied(steps, controller):
+    """Raise NotAppliedError unless `controller` (read back after the steps) shows them.
+
+    OpenRGB answers no write packet, so a change it drops looks like success unless the
+    board is read back (PCM-READ-011)."""
+    for step in steps:
+        if step[0] == "resize":
+            got = controller["zones"][step[1]]["leds_count"]
+            if got != step[2]:
+                raise NotAppliedError("OpenRGB did not resize %s (it has %d LEDs, not %d)"
+                                      % (controller["zones"][step[1]]["name"], got, step[2]))
+        elif step[0] == "mode":
+            if controller["active_mode"] != step[1]:
+                raise NotAppliedError(
+                    "OpenRGB did not switch to %s (the board is still on %s)"
+                    % (step[2]["name"], controller["modes"][controller["active_mode"]]["name"]))
+            # Same mode as before proves nothing on its own: compare what was asked of it.
+            got = controller["modes"][step[1]]
+            for key in ("brightness", "speed", "direction", "color_mode"):
+                if key in step[2] and key in got and got[key] != step[2][key]:
+                    raise NotAppliedError("OpenRGB did not take the %s %s"
+                                          % (step[2]["name"], key.replace("_", " ")))
+            if [tuple(c) for c in got.get("colors", [])] != \
+                    [tuple(c) for c in step[2].get("colors", [])]:
+                raise NotAppliedError("OpenRGB did not take the %s colors" % step[2]["name"])
+        elif step[0] == "leds":
+            if [tuple(c) for c in controller["colors"]] != [tuple(c) for c in step[1]]:
+                raise NotAppliedError("OpenRGB did not take the new colors")
 
 
 class RgbService:
@@ -514,13 +580,17 @@ class RgbService:
         try:
             idx, board = self._board(client)
             choice = validate(body, board)
-            for step in plan(choice, board):
+            steps = plan(choice, board)
+            for step in steps:
                 if step[0] == "resize":
                     client.resize_zone(idx, step[1], step[2])
                 elif step[0] == "mode":
                     client.update_mode(idx, step[1], step[2])
                 else:
                     client.update_leds(idx, step[1])
+            # Read back on the same connection: OpenRGB handles one client's packets in
+            # order, so this answer comes after the writes above were handled.
+            check_applied(steps, client.controller(idx))
         finally:
             client.close()
 
@@ -534,6 +604,8 @@ class RgbService:
                     self._apply_locked({"test_leds": body["test_leds"]})
                 except ValueError as exc:
                     return 400, {"error": str(exc)}
+                except NotAppliedError as exc:
+                    return 502, {"error": str(exc)}
                 except OpenRGBError as exc:
                     return 503, {"error": str(exc)}
                 self.was_up = True
@@ -546,6 +618,8 @@ class RgbService:
                 self._apply_locked(merged)
             except ValueError as exc:
                 return 400, {"error": str(exc)}
+            except NotAppliedError as exc:
+                return 502, {"error": str(exc)}
             except OpenRGBError as exc:
                 return 503, {"error": str(exc)}
             try:

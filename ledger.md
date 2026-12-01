@@ -2174,3 +2174,46 @@ the branch is cut.
 | Id | Entry |
 |---|---|
 | PCM-PAGE-012 | The last part of a reply was lost on the Office PC |
+
+## 2026-12-01: PCM-READ-011 — lighting changes were dropped by OpenRGB while the card said they worked
+- **Family:** `read-status`
+- **Discovered:** 2026-11-30 about 3:45 PM local, the person on the Office PC: "the light all
+  stayed red and blue" after picking Static and green on the Lighting card. Found from both
+  the Lighting thread and the GPU thread, verified live against OpenRGB 1.1.
+- **Symptom:** every Static or color change was answered 200 and saved in `rgb_choice.json`,
+  but reading the board back showed it still on Direct with the old colors. Direct changes
+  did land.
+- **Root cause:** the board reports Static as flags 0x130 (brightness, per-LED) with color
+  mode 3 (random), which those flags don't allow. `plan` copied that color mode into the
+  UPDATEMODE, and OpenRGB 1.1 drops such a packet without a word. Because no write packet has an
+  answer, nothing noticed: the fake server in the tests applied nothing and checked nothing.
+- **Fix:** `fit_color_mode` picks a color mode the flags allow; after each change the service
+  reads the board back on the same connection and `check_applied` returns 502 with what didn't
+  take, without saving the choice.
+- **Prevention:** the fake now drops disallowed modes like OpenRGB and keeps colors, so tests
+  read real results. `test_every_planned_mode_fits_its_flags_on_the_real_board` guards every
+  mode the card can send; `test_a_change_the_board_does_not_take_is_an_error_and_not_saved`
+  guards any dropped write (mode, colors, resize). Mutation-checked: without
+  `fit_color_mode` 4 tests fail; without the read-back the 3 dropped-write cases fail.
+- **Lesson:** a write to hardware through an interface that never answers is not done until
+  it's read back; and a test fake that accepts anything can't catch a refused write.
+
+| Id | Entry |
+|---|---|
+| PCM-READ-011 | Lighting changes were dropped by OpenRGB while the card said they worked |
+
+## 2026-12-01: CodeRabbit findings index for PR #19
+| CodeRabbit finding (PR #19) | Valid? | Ledger entry | Family |
+|---|---|---|---|
+| [A dropped change to the mode the board is already on passes the read-back](https://github.com/newellnarco/PC_Monitor/pull/19#discussion_r4747336175) | Yes, fixed: `check_applied` also compares the mode's brightness, speed, direction, color mode and mode colors; test `test_a_dropped_change_to_the_current_mode_is_an_error_and_not_saved` (mutation-checked: without the comparison it fails) | PCM-READ-011 follow-up | `read-status` |
+| [The fake accepts a speed outside the mode's range](https://github.com/newellnarco/PC_Monitor/pull/19#discussion_r4747336180) | Yes, fixed: the fake drops an UPDATEMODE whose speed is outside its range (either way round); the fixture's default speed now sits in its range, as the real board reports Static and Direct (speed 0, range 0..0, read from OpenRGB's saved profile on the Office PC). Tests `test_fake_drops_a_mode_whose_speed_is_out_of_its_range` (mutation-checked) and `test_fixture_speeds_sit_inside_their_ranges_like_the_real_report` | PCM-READ-011 follow-up | `test-isolation` (the fake must refuse what the device refuses) |
+
+## 2026-12-01: note — red band pixel test failed once under load on the Office PC (cause not found)
+- **Family:** `test-isolation`
+- **Discovered:** 2026-12-01, full suite on the Office PC for PR #19 at 3f49d19 (578 passed, 1 failed):
+  `test_red_band_on_every_temperature_card` read the top of the GPU plot as (38, 45, 54), the
+  card background, not red. A `ConnectionAbortedError` (WinError 10053) was logged in the same
+  run, and other threads were running suites on the PC at the same time.
+- **Status:** passed on rerun of that test alone (18.9 s) and in the run at 7c5a076. PR #19
+  changes only the lighting code, which this test doesn't touch. Cause not found; if it fails
+  again, capture the screenshot and the page's console before rerunning.
